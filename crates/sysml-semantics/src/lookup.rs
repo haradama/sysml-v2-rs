@@ -876,7 +876,30 @@ impl Workspace {
             .model
             .kind(elem)
             .is_a(ElementKind::SatisfyRequirementUsage);
-        if let Some(segments) = adapter_target_segments(node).filter(|_| !satisfies) {
+        // Only the adapters the standard names after their target: a perform
+        // (exhibit and include are performs), a required, assumed, verified or
+        // framed constraint, and a variant. `satisfy vehicleSpecification by
+        // vehicle_b` has no `namingFeature`, and answering to
+        // `vehicleSpecification` it hid the requirement of that name from a
+        // `**` import of everything beside it.
+        let lead = node
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia())
+            .map(|t| t.kind());
+        let named_after_target = !matches!(
+            lead,
+            Some(
+                SyntaxKind::SATISFY_KW
+                    | SyntaxKind::ASSERT_KW
+                    | SyntaxKind::NOT_KW
+                    | SyntaxKind::RENDER_KW
+                    | SyntaxKind::EVENT_KW
+            )
+        );
+        if let Some(segments) =
+            adapter_target_segments(node).filter(|_| !satisfies && named_after_target)
+        {
             return segments.last().cloned();
         }
         let leads_with_return = node

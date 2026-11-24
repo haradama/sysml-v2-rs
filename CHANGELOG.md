@@ -10,6 +10,38 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### What forks of this repository had found
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`
+
+Found and fixed in MichaelD-42/sysml-v2-rs and Rubiaceae65/sysml-v2-rs,
+and brought in from there.
+
+- A variant takes a short name after its kind: `variant part <'PC-2'>
+  radar;` was refused. So does a result, `return part <r> x;`.
+  (MichaelD-42)
+- A reserved word naming a usage is reported: `inout item frame : L;`
+  and `ref action join : A;` came out as something else, without a word.
+  (both)
+- A modifier written after a user-defined keyword is reported: it is
+  `variation #E part`, not `#E variation part`. (MichaelD-42)
+- `satisfy r by x;` where `x` reaches nothing satisfies nothing. `trace`
+  and `relations` credited the package around it. (MichaelD-42)
+- A usage typed by something of the wrong kind -- a part by an attribute
+  definition, a port by a part definition -- is reported, by the property
+  whose type the standard narrows. (Rubiaceae65)
+- A transition's trigger, guard and effect redefine the library's
+  `accepter`, `guard` and `effect`, which are no longer inherited beside
+  them. (Rubiaceae65)
+- `validateSubsettingFeaturingTypes` runs, as the pilot implementation's
+  `checkSubsetting` runs it: `part e :> A::b::c;` reaches nothing that
+  features `c`, and `part e :> b.c;` does. (MichaelD-42)
+- `then` written after a flow starts at the step before the flow, not
+  where the flow went. `assert`, `render` and `event` usages answer to no
+  name they were not given. A transition's payload subsetting is marked
+  implied, and the metamodel keeps every property a property redefines.
+  (MichaelD-42)
+
 ### Text that parsed and meant something else
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`

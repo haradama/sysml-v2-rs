@@ -536,6 +536,7 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
          \tpackage Q {\n\t\tprivate import P::*;\n\t\tfilter @M | @N;\n\t}\n\
          \tpackage R {\n\t\tprivate import P::*;\n\t\tfilter not (@M) and @N;\n\t}\n}\n",
         &[],
+    ),
     // what a usage is typed by is of the kind the abstract syntax narrows
     // its types to; the reference implementation refuses each of these
     // ("An occurrence, item or part must be typed by occurrence
