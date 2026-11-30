@@ -113,6 +113,44 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
          \taction def T :> S { in b; in a; }\n}\n",
         &[],
     ),
+    // A transition's effect redefines `TransitionAction::effect` however it
+    // is written (SysML 8.4.14.3), so what reaches the transition through a
+    // chain has one `effect` and not the library's beside the
+    // transition's own. Built without the redefinition, the chain in `C`
+    // inherited both and was reported; the pilot implementation is silent.
+    (
+        "an effect that performs an action, reached through a chain",
+        "package P {\n\titem def Ping;\n\
+         \tcalc def fires { in step : Actions::TransitionAction [0..*]; return : ScalarValues::Boolean [1]; }\n\
+         \tstate def LC {\n\t\taction notify;\n\t\tentry; then A;\n\t\tstate A;\n\t\tstate B;\n\
+         \t\ttransition remind first A accept Ping do notify then B;\n\t}\n\
+         \tstate def LD :> LC;\n\
+         \tpart def L { exhibit state life : LC; }\n\
+         \tconstraint def C { in l : L; fires(l.life.remind) }\n}\n",
+        &[],
+    ),
+    (
+        "an effect that sends, reached through a chain",
+        "package P {\n\titem def Ping;\n\tport def Q;\n\
+         \tcalc def fires { in step : Actions::TransitionAction [0..*]; return : ScalarValues::Boolean [1]; }\n\
+         \tstate def LC {\n\t\tport q : Q;\n\t\tentry; then A;\n\t\tstate A;\n\t\tstate B;\n\
+         \t\ttransition remind first A accept Ping do send new Ping() to q then B;\n\t}\n\
+         \tstate def LD :> LC;\n\
+         \tpart def L { exhibit state life : LC; }\n\
+         \tconstraint def C { in l : L; fires(l.life.remind) }\n}\n",
+        &[],
+    ),
+    (
+        "an effect declared as an action of its own, reached through a chain",
+        "package P {\n\titem def Ping;\n\
+         \tcalc def fires { in step : Actions::TransitionAction [0..*]; return : ScalarValues::Boolean [1]; }\n\
+         \tstate def LC {\n\t\taction notify;\n\t\tentry; then A;\n\t\tstate A;\n\t\tstate B;\n\
+         \t\ttransition remind first A accept Ping do action other { } then B;\n\t}\n\
+         \tstate def LD :> LC;\n\
+         \tpart def L { exhibit state life : LC; }\n\
+         \tconstraint def C { in l : L; fires(l.life.remind) }\n}\n",
+        &[],
+    ),
     (
         "an objective belongs to a case",
         "package P {\n\tpart def E {\n\t\tobjective o;\n\t}\n}\n",

@@ -119,7 +119,8 @@ impl Workspace {
     /// What resolution implies about `ids`: the named ends related, the
     /// redefinitions,
     /// participations and cross-subsettings the specification says
-    /// follow. Over the elements just resolved and no more -- each of
+    /// follow, and what a transition's trigger, guard and effect stand in
+    /// the place of. Over the elements just resolved and no more -- each of
     /// these walked every element of the workspace on every call, which
     /// made the two references of a document being typed into cost a
     /// walk over the whole library it stood on.
@@ -129,6 +130,7 @@ impl Workspace {
         self.imply_end_redefinitions(&ids);
         self.imply_end_participation(&ids);
         self.imply_cross_subsettings(&ids);
+        self.imply_transition_feature_redefinitions(&ids);
     }
     /// `ids` and everything under them. Resolving an element reifies
     /// what its text implies -- a transition's ends, a typing -- as

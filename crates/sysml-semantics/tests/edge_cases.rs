@@ -651,6 +651,121 @@ fn a_transition_owns_the_effect_it_declares() {
     }
 }
 
+/// What a transition waits for, asks and does stands in the place of the
+/// library's `accepter`, `guard` and `effect`, however the effect is
+/// written: `checkTransitionUsageTransitionFeatureSpecialization`, and the
+/// specification's expansion of a transition writes each as a
+/// redefinition (SysML 8.4.14.3). The notation writes none of them, so
+/// each is implied, and what it redefines is not inherited beside it.
+#[test]
+fn a_transition_feature_redefines_the_library_one() {
+    let mut ws = Workspace::new();
+    ws.load_dir(std::path::Path::new("../sysml-stdlib/library"))
+        .expect("the library is part of the workspace");
+    ws.add_file(
+        "t.sysml",
+        "package P {\n\
+         \titem def Ping;\n\
+         \tport def Q;\n\
+         \tstate def S {\n\
+         \t\taction notify;\n\
+         \t\tport q : Q;\n\
+         \t\tattribute ok : ScalarValues::Boolean;\n\
+         \t\tentry; then A;\n\
+         \t\tstate A;\n\
+         \t\tstate B;\n\
+         \t\ttransition performs first A accept Ping if ok do notify then B;\n\
+         \t\ttransition sends first A accept Ping do send new Ping() to q then B;\n\
+         \t\ttransition declares first B accept Ping do action beep then A;\n\
+         \t\ttransition says first B accept Ping do action boop :>> effect then A;\n\
+         \t\tref doing :> performs.effect;\n\
+         \t}\n\
+         }\n",
+    );
+    ws.resolve_all();
+    let library = |path: &str| {
+        ws.model()
+            .ids()
+            .find(|&id| ws.qualified_name_of(id) == path)
+            .unwrap_or_else(|| panic!("`{path}` is in the library"))
+    };
+    let accepter = library("Actions::TransitionAction::accepter");
+    let guard = library("TransitionPerformances::TransitionPerformance::guard");
+    let effect = library("Actions::TransitionAction::effect");
+    let model = ws.model();
+    let transition = |name: &str| {
+        model
+            .ids()
+            .find(|&id| {
+                model.kind(id) == ElementKind::TransitionUsage && model.name(id) == Some(name)
+            })
+            .unwrap_or_else(|| panic!("`{name}` is declared"))
+    };
+    let redefined = |feature: sysml_model::ElementId| -> Vec<_> {
+        model
+            .owned(feature)
+            .iter()
+            .copied()
+            .filter(|&it| model.kind(it) == ElementKind::Redefinition)
+            .map(|it| {
+                (
+                    model.redefined_feature(it),
+                    model.maybe(it, "isImplied") == Some(&sysml_model::Value::Bool(true)),
+                )
+            })
+            .collect()
+    };
+    let one = |transition: sysml_model::ElementId, property: &str| match model
+        .maybe(transition, property)
+    {
+        Some(sysml_model::Value::RefList(list)) if list.len() == 1 => list[0],
+        other => panic!("{property}: {other:?}"),
+    };
+    for name in ["performs", "sends", "declares"] {
+        let it = transition(name);
+        assert_eq!(
+            redefined(one(it, "triggerAction")),
+            [(Some(accepter), true)],
+            "{name}"
+        );
+        // the effect, built for `do notify` and `do send` or declared
+        // with `do action beep`, redefines the library's, which the
+        // transition then does not inherit beside it
+        assert_eq!(
+            redefined(one(it, "effectAction")),
+            [(Some(effect), true)],
+            "{name}"
+        );
+        assert!(
+            model.get(one(it, "effectAction"), "isImpliedIncluded")
+                == Some(&sysml_model::Value::Bool(true)),
+            "{name}"
+        );
+    }
+    let performs = transition("performs");
+    assert_eq!(
+        redefined(one(performs, "guardExpression")),
+        [(Some(guard), true)]
+    );
+    // `t.effect` is still what the transition does on its way across
+    let own_effect = one(performs, "effectAction");
+    assert_eq!(model.name(own_effect), Some("effect"));
+    let reached: Vec<_> = ws
+        .references()
+        .iter()
+        .filter(|it| model.name(it.from) == Some("doing"))
+        .map(|it| it.target)
+        .collect();
+    assert!(reached.contains(&own_effect), "{reached:?}");
+    assert!(!reached.contains(&effect), "{reached:?}");
+    // a redefinition written out is the one it has, and nothing is implied
+    // beside it
+    assert_eq!(
+        redefined(one(transition("says"), "effectAction")),
+        [(Some(effect), false)]
+    );
+}
+
 /// `first a if g then b` guards the succession it writes, with or without
 /// `succession s` in front of it: `GuardedSuccession : TransitionUsage`.
 /// Built as a plain succession, the guard was in the model nowhere and the

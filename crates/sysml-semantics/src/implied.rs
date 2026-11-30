@@ -91,6 +91,58 @@ impl Workspace {
             }
         }
     }
+    /// The redefinitions a transition's trigger, guard and effect imply.
+    ///
+    /// `checkTransitionUsageTransitionFeatureSpecialization`: "the
+    /// triggerAction, guardExpression, and effectAction of a TransitionUsage
+    /// ... specialize, respectively, the accepter, guard, and effect features
+    /// of TransitionAction", and the specification's own expansion of a
+    /// transition writes each as a redefinition (SysML 8.4.14.3: `step efct
+    /// redefines Actions::TransitionAction::effect`). The notation writes
+    /// none of them: `do notify` and `do action beep` say what the
+    /// transition does and not what that stands in the place of. Without
+    /// it, what subsets the transition -- the chain `l.life.remind` handed
+    /// to a calculation -- inherits the transition's own `effect` and the
+    /// library's beside it, and is reported as having two.
+    pub(crate) fn imply_transition_feature_redefinitions(&mut self, ids: &[ElementId]) {
+        const FEATURES: [(&str, &str); 3] = [
+            ("triggerAction", "Actions::TransitionAction::accepter"),
+            ("guardExpression", "Actions::TransitionAction::guard"),
+            ("effectAction", "Actions::TransitionAction::effect"),
+        ];
+        for &elem in ids {
+            if self.model.kind(elem) != ElementKind::TransitionUsage {
+                continue;
+            }
+            for (property, path) in FEATURES {
+                let Some(Value::RefList(features)) = self.model.maybe(elem, property).cloned()
+                else {
+                    continue;
+                };
+                let Some(library) = self.library_type(elem, path) else {
+                    continue;
+                };
+                for feature in features {
+                    // what it already says it redefines, it redefines
+                    if feature == library || self.redefines(feature, library) {
+                        continue;
+                    }
+                    let redefinition = self.reified(
+                        feature,
+                        ElementKind::Redefinition,
+                        &[
+                            ("redefiningFeature", Value::Ref(feature)),
+                            ("redefinedFeature", Value::Ref(library)),
+                        ],
+                    );
+                    self.model.set(redefinition, "isImplied", Value::Bool(true));
+                    self.model
+                        .set(feature, "isImpliedIncluded", Value::Bool(true));
+                    self.supertypes.clear();
+                }
+            }
+        }
+    }
     /// The library types an element specializes without saying so.
     ///
     /// What it specializes is not read off its metaclass alone: a
