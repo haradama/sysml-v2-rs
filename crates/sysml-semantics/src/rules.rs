@@ -617,6 +617,94 @@ const UNANSWERED: [(&str, &str); 1] = [(
          and this model does not work out what an expression comes to",
 )];
 
+/// A row of [`TYPINGS`]: every type a `$metaclass` is written with is a
+/// `$kind`, unless the element is one of the `$but`.
+macro_rules! typing {
+    ($name:literal, $metaclass:ident, $kind:ident, $says:literal) => {
+        typing!($name, $metaclass, $kind, [], $says)
+    };
+    ($name:literal, $metaclass:ident, $kind:ident, [$($but:ident),*], $says:literal) => {
+        sysml_model::Rule {
+            name: $name,
+            metaclass: ElementKind::$metaclass,
+            ocl: concat!(
+                $("oclIsKindOf(", stringify!($but), ") or ",)*
+                "ownedSpecialization->selectByKind(FeatureTyping)->forAll(t | t.isImplied or t.type.oclIsKindOf(", stringify!($kind), "))"
+            ),
+            says: $says,
+        }
+    };
+}
+
+/// What the abstract syntax holds the types of a feature to, where it
+/// narrows `type` by redefinition rather than by a constraint.
+///
+/// `Usage::definition : Classifier [0..*] {redefines type}` (SysML
+/// 8.3.6.3), `OccurrenceUsage::occurrenceDefinition : Class [0..*]
+/// {redefines definition}` (8.3.9.4: "An OccurrenceUsage is a Usage whose
+/// types are all Classes"), and so on down: a derived property that
+/// redefines another with a narrower type says that every value of the
+/// other is of that type. The derivations select by kind
+/// (`type->selectByKind(Classifier)`), so no OCL constraint states it, and
+/// [`RULES`](sysml_model::RULES) has none of them; but where `type` holds
+/// something of another kind, the redefinition cannot be had at all. A
+/// part typed by an attribute of the same name -- which is what the name
+/// resolves to when the attribute is a member of the namespace the part
+/// is declared in (KerML 8.2.3.5.4) -- is the case: its typing is no
+/// Class, and the model says something the abstract syntax cannot hold.
+/// The reference implementation refuses it ("An occurrence, item or part
+/// must be typed by occurrence definitions").
+///
+/// Asked of what a feature is typed by in its own declaration (its owned
+/// typings that are not implied), which is what a model can get wrong by
+/// a name: the typing `materialize_implied` writes to a base classifier
+/// is this crate's, not the model's, and the
+/// types it has by what it subsets and redefines are the library's, and
+/// what a redefinition carries over from a KerML feature typed by
+/// `Anything` is narrowed by an implied specialization the reader does not
+/// always make. A connection is not held to `occurrenceDefinition`: the
+/// standard library types one by a KerML `assoc`, which is no Class
+/// (`connection :MatesWith connect ...` in `ShapeItems`), and the reference
+/// implementation asks a connection only what it asks of a connection.
+/// Nor is a KerML connector held to `Connector::association : Association
+/// {redefines type}`: the specification's own examples type one by a
+/// `classifier` that unions associations (`A-3-3-OneToOneConnectors`), and
+/// the reference implementation does not ask it either.
+///
+/// One row per property whose chain of redefinitions reaches `type`; a
+/// property that only subsets (`itemDefinition`, `partDefinition`,
+/// `Step::behavior`) narrows nothing, and has no row. Each row is named by
+/// the property, since the specification names no constraint for it, and
+/// asked only of the elements no more specific row is about: a port typed
+/// by an attribute breaks `OccurrenceUsage::occurrenceDefinition` as well,
+/// and is said once, by `PortUsage::portDefinition`.
+const TYPINGS: &[sysml_model::Rule] = &[
+    typing!("Usage::definition", Usage, Classifier,
+        "The types of a Usage are Classifiers: `/definition : Classifier [0..*] {redefines type}`."),
+    typing!("AttributeUsage::attributeDefinition", AttributeUsage, DataType,
+        "The types of an AttributeUsage are DataTypes: `/attributeDefinition : DataType [0..*] {redefines definition}`."),
+    typing!("EnumerationUsage::enumerationDefinition", EnumerationUsage, EnumerationDefinition,
+        "The types of an EnumerationUsage are EnumerationDefinitions: `/enumerationDefinition : EnumerationDefinition [1] {redefines attributeDefinition}`."),
+    typing!("OccurrenceUsage::occurrenceDefinition", OccurrenceUsage, Class, [ConnectorAsUsage],
+        "An OccurrenceUsage is a Usage whose types are all Classes: `/occurrenceDefinition : Class [0..*] {redefines definition}`."),
+    typing!("PortUsage::portDefinition", PortUsage, PortDefinition,
+        "The types of a PortUsage are PortDefinitions: `/portDefinition : PortDefinition [0..*] {redefines occurrenceDefinition}`."),
+    typing!("InterfaceUsage::interfaceDefinition", InterfaceUsage, InterfaceDefinition,
+        "The types of an InterfaceUsage are InterfaceDefinitions: `/interfaceDefinition : InterfaceDefinition [0..*] {redefines connectionDefinition}`, which redefines `association`."),
+    typing!("AllocationUsage::allocationDefinition", AllocationUsage, AllocationDefinition,
+        "The types of an AllocationUsage are AllocationDefinitions: `/allocationDefinition : AllocationDefinition [0..*] {redefines connectionDefinition}`, which redefines `association`."),
+    typing!("ActionUsage::actionDefinition", ActionUsage, Behavior,
+        "The types of an ActionUsage are Behaviors: `/actionDefinition : Behavior [0..*] {redefines behavior, occurrenceDefinition}`."),
+    typing!("CalculationUsage::calculationDefinition", CalculationUsage, Function,
+        "The types of a CalculationUsage are Functions: `/calculationDefinition : Function [0..1] {redefines function, actionDefinition}`."),
+    typing!("CaseUsage::caseDefinition", CaseUsage, CaseDefinition,
+        "The types of a CaseUsage are CaseDefinitions: `/caseDefinition : CaseDefinition [0..1] {redefines calculationDefinition}`."),
+    typing!("AnalysisCaseUsage::analysisCaseDefinition", AnalysisCaseUsage, AnalysisCaseDefinition,
+        "The types of an AnalysisCaseUsage are AnalysisCaseDefinitions: `/analysisCaseDefinition : AnalysisCaseDefinition [0..1] {redefines caseDefinition}`."),
+    typing!("UseCaseUsage::useCaseDefinition", UseCaseUsage, UseCaseDefinition,
+        "The types of a UseCaseUsage are UseCaseDefinitions: `/useCaseDefinition : UseCaseDefinition [0..1] {redefines caseDefinition}`."),
+];
+
 /// The property a derivation is about, read off its name where the body
 /// does not say: `derive` then the metaclass then the property.
 fn named_after(rule: &sysml_model::Rule) -> String {
@@ -714,7 +802,7 @@ impl Workspace {
     /// means.
     pub fn check_rules(&mut self, files: &[usize]) -> Checked {
         let mut parsed: Vec<(&sysml_model::Rule, Option<Expr>, Option<String>)> = Vec::new();
-        for rule in sysml_model::RULES {
+        for rule in sysml_model::RULES.iter().chain(TYPINGS) {
             let defect = MISWRITTEN
                 .iter()
                 .chain(UNANSWERED.iter())
@@ -827,6 +915,19 @@ impl Workspace {
                 })
                 .collect();
             about.sort_by_key(|&(kind, elem, _)| (elem, kind));
+            // a row of `TYPINGS` is said of what no more specific row is
+            // about
+            if TYPINGS.iter().any(|it| it.name == rule.name) {
+                let model = self.model();
+                about.retain(|&(_, elem, _)| {
+                    let kind = model.kind(elem);
+                    !TYPINGS.iter().any(|other| {
+                        other.metaclass != rule.metaclass
+                            && other.metaclass.is_a(rule.metaclass)
+                            && kind.is_a(other.metaclass)
+                    })
+                });
+            }
             let about = about.into_iter().map(|(_, elem, it)| (elem, it));
             let mut asked = false;
             let mut unknown = None;

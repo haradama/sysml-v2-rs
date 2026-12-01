@@ -536,6 +536,48 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
          \tpackage Q {\n\t\tprivate import P::*;\n\t\tfilter @M | @N;\n\t}\n\
          \tpackage R {\n\t\tprivate import P::*;\n\t\tfilter not (@M) and @N;\n\t}\n}\n",
         &[],
+    // what a usage is typed by is of the kind the abstract syntax narrows
+    // its types to; the reference implementation refuses each of these
+    // ("An occurrence, item or part must be typed by occurrence
+    // definitions", "A port must be typed by port definitions", ...).
+    // A name resolves to the member of the namespace it is written in
+    // before an outer one (KerML 8.2.3.5.4): `'thing'` below is the
+    // attribute, not the part definition, and the part is typed by it.
+    (
+        "a part typed by an attribute that the name reaches first",
+        "package P {\n\tattribute def ThingId;\n\tpart def 'thing';\n\tpart def Holder {\n\
+         \t\tattribute thing : ThingId;\n\t\tref part station : 'thing';\n\t}\n}\n",
+        &["OccurrenceUsage::occurrenceDefinition"],
+    ),
+    (
+        "a part typed by an attribute definition",
+        "package P {\n\tattribute def N;\n\tpart def Q {\n\t\tpart p : N;\n\t}\n}\n",
+        &["OccurrenceUsage::occurrenceDefinition"],
+    ),
+    (
+        "an attribute typed by a part definition",
+        "package P {\n\tpart def R;\n\tpart def Q {\n\t\tattribute r : R;\n\t}\n}\n",
+        &["AttributeUsage::attributeDefinition", "validateAttributeUsageFeatures"],
+    ),
+    (
+        "a port typed by a part definition",
+        "package P {\n\tpart def R;\n\tpart def Q {\n\t\tport p : R;\n\t}\n}\n",
+        &["PortUsage::portDefinition"],
+    ),
+    (
+        "an action typed by a part definition",
+        "package P {\n\tpart def R;\n\tpart def Q {\n\t\taction a : R;\n\t}\n}\n",
+        &["ActionUsage::actionDefinition"],
+    ),
+    (
+        "a calculation typed by a part definition",
+        "package P {\n\tpart def R;\n\tpart def Q {\n\t\tcalc c : R;\n\t}\n}\n",
+        &["CalculationUsage::calculationDefinition"],
+    ),
+    (
+        "a reference typed by a feature",
+        "package P {\n\tattribute def N;\n\tpart def Q {\n\t\tattribute n : N;\n\t\tref r : n;\n\t}\n}\n",
+        &["Usage::definition"],
     ),
 ];
 
