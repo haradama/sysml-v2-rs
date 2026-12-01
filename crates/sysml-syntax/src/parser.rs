@@ -91,9 +91,20 @@ pub fn parse_dialect(text: &str, dialect: crate::Dialect) -> Parse {
         ended_a_loop: false,
     };
     parser.source_file();
+    let green = parser.builder.finish();
+    let mut errors = parser.errors;
+    // What the tolerant tail took as one more keyword of a usage, where
+    // the word stood for its name: said in the order of the text.
+    for found in crate::reserved::as_usage_names(&SyntaxNode::new_root(green.clone())) {
+        let at = errors
+            .iter()
+            .rposition(|said| said.range.start() <= found.range.start())
+            .map_or(0, |last| last + 1);
+        errors.insert(at, found);
+    }
     Parse {
-        green: parser.builder.finish(),
-        errors: parser.errors,
+        green,
+        errors,
         dialect,
     }
 }
@@ -4458,6 +4469,93 @@ mod tests {
         check_ok("action def A { succession first [0..1] a then [1] b; }");
         // and a name that only needed quoting is taken as written
         check_ok("part def 'frame';");
+    }
+
+    /// A usage named after a reserved word, which the tail took as one
+    /// more keyword of the declaration: the usage came out with no name,
+    /// or as another kind of element, and nothing was said. The reference
+    /// implementation refuses every one of these ("no viable alternative
+    /// at input"); the word goes in quotes.
+    #[test]
+    fn a_reserved_word_where_a_usage_is_named() {
+        for (member, word) in [
+            ("ref action join : A;", "join"),
+            ("action fork : A;", "fork"),
+            ("ref action merge : A;", "merge"),
+            ("action decide : A;", "decide"),
+            ("action perform : A;", "perform"),
+            ("ref action send : A;", "send"),
+            ("action terminate : A;", "terminate"),
+            ("action loop : A;", "loop"),
+            ("attribute to : Integer;", "to"),
+            ("attribute accept : Integer;", "accept"),
+            ("ref part join : T;", "join"),
+            ("ref join : T;", "join"),
+            ("exhibit state join : S;", "join"),
+            ("perform action join : A;", "join"),
+            ("event occurrence join : T;", "join"),
+            ("part first : T;", "first"),
+            ("attribute when [0..1];", "when"),
+            ("attribute until :> base;", "until"),
+            ("attribute to = 1;", "to"),
+            ("attribute ordered : Integer [1];", "ordered"),
+            ("state while;", "while"),
+        ] {
+            let text = format!("part def P {{ {member} }}");
+            let parse = parse(&text);
+            assert_eq!(parse.syntax().text().to_string(), text, "lossless: {text}");
+            let said: Vec<&str> = parse.errors().iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(
+                said,
+                [format!(
+                    "`{word}` is reserved; write `'{word}'` to use it as a name"
+                )],
+                "for {text}"
+            );
+            let at = parse.errors()[0].range;
+            assert_eq!(&text[at], word, "said at the word, for {text}");
+        }
+        for (text, word) in [
+            ("action def B { in to : T; }", "to"),
+            ("calc def C { return join : T; }", "join"),
+        ] {
+            let said: Vec<String> = parse(text)
+                .errors()
+                .iter()
+                .map(|e| e.message.clone())
+                .collect();
+            assert_eq!(
+                said,
+                [format!(
+                    "`{word}` is reserved; write `'{word}'` to use it as a name"
+                )],
+                "for {text}"
+            );
+        }
+        // in quotes each is the name
+        check_ok("part def P { ref action 'join' : A; attribute 'to' : Integer; }");
+    }
+
+    /// The same words where the language writes them straight after the
+    /// keywords of a usage with no name: as the node an action declares,
+    /// a state's parallel regions, how a feature is ordered, its default,
+    /// what a succession or a result says first. The reference
+    /// implementation accepts each of these.
+    #[test]
+    fn a_keyword_after_a_usage_s_keywords_that_is_its_own() {
+        check_ok("action def B { action accept : Sig; }");
+        check_ok("action def B { action terminate; }");
+        check_ok("action def B { action loop { } }");
+        check_ok("action def B { first start; then merge; }");
+        check_ok("action def B { then join; }");
+        check_ok("state def S { state parallel { } }");
+        check_ok("part def P { attribute ordered : Integer; }");
+        check_ok("part def P { attribute default = 3; }");
+        check_ok("calc def C { return part : Engine; return attribute : Real; }");
+        check_ok("action def B { succession first [0..1] a then [1] b; }");
+        // KerML's sufficiency marker on a feature without a name
+        let kerml = parse_dialect("feature a; feature all = a;", crate::Dialect::KerML);
+        assert!(kerml.ok(), "{:?}", kerml.errors());
     }
 
     #[test]

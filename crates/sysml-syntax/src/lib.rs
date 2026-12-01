@@ -25,6 +25,7 @@ pub mod fmt;
 mod kind;
 mod lexer;
 mod parser;
+mod reserved;
 
 pub use ast::{chain_base, is_name_chain};
 pub use kind::{
