@@ -3379,8 +3379,11 @@ fn scope_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxKind> {
         .into_iter()
 }
 
+/// Whether one of those keywords is `kind`. Asked once per flag a
+/// keyword can set, of every declaration, so it reads the tokens where
+/// they are and gathers nothing.
 fn scope_has(node: &SyntaxNode, kind: SyntaxKind) -> bool {
-    scope_tokens(node).any(|token| token == kind)
+    with_wrapper(node).any(|scope| has_token(&scope, kind))
 }
 
 fn kind_keywords(node: &SyntaxNode) -> Vec<SyntaxKind> {
