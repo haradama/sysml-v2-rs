@@ -1130,9 +1130,20 @@ impl Model {
     /// name that is simply wrong. Here it is the question.
     ///
     /// [`get`]: Model::get
+    ///
+    /// What an element holds, its metaclass declares: [`set`] is the only
+    /// writer and refuses anything else, and an element keeps the metaclass
+    /// it was made with. So a property held is a property declared, and one
+    /// not held answers `None` whether it is declared or not -- which is
+    /// read off the element, without asking the metaclass.
+    ///
+    /// [`set`]: Model::set
     pub fn maybe(&self, id: ElementId, prop: &str) -> Option<&Value> {
-        self.kind(id).feature(prop)?;
-        self.get(id, prop)
+        self.elements[id.index()]
+            .props
+            .iter()
+            .find(|(n, _)| *n == prop)
+            .map(|(_, v)| v)
     }
 
     /// A declared flag, where the model says so.
@@ -1397,6 +1408,43 @@ mod tests {
         assert_eq!(model.owned(pkg), &[part]);
         assert_eq!(model.name(part), Some("Vehicle"));
         assert_eq!(model.descendants(pkg).len(), 2);
+    }
+
+    /// `maybe` reads a property off the element without asking its
+    /// metaclass whether it has one. It answers what asking first
+    /// answers: of every element of a model built from text, for every
+    /// property any metaclass declares and for one none does.
+    #[test]
+    fn a_property_that_may_not_be_there_is_read_as_if_the_metaclass_were_asked() {
+        let parse = sysml_syntax::parse(
+            "package P { private import Q::*; part def Wheel { attribute size : Size = 1; }
+               abstract part def Car :> Vehicle { in ref part wheel[4] : Wheel redefines w; }
+               connection def Link { end part a : Car; end part b : Car; }
+               state def S { entry; state on; transition first on accept Go then on; } }",
+        );
+        let (model, _) = build_model(&parse);
+        let mut names: Vec<&str> = generated::ELEMENT_KINDS
+            .iter()
+            .flat_map(|kind| kind.own_features().iter().map(|it| it.name))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names.push("definitelyNotAProperty");
+        let mut held = 0;
+        for id in model.ids() {
+            for name in &names {
+                let declared = model.kind(id).feature(name);
+                let asked = declared.and_then(|_| model.get(id, name));
+                assert_eq!(model.maybe(id, name), asked, "{:?}.{name}", model.kind(id));
+                held += usize::from(asked.is_some());
+            }
+        }
+        // not vacuous: the names, the flags, the directions, the values
+        assert!(
+            model.len() > 20 && held > 30,
+            "{} elements, {held} held",
+            model.len()
+        );
     }
 
     #[test]
