@@ -48,6 +48,43 @@ fn every_metaclass_is_consistent() {
     assert!(!ElementKind::Element.is_a(ElementKind::Feature));
 }
 
+/// `ElementKind::feature` answers from a table made the first time it is
+/// asked. What the table holds is what a walk finds: the metaclass's own
+/// feature of that name, else the first ancestor's that has one, in the
+/// order `ancestors` lists them. Held for every metaclass and every name
+/// any metaclass declares, and for a name none does.
+#[test]
+fn a_feature_looked_up_is_the_one_a_walk_finds() {
+    let walked = |kind: ElementKind, name: &str| {
+        std::iter::once(&kind)
+            .chain(kind.ancestors())
+            .find_map(|from| from.own_features().iter().find(|it| it.name == name))
+    };
+    let mut names: Vec<&str> = ELEMENT_KINDS
+        .iter()
+        .flat_map(|kind| kind.own_features().iter().map(|it| it.name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names.push("definitelyNotAFeature");
+    let mut found = 0;
+    for (at, &kind) in ELEMENT_KINDS.iter().enumerate() {
+        // the table is indexed by where a metaclass stands in this slice
+        assert_eq!(kind as usize, at, "{kind:?}");
+        for name in &names {
+            let (tabled, walked) = (kind.feature(name), walked(kind, name));
+            assert_eq!(
+                tabled.map(std::ptr::from_ref),
+                walked.map(std::ptr::from_ref),
+                "{kind:?}.{name}"
+            );
+            found += usize::from(tabled.is_some());
+        }
+    }
+    // not vacuous: most metaclasses have dozens of features
+    assert!(found > 5_000, "{found}");
+}
+
 #[test]
 fn every_enum_literal_round_trips() {
     use FeatureDirectionKind as F;

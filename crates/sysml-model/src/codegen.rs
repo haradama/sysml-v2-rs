@@ -738,20 +738,49 @@ fn generate(
         "    pub fn feature(self, name: &str) -> Option<&'static FeatureMeta> {{"
     )
     .unwrap();
+    // Which features a metaclass has is asked of every property read
+    // off every element, and walking the metaclass and each of its
+    // ancestors for the name is most of what such a read costs. The
+    // answer is a constant of the metamodel, so it is tabled the first
+    // time it is asked: per metaclass, in the order of
+    // `ELEMENT_KINDS`, the features by name, its own before an
+    // ancestor's and an earlier ancestor's before a later one's --
+    // which is the one the walk found.
+    writeln!(w, "        use std::collections::HashMap;").unwrap();
+    writeln!(w, "        use std::sync::OnceLock;").unwrap();
     writeln!(
         w,
-        "        if let Some(f) = self.own_features().iter().find(|f| f.name == name) {{"
+        "        static BY_NAME: OnceLock<Vec<HashMap<&'static str, &'static FeatureMeta>>> ="
     )
     .unwrap();
-    writeln!(w, "            return Some(f);").unwrap();
-    writeln!(w, "        }}").unwrap();
-    writeln!(w, "        self.ancestors()").unwrap();
-    writeln!(w, "            .iter()").unwrap();
+    writeln!(w, "            OnceLock::new();").unwrap();
+    writeln!(w, "        let by_name = BY_NAME.get_or_init(|| {{").unwrap();
+    writeln!(w, "            ELEMENT_KINDS").unwrap();
+    writeln!(w, "                .iter()").unwrap();
+    writeln!(w, "                .map(|kind| {{").unwrap();
+    writeln!(w, "                    let mut features = HashMap::new();").unwrap();
     writeln!(
         w,
-        "            .find_map(|a| a.own_features().iter().find(|f| f.name == name))"
+        "                    for from in std::iter::once(kind).chain(kind.ancestors()) {{"
     )
     .unwrap();
+    writeln!(
+        w,
+        "                        for feature in from.own_features() {{"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "                            features.entry(feature.name).or_insert(feature);"
+    )
+    .unwrap();
+    writeln!(w, "                        }}").unwrap();
+    writeln!(w, "                    }}").unwrap();
+    writeln!(w, "                    features").unwrap();
+    writeln!(w, "                }})").unwrap();
+    writeln!(w, "                .collect()").unwrap();
+    writeln!(w, "        }});").unwrap();
+    writeln!(w, "        by_name.get(self as usize)?.get(name).copied()").unwrap();
     writeln!(w, "    }}").unwrap();
     writeln!(w, "}}").unwrap();
     writeln!(w).unwrap();

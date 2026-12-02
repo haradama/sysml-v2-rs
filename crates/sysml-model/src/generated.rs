@@ -2753,12 +2753,25 @@ impl ElementKind {
 
     /// Look up a feature by name on this metaclass or any ancestor.
     pub fn feature(self, name: &str) -> Option<&'static FeatureMeta> {
-        if let Some(f) = self.own_features().iter().find(|f| f.name == name) {
-            return Some(f);
-        }
-        self.ancestors()
-            .iter()
-            .find_map(|a| a.own_features().iter().find(|f| f.name == name))
+        use std::collections::HashMap;
+        use std::sync::OnceLock;
+        static BY_NAME: OnceLock<Vec<HashMap<&'static str, &'static FeatureMeta>>> =
+            OnceLock::new();
+        let by_name = BY_NAME.get_or_init(|| {
+            ELEMENT_KINDS
+                .iter()
+                .map(|kind| {
+                    let mut features = HashMap::new();
+                    for from in std::iter::once(kind).chain(kind.ancestors()) {
+                        for feature in from.own_features() {
+                            features.entry(feature.name).or_insert(feature);
+                        }
+                    }
+                    features
+                })
+                .collect()
+        });
+        by_name.get(self as usize)?.get(name).copied()
     }
 }
 
