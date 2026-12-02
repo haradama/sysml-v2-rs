@@ -75,8 +75,10 @@ impl Workspace {
     ///
     /// `Namespace::resolveGlobal` is one of the four the metamodel writes as
     /// prose rather than OCL. The last segment names the candidates and the
-    /// whole name picks one out -- a scan of every name in the workspace,
-    /// which is why the answers are kept.
+    /// whole name picks one out. The answers are kept, and so is which
+    /// elements declare which name ([`declaring`](Self::declaring)): found by
+    /// a scan of every name in the workspace, each new name asked for cost
+    /// one, and resolving the standard library asks for some dozens.
     ///
     /// The candidates are gathered rather than searched for: ranking them the
     /// way [`search_names`](Self::search_names) does is work for a person
@@ -91,11 +93,7 @@ impl Workspace {
         // way it is written and `A::'B::C'` is not `A::B::C`
         let wanted = sysml_syntax::split_qualified(qualified);
         let declared = wanted.last().cloned().unwrap_or_default();
-        let candidates: Vec<ElementId> = self
-            .named_elements()
-            .filter(|&(_, name)| name == declared)
-            .map(|(id, _)| id)
-            .collect();
+        let candidates = self.declaring(&declared);
         let found = candidates.into_iter().find(|&it| {
             let mut segments = Vec::new();
             let mut current = Some(it);
@@ -108,6 +106,25 @@ impl Workspace {
         });
         self.globals.insert(qualified.to_string(), found);
         found
+    }
+    /// The elements that declare `name`, in the order the model holds
+    /// them: what [`named_elements`](Self::named_elements) filtered by the
+    /// name gives.
+    ///
+    /// An index, entered as the model grows. A declared name is written
+    /// where the element is built from its text and nowhere afterwards --
+    /// resolution makes elements and relates them, and names none -- so
+    /// what was entered stands, and only the elements made since the last
+    /// question are read.
+    pub(crate) fn declaring(&mut self, name: &str) -> Vec<ElementId> {
+        let (entered, by_name) = &mut self.declared;
+        for id in self.model.ids().skip(*entered) {
+            if let Some(declared) = self.model.name(id) {
+                by_name.entry(declared.to_string()).or_default().push(id);
+            }
+        }
+        *entered = self.model.len();
+        by_name.get(name).cloned().unwrap_or_default()
     }
     /// Resolve a qualified name starting from the scope that contains
     /// `elem`. `elem` itself is excluded from name matches: a feature's own

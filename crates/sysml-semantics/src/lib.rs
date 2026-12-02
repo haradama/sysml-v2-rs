@@ -360,6 +360,11 @@ pub struct Workspace {
     /// handful over and over -- once per element it is checked of --
     /// and working one out is a scan of every name in the workspace.
     pub(crate) globals: HashMap<String, Option<ElementId>>,
+    /// Elements by the name they declare, in the order the model holds
+    /// them, with how many elements of the model have been entered.
+    /// Read through [`Workspace::declaring`], which enters the ones made
+    /// since.
+    pub(crate) declared: (usize, HashMap<String, Vec<ElementId>>),
     /// What the expression builder stood up, in the order it made them.
     /// A `RequirementUsage` is a kind of `BooleanExpression` and a
     /// subject is a kind of parameter, so what an expression is cannot
@@ -483,6 +488,7 @@ impl Clone for Workspace {
             // a speculative walk may write elements, and a name that
             // resolved to nothing before one is not settled
             globals: HashMap::new(),
+            declared: self.declared.clone(),
             expressions: Vec::new(),
             redefining: None,
             reverse: (0, HashMap::new()),
@@ -534,6 +540,7 @@ impl Workspace {
             elem_file: HashMap::new(),
             supertypes: HashMap::new(),
             globals: HashMap::new(),
+            declared: (0, HashMap::new()),
             expressions: Vec::new(),
             redefining: None,
             reverse: (0, HashMap::new()),
@@ -2300,5 +2307,48 @@ mod tests {
         assert_eq!(ws.qualified_name_of(found), "Deep::x");
         assert!(ws.named_globally("Crowd::P599::x").is_some());
         assert!(ws.named_globally("Deep::nothing").is_none());
+    }
+
+    /// Which elements declare a name is kept as an index that is entered as
+    /// the model grows. It says what reading every name says: before
+    /// anything is resolved, after resolution has made its elements, and
+    /// after a file arrives that declares a name already asked for.
+    #[test]
+    fn the_elements_declaring_a_name_are_the_ones_a_scan_finds() {
+        fn holds(ws: &mut Workspace) -> usize {
+            let mut names: Vec<String> = ws.named_elements().map(|(_, it)| it.into()).collect();
+            names.sort_unstable();
+            names.dedup();
+            names.push("declared nowhere".into());
+            for name in &names {
+                let scanned: Vec<ElementId> = ws
+                    .named_elements()
+                    .filter(|&(_, it)| it == name)
+                    .map(|(id, _)| id)
+                    .collect();
+                assert_eq!(ws.declaring(name), scanned, "{name}");
+            }
+            names.len()
+        }
+        let mut ws = Workspace::new();
+        ws.add_file(
+            "m.sysml",
+            "package M { part def Wheel; part def Car { part wheel : Wheel; part spare : Wheel; } \
+             package Inner { part def Wheel; } }",
+        );
+        assert_eq!(holds(&mut ws), 7);
+        assert!(ws.named_globally("Late::Wheel").is_none());
+        ws.resolve_all();
+        holds(&mut ws);
+        // a copy starts from what was entered, and enters what it makes
+        let mut copy = ws.clone();
+        ws.add_file("late.sysml", "package Late { part def Wheel; part w : Wheel; }");
+        ws.resolve_all();
+        assert_eq!(holds(&mut ws), 9);
+        let late = ws.named_globally("Late::Wheel").expect("declared since");
+        assert_eq!(ws.qualified_name_of(late), "Late::Wheel");
+        assert_eq!(ws.declaring("Wheel").len(), 3);
+        assert_eq!(copy.declaring("Wheel").len(), 2);
+        assert!(copy.named_globally("Late::Wheel").is_none());
     }
 }
