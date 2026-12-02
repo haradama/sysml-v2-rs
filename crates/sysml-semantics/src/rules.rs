@@ -85,6 +85,46 @@ fn operations() -> &'static [Defined] {
     })
 }
 
+/// Every constraint that is asked of a model, read: the specification's
+/// and the rows of [`TYPINGS`], each with its expression, or with why it
+/// is not run.
+///
+/// Which constraints there are and what each says does not depend on the
+/// model they are asked of, so they are read once, beside the derivations
+/// and the operations they call, and not on every check.
+fn constraints() -> &'static [Constraint] {
+    static PARSED: OnceLock<Vec<Constraint>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        sysml_model::RULES
+            .iter()
+            .chain(TYPINGS)
+            .map(|rule| {
+                let defect = MISWRITTEN
+                    .iter()
+                    .chain(UNANSWERED.iter())
+                    .find(|(name, _)| *name == rule.name);
+                // Every constraint the specification states can be read
+                // once `closed` has repaired the one it writes with a word
+                // that is no operator, and
+                // `every_constraint_the_specification_states_parses_but_its_own_one_defect`
+                // holds it so. What is left unread is what is left unrun,
+                // which is what `MISWRITTEN` names.
+                let expr = defect.is_none().then(|| {
+                    ocl::parse(&closed(rule.name, rule.ocl)).expect("every constraint can be read")
+                });
+                (rule, expr, defect.map(|&(_, why)| why))
+            })
+            .collect()
+    })
+}
+
+/// A constraint, what it says where it is run, and why where it is not.
+type Constraint = (
+    &'static sysml_model::Rule,
+    Option<Expr>,
+    Option<&'static str>,
+);
+
 /// One operation of the abstract syntax, read.
 struct Defined {
     of: ElementKind,
@@ -801,23 +841,7 @@ impl Workspace {
     /// about, subtypes included, since that is what "of every instance"
     /// means.
     pub fn check_rules(&mut self, files: &[usize]) -> Checked {
-        let mut parsed: Vec<(&sysml_model::Rule, Option<Expr>, Option<String>)> = Vec::new();
-        for rule in sysml_model::RULES.iter().chain(TYPINGS) {
-            let defect = MISWRITTEN
-                .iter()
-                .chain(UNANSWERED.iter())
-                .find(|(name, _)| *name == rule.name);
-            // Every constraint the specification states can be read
-            // once `closed` has repaired the one it writes with a word
-            // that is no operator, and
-            // `every_constraint_the_specification_states_parses_but_its_own_one_defect`
-            // holds it so. What is left unread is what is left unrun,
-            // which is what `MISWRITTEN` names.
-            let expr = defect.is_none().then(|| {
-                ocl::parse(&closed(rule.name, rule.ocl)).expect("every constraint can be read")
-            });
-            parsed.push((rule, expr, defect.map(|(_, why)| why.to_string())));
-        }
+        let parsed = constraints();
         // Grouped by metaclass once: asked element by element, every rule walks
         // the whole model to find the few it is about.
         // Every element under those files, not only the ones a syntax node stands
@@ -896,11 +920,10 @@ impl Workspace {
             .collect();
 
         let mut checked = Checked::default();
-        for (rule, expr, refused) in &parsed {
+        for (rule, expr, refused) in parsed {
             let Some(expr) = expr else {
-                checked
-                    .unevaluated
-                    .push((rule.name, refused.clone().expect("refused, or it parsed")));
+                let why = (*refused).expect("refused, or it parsed");
+                checked.unevaluated.push((rule.name, why.to_string()));
                 continue;
             };
             // in the order the model holds them: gathered from a hash map,
