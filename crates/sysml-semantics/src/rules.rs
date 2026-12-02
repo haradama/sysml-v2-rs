@@ -912,12 +912,12 @@ impl Workspace {
         // `chains` -- would have no `FeatureChaining`, and every rule reading
         // a `featureTarget` would go unevaluated until an unrelated KerML
         // file with one was checked beside them.
-        let present: HashSet<ElementKind> = self
-            .model()
-            .ids()
-            .map(|it| self.model().kind(it))
-            .chain(by_kind.keys().copied())
-            .collect();
+        let present = with_what_they_are(
+            self.model()
+                .ids()
+                .map(|it| self.model().kind(it))
+                .chain(by_kind.keys().copied()),
+        );
 
         let mut checked = Checked::default();
         for (rule, expr, refused) in parsed {
@@ -1490,7 +1490,8 @@ struct Scope<'a> {
     /// chain that comes back round to where it started -- which
     /// terminates by construction rather than by watching for it.
     depth: usize,
-    /// The metaclasses this model builds anywhere.
+    /// The metaclasses this model builds anywhere, each with every
+    /// metaclass it is a kind of ([`with_what_they_are`]).
     present: &'a HashSet<ElementKind>,
 }
 
@@ -2620,7 +2621,7 @@ impl Scope<'_> {
                 // tally: keeping none of them means there are none.
                 if kept.is_empty()
                     && !kind.is_a(ElementKind::Membership)
-                    && !self.present.iter().any(|it| it.is_a(kind))
+                    && !self.present.contains(&kind)
                 {
                     return Val::Unknown(format!(
                         "no `{}` is built anywhere in this model",
@@ -3603,6 +3604,22 @@ fn named_as_meant(written: &str) -> &str {
     }
 }
 
+/// `kinds`, and every metaclass one of them is a kind of.
+///
+/// "Does this model build a `Feature` anywhere" is asked wherever a
+/// `selectByKind` keeps nothing, and is true where it builds anything
+/// that is one. Asked of the metaclasses the model builds, that is a
+/// walk over all of them per question, and the question is asked very
+/// many times in one check; closed upwards once, it is one lookup.
+fn with_what_they_are(kinds: impl Iterator<Item = ElementKind>) -> HashSet<ElementKind> {
+    let built: HashSet<ElementKind> = kinds.collect();
+    let mut all = built.clone();
+    for kind in built {
+        all.extend(kind.ancestors().iter().copied());
+    }
+    all
+}
+
 /// The metaclass a type name in an OCL expression stands for.
 fn metaclass_named(expr: &Expr) -> Option<ElementKind> {
     match expr {
@@ -3626,8 +3643,7 @@ impl Workspace {
     /// the evaluation, and this is what tests it.
     fn judge(&mut self, ocl: &str, elem: ElementId) -> Option<bool> {
         let expr = ocl::parse(ocl).expect("the test writes OCL this reads");
-        let present: HashSet<ElementKind> =
-            self.model().ids().map(|it| self.model().kind(it)).collect();
+        let present = with_what_they_are(self.model().ids().map(|it| self.model().kind(it)));
         self.holds(&expr, &Val::Elem(elem), &present).ok()
     }
 }
