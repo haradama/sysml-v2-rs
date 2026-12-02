@@ -48,6 +48,23 @@ fn every_metaclass_is_consistent() {
     assert!(!ElementKind::Element.is_a(ElementKind::Feature));
 }
 
+/// `ElementKind::is_a` answers from a table the generator writes. What
+/// the table holds is what `ancestors` says: a metaclass is itself and
+/// each of its ancestors, and nothing else. Held for every pair.
+#[test]
+fn what_a_metaclass_is_is_itself_and_its_ancestors() {
+    let mut holds = 0;
+    for &kind in ELEMENT_KINDS {
+        for &of in ELEMENT_KINDS {
+            let listed = kind == of || kind.ancestors().contains(&of);
+            assert_eq!(kind.is_a(of), listed, "{kind:?} is a {of:?}");
+            holds += usize::from(listed);
+        }
+    }
+    // every metaclass is itself and an `Element`, and most are more
+    assert!(holds > 2 * ELEMENT_KINDS.len(), "{holds}");
+}
+
 /// `ElementKind::feature` answers from a table made the first time it is
 /// asked. What the table holds is what a walk finds: the metaclass's own
 /// feature of that name, else the first ancestor's that has one, in the

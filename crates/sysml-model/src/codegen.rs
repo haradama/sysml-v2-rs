@@ -685,11 +685,34 @@ fn generate(
     )
     .unwrap();
     writeln!(w, "    pub fn is_a(self, ancestor: ElementKind) -> bool {{").unwrap();
+    // Asked of every element a walk meets, so it is answered from a
+    // table and not by searching `ancestors`: per metaclass, in the
+    // order of `ELEMENT_KINDS`, one bit for each metaclass it is, itself
+    // among them.
+    let at: BTreeMap<&str, usize> = classes
+        .keys()
+        .enumerate()
+        .map(|(at, name)| (name.as_str(), at))
+        .collect();
+    let words = classes.len().div_ceil(64);
     writeln!(
         w,
-        "        self == ancestor || self.ancestors().contains(&ancestor)"
+        "        const KINDS_OF: [[u64; {words}]; {}] = [",
+        classes.len()
     )
     .unwrap();
+    for (name, ancs) in ancestors {
+        let mut bits = vec![0u64; words];
+        for it in std::iter::once(name).chain(ancs) {
+            let at = at[it.as_str()];
+            bits[at / 64] |= 1 << (at % 64);
+        }
+        let row: Vec<String> = bits.iter().map(|it| format!("{it:#018x}")).collect();
+        writeln!(w, "            [{}],", row.join(", ")).unwrap();
+    }
+    writeln!(w, "        ];").unwrap();
+    writeln!(w, "        let (kind, of) = (self as usize, ancestor as usize);").unwrap();
+    writeln!(w, "        KINDS_OF[kind][of / 64] & (1 << (of % 64)) != 0").unwrap();
     writeln!(w, "    }}").unwrap();
     writeln!(w).unwrap();
 
