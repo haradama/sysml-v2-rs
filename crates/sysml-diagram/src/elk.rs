@@ -177,7 +177,20 @@ impl Built {
                 }
                 false => {
                     let leaving = self.port_on(tail, PortSide::SOUTH);
-                    let arriving = self.port_on(head, PortSide::NORTH);
+                    // A line that runs on to a part drawn inside the box
+                    // comes in from below, where the parts are: from
+                    // above it would cross everything the box says.
+                    let arrives = match points_upward(edge.relation) {
+                        true => edge.inside.0.is_some(),
+                        false => edge.inside.1.is_some(),
+                    };
+                    let arriving = self.port_on(
+                        head,
+                        match arrives {
+                            true => PortSide::SOUTH,
+                            false => PortSide::NORTH,
+                        },
+                    );
                     self.graph.add_edge_source(id, ShapeId::Port(leaving));
                     self.graph.add_edge_target(id, ShapeId::Port(arriving));
                 }
@@ -512,6 +525,10 @@ fn end_holders(diagram: &Diagram, edge: &crate::Edge) -> (Vec<usize>, Vec<usize>
 /// within it, and a line from the node to its own inside is no edge of
 /// either graph.
 fn engine_routes(diagram: &Diagram, edge: &crate::Edge) -> bool {
+    // a line from a part inside a box to the box itself never leaves it
+    if edge.from == edge.to && edge.inside != (None, None) {
+        return false;
+    }
     let (from, to) = end_holders(diagram, edge);
     let inside = |frame: Option<usize>, holders: &[usize], other: Option<usize>| {
         frame.is_some_and(|frame| holders.contains(&frame) || other == Some(frame))

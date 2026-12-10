@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::graph::{lines, Node};
-use crate::layout::{band, child_boxes, skips};
+use crate::graph::{lines, Inside, Node};
+use crate::layout::{band, box_size, child_boxes, compartment_height, skips, SELF_REACH};
 use crate::{Diagram, Edge, Feature, Layout, Placed, Relation, Shape, Style};
 
 /// The arrowheads and diamonds every view draws with, defined once so a
@@ -175,6 +175,11 @@ struct Canvas<'a> {
     /// ports and the ones along the lines alike -- so that no two of
     /// them are put on one another.
     written: Vec<Placed>,
+    /// The ends of lines that run on past a border to a part drawn inside
+    /// the box: which edge, which of its ends, and where on the border it
+    /// came in. The box is drawn over whatever is under it, so what is
+    /// inside waits until it is.
+    doors: Vec<(usize, bool, (f64, f64))>,
 }
 
 impl<'a> Canvas<'a> {
@@ -202,6 +207,7 @@ impl<'a> Canvas<'a> {
             asides: Vec::new(),
             roles: Vec::new(),
             written: Vec::new(),
+            doors: Vec::new(),
         }
     }
 
@@ -316,6 +322,11 @@ impl<'a> Canvas<'a> {
             // the path the engine chose for this line, if it chose one: read
             // once, and the same answer for whichever way the line is drawn
             let routed = given(self.layout, index);
+            // a line from a part inside a box to the box itself is drawn
+            // inside it from end to end, over the box
+            if edge.from == edge.to && edge.inside != (None, None) {
+                continue;
+            }
             // A line that stops on a package stops on its frame: `import`
             // runs between namespace nodes, and a package is drawn round
             // what it holds rather than as a box. The engine routes it
@@ -691,6 +702,13 @@ impl<'a> Canvas<'a> {
                         (x2, y2) = slid(to, (x2, y2), second_away, shift);
                     }
                     let (marker, class) = pen(edge.relation, &self.style.skin);
+                    // what the line carries at an end that runs on inside
+                    // the box is drawn where it ends there
+                    let marker = match marker_of(edge.relation) {
+                        (_, true) if edge.inside.0.is_some() => String::new(),
+                        (_, false) if edge.inside.1.is_some() => String::new(),
+                        _ => marker,
+                    };
                     // a straight line that runs under an unrelated box reads as
                     // a connection to that box, so step around it instead: both
                     // boxes are left downward and joined in a clear channel
@@ -907,11 +925,13 @@ impl<'a> Canvas<'a> {
                     }
                     // `connection-graphical`: `rolename`, `multiplicity`
                     // and `c-adornment` are written where the line ends
-                    for (role, at, toward) in [
-                        (&edge.roles.0, (x1, y1), first_toward),
-                        (&edge.roles.1, (x2, y2), second_toward),
+                    for (second, role, inside, at, toward) in [
+                        (false, &edge.roles.0, &edge.inside.0, (x1, y1), first_toward),
+                        (true, &edge.roles.1, &edge.inside.1, (x2, y2), second_toward),
                     ] {
-                        if let Some(role) = role {
+                        if inside.is_some() {
+                            self.doors.push((index, second, at));
+                        } else if let Some(role) = role {
                             self.roles.push(((at, toward), role.clone()));
                         }
                     }
@@ -986,6 +1006,24 @@ impl<'a> Canvas<'a> {
         }
         let mut taken: Vec<Placed> = self.layout.placed.clone();
         taken.extend(self.written.iter().copied());
+        // and what the markers are called, and the packages, is written
+        // over the drawing too, the one after the names and the other
+        // before
+        for placed in &self.layout.placed {
+            let node = &self.diagram.nodes[placed.node];
+            if let Some((put, anchor)) = marker_name(node, placed, self.style) {
+                taken.push(text_box(put, anchor, &node.name, self.style));
+            }
+        }
+        taken.extend(self.layout.packages.iter().map(|frame| Placed {
+            node: 0,
+            x: frame.x,
+            y: frame.y,
+            width: self.style.name_width(&frame.name)
+                + 2.0 * self.style.padding
+                + self.style.package_slant(),
+            height: self.style.package_tab(),
+        }));
         for aside in &self.asides {
             let put = clear_spot(aside, &self.drawn, &taken, self.style);
             // the spot is the clearest one, but a name off the left of the
@@ -1011,19 +1049,11 @@ impl<'a> Canvas<'a> {
             let node = &self.diagram.nodes[placed.node];
             if let Some(glyph) = glyph_of(node.shape, placed) {
                 self.out.push_str(&glyph);
-                // what a marker is called is read above it: the `cdot-label`
-                // of an n-ary connection, or the name a control node was
-                // declared with
-                if !node.name.is_empty() {
-                    beside_with(
-                        &mut self.out,
-                        centre_of(placed),
-                        (0.0, -1.0),
-                        placed.height / 2.0,
-                        "middle",
-                        self.style,
-                        &node.name,
-                    );
+                // what a marker is called is read beside it: the
+                // `cdot-label` of an n-ary connection, or the name a
+                // control node was declared with
+                if let Some((put, anchor)) = marker_name(node, placed, self.style) {
+                    label_at(&mut self.out, put, anchor, &node.name);
                 }
                 continue;
             }
@@ -1049,6 +1079,166 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The lines that run on past a border to a part drawn inside the box,
+    /// from where each came in to the part it ends at.
+    fn inside(&mut self) {
+        let mut opened: HashMap<usize, usize> = HashMap::new();
+        let doors = std::mem::take(&mut self.doors);
+        for (index, edge) in self.diagram.edges.iter().enumerate() {
+            if edge.from == edge.to && edge.inside != (None, None) {
+                let nth = opened.entry(edge.from).or_default();
+                self.wholly_inside(edge, *nth);
+                *nth += 1;
+                continue;
+            }
+            for &(_, second, at) in doors.iter().filter(|door| door.0 == index) {
+                let (holder, inside, role) = match second {
+                    false => (edge.from, &edge.inside.0, &edge.roles.0),
+                    true => (edge.to, &edge.inside.1, &edge.roles.1),
+                };
+                let Some(inside) = inside else { continue };
+                let nth = opened.entry(holder).or_default();
+                let door = self.door(holder, inside.child, *nth);
+                *nth += 1;
+                let mut walked = inward(&self.layout.placed[holder], at, &door, self.style);
+                if !second {
+                    walked.reverse();
+                }
+                let (marker, class) = pen(edge.relation, &self.style.skin);
+                let carried = marker_of(edge.relation).1 != second;
+                let marker = if carried { marker } else { String::new() };
+                let ends = match second {
+                    false => (inside.port.as_deref(), None),
+                    true => (None, inside.port.as_deref()),
+                };
+                self.run(walked, (marker, class), ends);
+                if let Some(role) = role {
+                    let put = (door.x + 0.3 * self.style.line_height, door.level());
+                    label_at(&mut self.out, put, "start", role);
+                }
+            }
+        }
+    }
+
+    /// A line from a part inside a box to another, or to the box itself:
+    /// its border, or the port of it the line names.
+    fn wholly_inside(&mut self, edge: &Edge, nth: usize) {
+        let holder = edge.from;
+        let rect = self.layout.placed[holder];
+        let door = |inside: &Inside| self.door(holder, inside.child, nth);
+        let on_border = |name: &Option<String>| {
+            let (at, away) = anchored(&self.anchors, holder, name.as_deref())
+                .or_else(|| port_at(&self.placements[holder], name.as_deref()))?;
+            let half = port_side(self.style) / 2.0;
+            Some((at.0 - away.0 * half, at.1 - away.1 * half))
+        };
+        let from_border = |name: &Option<String>, door: &Door| match on_border(name) {
+            Some(at) => inward(&rect, at, door, self.style),
+            None => vec![(door.x, rect.y + rect.height), (door.x, door.bottom)],
+        };
+        let (walked, door) = match (&edge.inside.0, &edge.inside.1) {
+            (Some(one), Some(other)) => {
+                let (one, other) = (door(one), door(other));
+                let walked = vec![
+                    (one.x, one.bottom),
+                    (one.x, one.band),
+                    (other.x, other.band),
+                    (other.x, other.bottom),
+                ];
+                (walked, other)
+            }
+            (Some(one), None) => {
+                let one = door(one);
+                let mut walked = from_border(&edge.ends.1, &one);
+                walked.reverse();
+                (walked, one)
+            }
+            (None, Some(other)) => {
+                let other = door(other);
+                (from_border(&edge.ends.0, &other), other)
+            }
+            (None, None) => return,
+        };
+        let ends = (
+            edge.inside.0.as_ref().and_then(|it| it.port.as_deref()),
+            edge.inside.1.as_ref().and_then(|it| it.port.as_deref()),
+        );
+        self.run(walked, pen(edge.relation, &self.style.skin), ends);
+        if let Some(label) = &edge.label {
+            let put = (door.x + 0.5 * self.style.line_height, door.level());
+            label_at(&mut self.out, put, "start", label);
+        }
+    }
+
+    /// Where the `nth` line to run on inside a box meets the part it ends
+    /// at: at the bottom of it, by way of a band of its own under the row.
+    fn door(&self, holder: usize, child: usize, nth: usize) -> Door {
+        let rect = &self.layout.placed[holder];
+        let node = &self.diagram.nodes[holder];
+        let inners = child_boxes(node, (rect.x, rect.y, rect.width, rect.height), self.style);
+        let row = inners
+            .iter()
+            .map(|&(_, y, _, height)| y + height)
+            .fold(f64::MIN, f64::max);
+        let detours = node.links.iter().filter(|link| skips(link)).count();
+        let (x, y, width, height) = inners[child];
+        // beside whatever else leaves the part by the bottom
+        let spread = (nth as f64 - (node.doors as f64 - 1.0) / 2.0) * port_side(self.style)
+            + if detours > 0 {
+                0.5 * port_side(self.style)
+            } else {
+                0.0
+            };
+        let reach = (width / 2.0 - port_side(self.style)).max(0.0);
+        let x = x + width / 2.0 + spread.clamp(-reach, reach);
+        // and off the legs of the lines between the parts that do, or the
+        // two are drawn as one
+        let legs = skipping_legs(node, &inners, self.style);
+        let clear = |x: f64| legs.iter().all(|leg| (leg - x).abs() >= 4.0);
+        Door {
+            x: [x, x + 5.0, x - 5.0]
+                .into_iter()
+                .find(|&x| clear(x))
+                .unwrap_or(x),
+            bottom: y + height,
+            band: row + (detours + nth + 1) as f64 * band(self.style),
+        }
+    }
+
+    /// Write one line drawn inside a box, and the ports at its ends.
+    fn run(
+        &mut self,
+        mut walked: Vec<(f64, f64)>,
+        (marker, class): (String, String),
+        ends: (Option<&str>, Option<&str>),
+    ) {
+        let last = walked.len() - 1;
+        let (start, finish) = (walked[0], walked[last]);
+        let toward = (walked[1], walked[last - 1]);
+        walked[0] = off_port(start, toward.0, ends.0.is_some(), self.style);
+        walked[last] = off_port(finish, toward.1, ends.1.is_some(), self.style);
+        let plain: Vec<Vec<Hop>> = walked.windows(2).map(|_| Vec::new()).collect();
+        writeln!(
+            self.out,
+            "<path{class} fill=\"none\" d=\"{}\"{marker}/>",
+            spelled(&walked, &plain, 0.0)
+        )
+        .unwrap();
+        for (name, at, toward) in [(ends.0, start, toward.0), (ends.1, finish, toward.1)] {
+            if let Some(name) = name {
+                port(
+                    &mut self.out,
+                    &mut self.written,
+                    at,
+                    toward,
+                    name,
+                    None,
+                    self.style,
+                );
+            }
+        }
+    }
+
     /// The whole document.
     fn finish(mut self) -> String {
         self.out.push_str(&self.ports);
@@ -1067,7 +1257,59 @@ pub fn to_svg(diagram: &Diagram, layout: &Layout, style: &Style) -> String {
     canvas.edges();
     canvas.names();
     canvas.boxes();
+    canvas.inside();
     canvas.finish()
+}
+
+/// Where a line that runs on inside a box meets the part it ends at.
+struct Door {
+    /// How far across the bottom of the part.
+    x: f64,
+    /// The bottom of the part.
+    bottom: f64,
+    /// The band under the row of parts that the line runs along.
+    band: f64,
+}
+
+impl Door {
+    /// Where what is said of the line is read: just above its band.
+    fn level(&self) -> f64 {
+        (self.bottom.max(self.band - 20.0) + self.band) / 2.0
+    }
+}
+
+/// The way from `at`, on the border of a box, to the part inside it that
+/// `door` describes: along the inside of the border, clear of everything
+/// the box says, to the band under its parts and up into the one.
+fn inward(rect: &Placed, at: (f64, f64), door: &Door, style: &Style) -> Vec<(f64, f64)> {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let reach = 0.5 * style.padding;
+    // nearer the bottom than any other side, it is under the row already
+    let gaps = [bottom - at.1, at.0 - rect.x, right - at.0, at.1 - rect.y];
+    let nearest = (0..gaps.len())
+        .min_by(|&one, &other| gaps[one].abs().total_cmp(&gaps[other].abs()))
+        .expect("a box has four sides");
+    let mut walked = vec![at];
+    match nearest {
+        0 => walked.push((at.0, door.band)),
+        side => {
+            let left = match side {
+                1 => true,
+                2 => false,
+                _ => at.0 - rect.x < right - at.0,
+            };
+            let x = if left { rect.x + reach } else { right - reach };
+            if side == 3 {
+                walked.push((at.0, rect.y + reach));
+            }
+            let level = walked[walked.len() - 1].1;
+            walked.push((x, level));
+            walked.push((x, door.band));
+        }
+    }
+    walked.push((door.x, door.band));
+    walked.push((door.x, door.bottom));
+    walked
 }
 
 /// How far past a border a name set beside a port is put: out along the
@@ -1115,14 +1357,24 @@ pub(crate) fn label_room(diagram: &Diagram, at: usize, style: &Style) -> f64 {
     // named above itself rather than beside a border, centred, so half
     // the name hangs off each side of it
     if !matches!(node.shape, Shape::Box | Shape::Note) && !node.name.is_empty() {
-        room = room.max(named(&node.name) / 2.0 + across_of(style).abs());
+        room = room.max(match node.shape {
+            Shape::ConnectionDot => named(&node.name) / 2.0 + across_of(style).abs(),
+            // or to the right of it, which is where the lines are not
+            _ => named(&node.name) + 0.5 * style.line_height,
+        });
     }
-    // and what a line between two nested parts says is written across
-    // the middle of it, which is inside this box: a transition's trigger
-    // and effect can be longer than everything they run between
-    for link in &node.links {
-        if let Some(label) = &link.label {
-            room = room.max(named(label) / 2.0 + across_of(style).abs());
+    // and what a line between two nested parts that are not side by side
+    // says is written across the middle of it, under the parts, which is
+    // inside this box as far as the box is wide: a transition's trigger and
+    // effect can be longer than everything they run between. (Between two
+    // side by side the gap was made wide enough to hold it.)
+    let (width, height) = box_size(node, style);
+    let inners = child_boxes(node, (0.0, 0.0, width, height), style);
+    let middle = |at: usize| inners[at].0 + inners[at].2 / 2.0;
+    for link in node.links.iter().filter(|link| skips(link)) {
+        if let Some(label) = link.label.as_ref().filter(|_| link.from != link.to) {
+            let at = (middle(link.from) + middle(link.to)) / 2.0;
+            room = room.max(named(label) / 2.0 - at.min(width - at));
         }
     }
     room
@@ -1182,6 +1434,28 @@ pub(crate) fn with_room_for_labels(
     grown.width += left + right;
     grown.height += top + bottom;
     Some(grown)
+}
+
+/// Where the name of a node drawn as a marker is written, and the way it
+/// grows: above the dot of an n-ary connection, and to the right of a bar,
+/// a diamond or a crossed circle. A flow runs down the page, into the top
+/// of one and out of the bottom, and a name set over a bar was written
+/// across both the bar and the arrow landing on it.
+fn marker_name(node: &Node, placed: &Placed, style: &Style) -> Option<((f64, f64), &'static str)> {
+    if matches!(node.shape, Shape::Box | Shape::Note) || node.name.is_empty() {
+        return None;
+    }
+    let (cx, cy) = centre_of(placed);
+    Some(match node.shape {
+        Shape::ConnectionDot => (
+            beside_point((cx, cy), (0.0, -1.0), placed.height / 2.0, across_of(style)),
+            "middle",
+        ),
+        _ => (
+            (placed.x + placed.width + 0.3 * style.line_height, cy),
+            "start",
+        ),
+    })
 }
 
 /// The glyph the standard gives a node that is not a box: the filled
@@ -1931,6 +2205,22 @@ fn group_of(node: &Node, style: &Style) -> (String, &'static str) {
 
 fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &Style) {
     let (x, y, width, height) = rect;
+    // a control node inside a box is the same bar or diamond it is outside
+    // one
+    let whole = Placed {
+        node: 0,
+        x,
+        y,
+        width,
+        height,
+    };
+    if let Some(glyph) = glyph_of(node.shape, &whole) {
+        out.push_str(&glyph);
+        if let Some((put, anchor)) = marker_name(node, &whole, style) {
+            label_at(out, put, anchor, &node.name);
+        }
+        return;
+    }
     // `comment-node` is the folded-corner note, holding its text and
     // nothing else -- no keyword line, no compartments
     if node.shape == Shape::Note {
@@ -2007,6 +2297,22 @@ fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &S
             if node.rounded { 10 } else { 0 }
         )
         .unwrap();
+        // `send-action-node` carries a small arrow-ended flag in its corner
+        // and `accept-action-node` the notched one that fits it
+        let flag = match &node.keyword {
+            keyword if keyword.ends_with("send action") => Some("h 7 l 3 3.5 l -3 3.5 h -7 z"),
+            keyword if keyword.ends_with("accept action") => Some("h 10 v 7 h -10 l 3 -3.5 z"),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            writeln!(
+                out,
+                "<path class=\"initial\" d=\"M {:.1} {:.1} {flag}\"/>",
+                placed.x + 0.8 * style.padding,
+                placed.y + 0.5 * style.padding,
+            )
+            .unwrap();
+        }
         writeln!(
             out,
             "<text class=\"keyword\" x=\"{centre:.1}\" y=\"{:.1}\" text-anchor=\"middle\">\u{ab}{}\u{bb}</text>",
@@ -2030,6 +2336,22 @@ fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &S
         let mut top = header + 2.0 * style.line_height;
         for compartment in &node.compartments {
             let rule = top + style.padding / 2.0;
+            // what a send, an accept or an assignment says stands under
+            // its name with neither a rule nor a title over it
+            if compartment.label.is_empty() {
+                for (row, line) in compartment.lines.iter().enumerate() {
+                    writeln!(
+                        out,
+                        "<text class=\"feature\" x=\"{centre:.1}\" y=\"{:.1}\" \
+                         text-anchor=\"middle\">{}</text>",
+                        top + style.padding + (row as f64 + 0.75) * style.line_height,
+                        escape(&line.label())
+                    )
+                    .unwrap();
+                }
+                top += compartment_height(compartment, style);
+                continue;
+            }
             writeln!(
                 out,
                 "<line class=\"rule\" x1=\"{:.1}\" y1=\"{rule:.1}\" x2=\"{:.1}\" y2=\"{rule:.1}\"/>",
@@ -2057,16 +2379,70 @@ fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &S
                 )
                 .unwrap();
             }
-            top += style.padding + (1 + compartment.lines.len()) as f64 * style.line_height;
+            top += compartment_height(compartment, style);
         }
         writeln!(out, "</g>").unwrap();
     }
     let inners = child_boxes(node, rect, style);
+    bodies(out, node, &inners, &whole, style);
     // the lines first, so the boxes paint over their ends -- the same
     // order the canvas itself is drawn in
     interconnections(out, node, &inners, style);
     for (child, inner) in node.children.iter().zip(inners) {
         draw_box(out, child, inner, style);
+    }
+}
+
+/// The bodies an `if` or a loop is drawn in: `then-body`, `else-body` and
+/// `loop-body`, each a rule with its title over the steps it holds, and a
+/// rule between one body and the next.
+fn bodies(
+    out: &mut String,
+    node: &Node,
+    inners: &[(f64, f64, f64, f64)],
+    rect: &Placed,
+    style: &Style,
+) {
+    let row = inners.iter().map(|inner| inner.1).fold(f64::MAX, f64::min);
+    let mut first = true;
+    let mut at = 0;
+    while at < node.children.len() {
+        let heading = node.children[at].heading;
+        let run = node.children[at..]
+            .iter()
+            .take_while(|child| child.heading == heading)
+            .count();
+        let (one, other) = (inners[at], inners[at + run - 1]);
+        if let Some(heading) = heading {
+            let top = row - style.line_height - style.padding / 2.0;
+            if first {
+                writeln!(
+                    out,
+                    "<line class=\"rule\" x1=\"{:.1}\" y1=\"{top:.1}\" x2=\"{:.1}\" y2=\"{top:.1}\"/>",
+                    rect.x,
+                    rect.x + rect.width
+                )
+                .unwrap();
+            } else {
+                let x = (inners[at - 1].0 + inners[at - 1].2 + one.0) / 2.0;
+                writeln!(
+                    out,
+                    "<line class=\"rule\" x1=\"{x:.1}\" y1=\"{top:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\"/>",
+                    rect.y + rect.height
+                )
+                .unwrap();
+            }
+            first = false;
+            writeln!(
+                out,
+                "<text class=\"compartment\" x=\"{:.1}\" y=\"{:.1}\" \
+                 text-anchor=\"middle\">{heading}</text>",
+                (one.0 + other.0 + other.2) / 2.0,
+                row - 0.4 * style.line_height,
+            )
+            .unwrap();
+        }
+        at += run;
     }
 }
 
@@ -2102,10 +2478,10 @@ fn interconnections(out: &mut String, node: &Node, inners: &[(f64, f64, f64, f64
         // and comes up into the other: drawn straight it ran behind the
         // parts between and read as a line through each of them.
         if skips(link) {
-            let spread = (detoured as f64 - (detours as f64 - 1.0) / 2.0) * port_side(style);
             let band = row + (detoured + 1) as f64 * band(style);
             detoured += 1;
-            let (fx, tx) = (centre_of(&from).0 + spread, centre_of(&to).0 + spread);
+            let (fx, tx) = skipping_feet(link, detoured - 1, detours, inners, style);
+            let itself = link.from == link.to;
             let first = (fx, from.y + from.height);
             let second = (tx, to.y + to.height);
             writeln!(
@@ -2120,8 +2496,24 @@ fn interconnections(out: &mut String, node: &Node, inners: &[(f64, f64, f64, f64
             if let Some(name) = &link.ends.1 {
                 port(out, &mut written, second, (tx, band), name, None, style);
             }
-            if let Some(label) = &link.label {
-                beside(out, ((fx + tx) / 2.0, band), (tx, band), label, style);
+            match &link.label {
+                // beside the loop, there being no room within it
+                Some(label) if itself => label_at(
+                    out,
+                    (tx + 0.3 * style.line_height, band - 0.4 * style.line_height),
+                    "start",
+                    label,
+                ),
+                // over the band whichever way it runs: under the lowest of
+                // them is the border of the box
+                Some(label) => beside(
+                    out,
+                    ((fx + tx) / 2.0, band),
+                    (fx.max(tx), band),
+                    label,
+                    style,
+                ),
+                None => {}
             }
             continue;
         }
@@ -2161,6 +2553,39 @@ fn interconnections(out: &mut String, node: &Node, inners: &[(f64, f64, f64, f64
             );
         }
     }
+}
+
+/// How far across the parts it joins the `nth` line run under the row of
+/// them comes down and goes up again.
+///
+/// One that comes back to the part it leaves goes down, along and up
+/// again beside itself: the loop a state's own transition is drawn as.
+fn skipping_feet(
+    link: &Edge,
+    nth: usize,
+    of: usize,
+    inners: &[(f64, f64, f64, f64)],
+    style: &Style,
+) -> (f64, f64) {
+    let spread = (nth as f64 - (of as f64 - 1.0) / 2.0) * port_side(style);
+    let foot = |at: usize| inners[at].0 + inners[at].2 / 2.0 + spread;
+    match link.from == link.to {
+        true => (foot(link.from) - SELF_REACH, foot(link.to) + SELF_REACH),
+        false => (foot(link.from), foot(link.to)),
+    }
+}
+
+/// Where every such line inside one box comes down and goes up.
+fn skipping_legs(node: &Node, inners: &[(f64, f64, f64, f64)], style: &Style) -> Vec<f64> {
+    let skipping: Vec<&Edge> = node.links.iter().filter(|link| skips(link)).collect();
+    skipping
+        .iter()
+        .enumerate()
+        .flat_map(|(nth, link)| {
+            let (one, other) = skipping_feet(link, nth, skipping.len(), inners, style);
+            [one, other]
+        })
+        .collect()
 }
 
 /// For each edge, its perpendicular offset factor and how many edges share
@@ -2404,6 +2829,11 @@ fn port_places<'a>(
         .iter()
         .map(|(feature, _)| {
             diagram.edges.iter().enumerate().find_map(|(index, edge)| {
+                // a line inside the box comes to the port from behind
+                // and turns it to face nothing
+                if edge.from == edge.to && edge.inside != (None, None) {
+                    return None;
+                }
                 let (mine, theirs) = match (edge.from == at, edge.to == at) {
                     (true, _) => (0, edge.to),
                     (_, true) => (1, edge.from),
@@ -2819,21 +3249,50 @@ fn clear_spot(aside: &Aside, drawn: &[Leg], taken: &[Placed], style: &Style) -> 
     let length = dx.hypot(dy).max(f64::EPSILON);
     let along = (dx / length, dy / length);
     let cost = |put: &(f64, f64)| covered(*put, &aside.text, drawn, taken, style);
-    STOPS
-        .iter()
-        .flat_map(|stop| {
+    let spots = |across: &[f64]| {
+        let mut spots = Vec::new();
+        for stop in STOPS {
             let on = (start.0 + dx * stop, start.1 + dy * stop);
             // the side the name would fall on anyway comes first
-            [across_of(style), -across_of(style)].map(|across| beside_point(on, along, 0.0, across))
-        })
-        // ties go to the first, which is the stop nearest the middle
-        .min_by(|one, other| {
-            let (mine, theirs) = (cost(one), cost(other));
-            mine.0
-                .cmp(&theirs.0)
-                .then_with(|| mine.1.total_cmp(&theirs.1))
-        })
-        .expect("a stop to write the name at")
+            for &off in across {
+                for side in [off, -off] {
+                    spots.push(beside_point(on, along, 0.0, side));
+                }
+            }
+        }
+        spots
+    };
+    let best = |spots: Vec<(f64, f64)>| {
+        spots
+            .into_iter()
+            .map(|put| (cost(&put), put))
+            // ties go to the first, which is the stop nearest the middle
+            .min_by(|(mine, _), (theirs, _)| {
+                mine.0
+                    .cmp(&theirs.0)
+                    .then_with(|| mine.1.total_cmp(&theirs.1))
+            })
+            .expect("a stop to write the name at")
+    };
+    let hard_by = best(spots(&[across_of(style)]));
+    if hard_by.0 .0 == 0 {
+        return hard_by.1;
+    }
+    // Everywhere hard by the run is under a box or another name: a run can
+    // be no longer than the gap between a package's border and a box
+    // inside it. A name further off still reads as the line's, and one
+    // under something else does not read at all.
+    // (Beside an upright run, that is half of itself away.)
+    let clear = -0.3 * style.line_height - style.text_width(&aside.text) / 2.0;
+    let further: Vec<f64> = (1..ROWS)
+        .map(|nth| across_of(style) - nth as f64 * style.line_height)
+        .chain([clear])
+        .collect();
+    let off = best(spots(&further));
+    match off.0 .0 < hard_by.0 .0 {
+        true => off.1,
+        false => hard_by.1,
+    }
 }
 
 /// How much of a name set at `put` is lost, worst first: how many boxes
@@ -2914,10 +3373,12 @@ fn label_at(out: &mut String, (x, y): (f64, f64), anchor: &str, text: &str) {
 fn line_height_of(node: &Node, placed: &Placed, name: &str, style: &Style) -> Option<f64> {
     let mut top = placed.y + style.padding + 2.0 * style.line_height;
     for compartment in &node.compartments {
-        if let Some(row) = compartment.lines.iter().position(|line| line.name == name) {
+        let listed = !compartment.label.is_empty();
+        let row = compartment.lines.iter().position(|line| line.name == name);
+        if let Some(row) = row.filter(|_| listed) {
             return Some(top + style.padding + (row as f64 + 1.5) * style.line_height);
         }
-        top += style.padding + (1 + compartment.lines.len()) as f64 * style.line_height;
+        top += compartment_height(compartment, style);
     }
     None
 }
@@ -3138,6 +3599,7 @@ mod tests {
                 relation,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (end.map(str::to_string), None),
                 label: None,
             })
@@ -6105,5 +6567,106 @@ pub(crate) mod anchor_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_line_to_a_part_inside_a_box_is_drawn_over_the_box_to_the_part() {
+        let ws = resolved(
+            "state def S {\n\
+             \tstate a; state b { state c; state d; transition first c then c; }\n\
+             \ttransition first a then b.d;\n\
+             }\n",
+        );
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "S")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = crate::interconnection_diagram(ws.model(), owner);
+        let style = Style::default();
+        let laid_out = crate::layout(&diagram, &style);
+        let svg = to_svg(&diagram, &laid_out, &style);
+
+        // two heads: the loop's and the one that comes in from outside,
+        // which the line to the border does not have
+        assert_eq!(svg.matches("url(#transition)").count(), 2, "{svg}");
+        let b = diagram.nodes.iter().position(|it| it.name == "b").unwrap();
+        let rect = &laid_out.placed[b];
+        let inners = child_boxes(
+            &diagram.nodes[b],
+            (rect.x, rect.y, rect.width, rect.height),
+            &style,
+        );
+        // the last line drawn comes up into the bottom of `d`, over
+        // every box
+        let last = svg.rfind("marker-end=\"url(#transition)\"").unwrap();
+        assert!(last > svg.rfind("<rect class=\"box\"").unwrap());
+        let (x, y, width, height) = inners[1];
+        let start = svg[..last].rfind(" d=\"").unwrap();
+        let words: Vec<&str> = svg[start..last]
+            .trim_end_matches("\" ")
+            .split(' ')
+            .collect();
+        let landed: f64 = words[words.len() - 1].parse().unwrap();
+        assert!((landed - (y + height)).abs() < 0.1, "{words:?}");
+        let across: f64 = words[words.len() - 3].parse().unwrap();
+        assert!(x < across && across < x + width, "{words:?}");
+    }
+
+    #[test]
+    fn a_send_and_an_accept_carry_their_flags() {
+        let ws = resolved(
+            "item def Sig; action def A { action s send new Sig(); then action a accept Sig; \
+             then action b; }\n",
+        );
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "A")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = crate::interconnection_diagram(ws.model(), owner);
+        let style = Style::default();
+        let svg = to_svg(&diagram, &crate::layout(&diagram, &style), &style);
+        assert_eq!(svg.matches("<path class=\"initial\"").count(), 2, "{svg}");
+    }
+
+    #[test]
+    fn a_bar_is_named_beside_itself_and_clear_of_it() {
+        let ws = resolved("action def A { fork fk; action b; first fk then b; }\n");
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "A")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = crate::interconnection_diagram(ws.model(), owner);
+        let style = Style::default();
+        let laid_out = crate::layout(&diagram, &style);
+        let at = diagram.nodes.iter().position(|it| it.name == "fk").unwrap();
+        let bar = &laid_out.placed[at];
+        let (put, anchor) = super::marker_name(&diagram.nodes[at], bar, &style).unwrap();
+        let name = text_box(put, anchor, "fk", &style);
+        assert!(!overlaps(&name, bar));
+        assert!(name.x + name.width <= laid_out.width);
+    }
+
+    #[test]
+    fn a_name_on_a_run_too_short_to_hold_it_moves_off_what_is_there() {
+        // a package's border and a box just inside it: the gap between
+        // them is the whole of the run
+        let style = Style::default();
+        let aside = Aside {
+            run: ((100.0, 40.0), (100.0, 50.0)),
+            text: "\u{ab}private import\u{bb}".to_string(),
+        };
+        let taken = [Placed {
+            node: 0,
+            x: 96.0,
+            y: 30.0,
+            width: 40.0,
+            height: 30.0,
+        }];
+        let put = clear_spot(&aside, &[], &taken, &style);
+        let rect = text_box(put, "middle", &aside.text, &style);
+        assert!(!overlaps(&rect, &taken[0]), "{put:?}");
     }
 }
