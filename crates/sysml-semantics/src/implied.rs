@@ -150,6 +150,16 @@ impl Workspace {
     /// not a binary one, whatever keyword declared it.
     pub(crate) fn implied_bases_of(&mut self, elem: ElementId) -> Vec<&'static str> {
         let mut implied = implied_bases(self.model.kind(elem));
+        // "composite TransitionUsage whose owningType is a StateDefinition
+        // or StateUsage": what an action writes -- `first d if c then a;`
+        // -- is a `DecisionTransitionAction`, and no state's
+        let in_a_state = self.model.owner(elem).is_some_and(|it| {
+            let owner = self.model.kind(it);
+            owner.is_a(ElementKind::StateDefinition) || owner.is_a(ElementKind::StateUsage)
+        });
+        if in_a_state && self.model.kind(elem) == ElementKind::TransitionUsage {
+            implied.insert(0, "States::StateTransitionAction");
+        }
         // "numEnds != 2 ? base : binary" -- what a connector or an
         // association specializes without saying so is the binary
         // library type where it relates exactly two things and the
@@ -484,6 +494,7 @@ impl Workspace {
             self.imply_crossing(elem);
             self.imply_control_succession(elem);
             self.imply_assignment_target(elem);
+            self.imply_source_target(elem);
         }
         // An end redefines more ends than it did before this pass, and
         // every end with a cross feature of its own now crosses to it:
@@ -504,6 +515,8 @@ impl Workspace {
             self.imply_value_binding(elem, &mut featured);
             self.imply_reference_binding(elem, &mut featured);
             self.imply_result_binding(elem);
+            self.imply_instance_binding(elem);
+            self.imply_transition_bindings(elem, &mut featured);
         }
         written + (self.model.len() - before)
     }
@@ -760,16 +773,7 @@ impl Workspace {
             if said {
                 continue;
             }
-            let subsetting = self.model.create(ElementKind::Subsetting);
-            self.model.add_owned(succession, subsetting);
-            self.model
-                .set(subsetting, "subsettingFeature", Value::Ref(succession));
-            self.model.set(subsetting, "isImplied", Value::Bool(true));
-            self.model
-                .set(succession, "isImpliedIncluded", Value::Bool(true));
-            let chain = self.chain_under(subsetting, vec![node, link]);
-            self.model
-                .set(subsetting, "subsettedFeature", Value::Ref(chain));
+            self.imply_subsetting_of_chain(succession, vec![node, link]);
         }
     }
     /// `checkAssignmentActionUsageStartingAtRedefinition`, `...Accessed
@@ -855,6 +859,75 @@ impl Workspace {
                 );
             }
         }
+    }
+    /// `checkFeatureChainExpressionTargetRedefinition`, `...SourceTarget
+    /// Redefinition` and `...ResultSpecialization`: the first parameter of
+    /// `s.a` owns a feature that redefines `ControlFunctions::'.'::source::
+    /// target` and the `a` chained to, and what the expression comes to
+    /// subsets the chain from the one to the other. Subsetting `a` alone,
+    /// it was the `a` of anything and not of `s`.
+    fn imply_source_target(&mut self, elem: ElementId) {
+        if self.model.kind(elem) != ElementKind::FeatureChainExpression {
+            return;
+        }
+        let model = &self.model;
+        let handed = model
+            .owned(elem)
+            .iter()
+            .copied()
+            .find(|&it| model.maybe(it, "direction") == Some(&Value::EnumLit("in")));
+        let target = model.owned(elem).iter().copied().find_map(|it| {
+            match (model.kind(it), model.maybe(it, "memberElement")) {
+                (ElementKind::Membership, Some(Value::Ref(to))) => Some(*to),
+                (ElementKind::Feature, _) if model.owning_member(it) => Some(it),
+                _ => None,
+            }
+        });
+        let (Some(source), Some(target), Some(result)) =
+            (handed, target, self.result_parameter(elem))
+        else {
+            return;
+        };
+        // Only an end redefines an end -- `validateRedefinitionEnd
+        // Conformance` -- which the feature of a parameter is not.
+        if self.model.flag(target, "isEnd") {
+            return;
+        }
+        let Some(library) = self.library_type(elem, "ControlFunctions::.::source::target") else {
+            return;
+        };
+        let model = &self.model;
+        let held = model.owned(source).iter().copied().find(|&it| {
+            model.kind(it).is_a(ElementKind::Feature)
+                && sysml_model::membership_kind(model, it).is_a(ElementKind::FeatureMembership)
+        });
+        let reached = held.unwrap_or_else(|| {
+            let it = self.model.create(ElementKind::Feature);
+            self.model.add_owned(source, it);
+            it
+        });
+        for redefined in [library, target] {
+            if !self.redefines(reached, redefined) {
+                self.implied_relationship(
+                    reached,
+                    ElementKind::Redefinition,
+                    ("redefiningFeature", "redefinedFeature"),
+                    redefined,
+                );
+            }
+        }
+        // what resolution wrote to look names up through
+        let alone = self.model.owned(result).iter().copied().find(|&it| {
+            self.model.kind(it) == ElementKind::Subsetting
+                && self.model.flag(it, "isImplied")
+                && self.model.maybe(it, "subsettedFeature") == Some(&Value::Ref(target))
+        });
+        let Some(subsetting) = alone else {
+            return;
+        };
+        let chain = self.chain_under(subsetting, vec![source, reached]);
+        self.model
+            .set(subsetting, "subsettedFeature", Value::Ref(chain));
     }
     /// Write one implied relationship from `elem` to `to`, and say of
     /// `elem` that it holds one.
@@ -1067,11 +1140,12 @@ impl Workspace {
     }
     /// A feature that is a chain through `steps`, owned by `holder` --
     /// and one of the `things`, as every feature that says nothing else
-    /// is, but for the chain a crossing names (see [`imply`](Self::imply)).
+    /// is, but for the chain a crossing or a subsetting names (see
+    /// [`imply`](Self::imply)).
     fn chain_under(&mut self, holder: ElementId, steps: Vec<ElementId>) -> ElementId {
         let chain = self.model.create(ElementKind::Feature);
         self.model.add_owned(holder, chain);
-        if !self.model.kind(holder).is_a(ElementKind::CrossSubsetting) {
+        if !self.names_a_chain(holder) {
             if let Some(things) = self.library_type(holder, "Base::things") {
                 self.implied_relationship(
                     chain,
@@ -1092,6 +1166,13 @@ impl Workspace {
                 .set(chaining, "chainingFeature", Value::Ref(step));
         }
         chain
+    }
+    /// Whether what a relationship holds is a chain and no more.
+    fn names_a_chain(&self, holder: ElementId) -> bool {
+        matches!(
+            self.model.kind(holder),
+            ElementKind::CrossSubsetting | ElementKind::Subsetting
+        )
     }
     /// `checkFeatureValueBindingConnector` -- "not isDefault implies
     /// featureWithValue.ownedMember->selectByKind(BindingConnector)->
@@ -1239,6 +1320,80 @@ impl Workspace {
             vec![Featuring::By(elem)],
             true,
         );
+    }
+    /// `checkInvocationExpressionBehaviorBindingConnector`: "If the
+    /// instantiatedType of an InvocationExpression is neither a Function
+    /// nor a Feature whose type is a Function, then the
+    /// InvocationExpression must own a BindingConnector between itself and
+    /// its result parameter" -- `B(1)`, of a behavior, comes to the
+    /// performance it is.
+    fn imply_instance_binding(&mut self, elem: ElementId) {
+        let Some(invoked) = self.invoked(elem) else {
+            return;
+        };
+        let a_function = |ws: &Self, it: ElementId| ws.model.kind(it).is_a(ElementKind::Function);
+        if a_function(self, invoked)
+            || self
+                .types_of(invoked)
+                .into_iter()
+                .any(|ty| a_function(self, ty))
+            || self.model.kind(invoked).is_a(ElementKind::Expression)
+            || self.binds_already(elem)
+        {
+            return;
+        }
+        let Some(result) = self.result_parameter(elem) else {
+            return;
+        };
+        self.bind(
+            elem,
+            Bound::To(elem),
+            Bound::To(result),
+            vec![Featuring::By(elem)],
+            true,
+        );
+    }
+    /// `checkTransitionUsageSuccessionBindingConnector` and
+    /// `checkTransitionUsageSourceBindingConnector`: a transition owns a
+    /// binding "between its succession and the inherited Feature
+    /// TransitionPerformances::TransitionPerformance::transitionLink", and
+    /// one "between its source and its first input parameter".
+    fn imply_transition_bindings(
+        &mut self,
+        elem: ElementId,
+        done: &mut HashMap<ElementId, Vec<ElementId>>,
+    ) {
+        if self.model.kind(elem) != ElementKind::TransitionUsage || self.binds_already(elem) {
+            return;
+        }
+        let succession = self
+            .model
+            .owned(elem)
+            .iter()
+            .copied()
+            .find(|&it| self.model.kind(it).is_a(ElementKind::Succession));
+        let link = self.library_type(
+            elem,
+            "TransitionPerformances::TransitionPerformance::transitionLink",
+        );
+        let source = succession.and_then(|it| self.model.related_feature(it).first().copied());
+        let handed = self
+            .model
+            .owned(elem)
+            .iter()
+            .copied()
+            .find(|&it| self.model.maybe(it, "direction") == Some(&Value::EnumLit("in")));
+        for (one, other) in [(succession, link), (source, handed)] {
+            let (Some(one), Some(other)) = (one, other) else {
+                continue;
+            };
+            let featuring = self
+                .featured(elem, done)
+                .into_iter()
+                .map(Featuring::By)
+                .collect();
+            self.bind(elem, Bound::To(one), Bound::To(other), featuring, true);
+        }
     }
     /// Whether `elem` owns a binding the standard implies already.
     fn binds_already(&self, elem: ElementId) -> bool {
@@ -1402,15 +1557,15 @@ impl Workspace {
         if !kind.is_a(ElementKind::Type) || !settled.insert(elem) {
             return 0;
         }
-        // The chain an implied crossing names says what is crossed and
-        // is nothing in its own right: the reference implementation
-        // gives it no specialization, where the chain a binding's end
-        // refers to is one of the `things`.
-        let names_a_crossing = self.model.owner(elem).is_some_and(|owner| {
-            self.model.kind(owner).is_a(ElementKind::CrossSubsetting)
-                && self.model.flag(owner, "isImplied")
-        });
-        if names_a_crossing {
+        // The chain an implied crossing or subsetting names says what is
+        // crossed or subsetted and is nothing in its own right: the
+        // reference implementation gives it no specialization, where the
+        // chain a binding's end refers to is one of the `things`.
+        let named = self
+            .model
+            .owner(elem)
+            .is_some_and(|owner| self.names_a_chain(owner) && self.model.flag(owner, "isImplied"));
+        if named {
             return 0;
         }
         // "The specific Type of a Specialization cannot be a
@@ -1431,6 +1586,7 @@ impl Workspace {
         for general in self.generals(elem) {
             written += self.imply(general, settled);
         }
+        written += self.imply_valuation(elem);
         for (base, held) in self.implied_of(elem) {
             // what the base itself specializes is part of whether
             // another one is reached through it
@@ -1443,7 +1599,7 @@ impl Workspace {
             // other, and the base its metaclass names is
             // `BinaryConnection`, which specializes it.
             let reached = match held {
-                Held::Specialized => reaches(&self.model, elem, base),
+                Held::Specialized => self.reaches_as_written(elem, base),
                 Held::Redefined => self.redefines(elem, base),
             };
             if base == elem || reached || reaches(&self.model, base, elem) {
@@ -1487,6 +1643,32 @@ impl Workspace {
             written += 1;
         }
         written
+    }
+    /// Whether `elem` specializes `base` by what the model holds, the
+    /// chains the standard implies it subsets among it: what a feature's
+    /// value comes to, and what a feature chain expression does.
+    fn reaches_as_written(&self, elem: ElementId, base: ElementId) -> bool {
+        let mut queue = vec![elem];
+        let mut seen = HashSet::new();
+        while let Some(at) = queue.pop() {
+            if at == base {
+                return true;
+            }
+            if !seen.insert(at) {
+                continue;
+            }
+            for general in self.generals(at) {
+                queue.push(general);
+                let implied = self
+                    .model
+                    .owner(general)
+                    .is_some_and(|it| self.names_a_chain(it) && self.model.flag(it, "isImplied"));
+                if implied {
+                    queue.extend(self.model.chaining_feature(general).last());
+                }
+            }
+        }
+        false
     }
     /// What `elem` holds a specialization of, written or implied.
     fn generals(&self, elem: ElementId) -> Vec<ElementId> {
@@ -1991,33 +2173,8 @@ impl Workspace {
             if let Some(function) = function {
                 out.push((function, Held::Specialized));
             }
-        }
-        // `checkFeatureValuationSpecialization`: "direction = null and
-        // ownedSpecializations->forAll(isImplied) implies ownedMembership->
-        // selectByKind(FeatureValue)->forAll(fv | specializes(
-        // fv.value.result))" -- a feature that says nothing of what it
-        // is, and is given a value, is one of what the value comes to
-        let says_nothing = self.model.maybe(elem, "direction").is_none()
-            && self.model.owned(elem).iter().all(|&it| {
-                !self.model.kind(it).is_a(ElementKind::Specialization)
-                    || self.model.flag(it, "isImplied")
-            });
-        if says_nothing {
-            let results: Vec<ElementId> = self
-                .model
-                .owned(elem)
-                .iter()
-                .filter(|&&it| self.model.kind(it) == ElementKind::FeatureValue)
-                .filter_map(|&it| self.model.maybe(it, "value").and_then(Value::as_id))
-                .filter_map(|value| {
-                    self.model
-                        .owned(value)
-                        .iter()
-                        .copied()
-                        .find(|&it| self.model.member_role(it) == Some(Role::Return))
-                })
-                .collect();
-            out.extend(results.into_iter().map(|it| (it, Held::Specialized)));
+        } else if let Some(invoked) = self.invoked(elem) {
+            out.push((invoked, Held::Specialized));
         }
         // `checkFeatureParameterRedefinition`: "for each direct supertype
         // of its owningType that is also a Behavior or Step, it must
@@ -2055,15 +2212,94 @@ impl Workspace {
         // beside it: a type has one of each, so the one it writes stands
         // for the one each type it specializes declares
         if let Some(role @ (Role::Subject | Role::Objective)) = role {
-            for sup in self.supertypes_of(owner) {
-                for sibling in self.model.owned(sup).to_vec() {
-                    if sibling != elem && self.model.member_role(sibling) == Some(role) {
-                        out.push((sibling, Held::Redefined));
-                    }
+            for above in self.members_of_role_above(owner, role) {
+                if above != elem {
+                    out.push((above, Held::Redefined));
                 }
             }
         }
         out
+    }
+    /// What an invocation instantiates -- `InstantiationExpression::
+    /// instantiatedType`, the member of the first membership that is no
+    /// feature's: what `f(x)` names, the function or the feature, or the
+    /// chain it goes through. A constructor instantiates too, and does
+    /// not specialize what it constructs.
+    fn invoked(&self, elem: ElementId) -> Option<ElementId> {
+        if self.model.kind(elem) != ElementKind::InvocationExpression {
+            return None;
+        }
+        self.model.owned(elem).iter().find_map(|&it| {
+            let invoked = match self.model.kind(it) {
+                ElementKind::Membership => self.model.maybe(it, "memberElement")?.as_id()?,
+                ElementKind::Feature if self.model.owning_member(it) => it,
+                _ => return None,
+            };
+            self.model
+                .kind(invoked)
+                .is_a(ElementKind::Type)
+                .then_some(invoked)
+        })
+    }
+    /// `checkFeatureValuationSpecialization`: "direction = null and
+    /// ownedSpecializations->forAll(isImplied) implies ownedMembership->
+    /// selectByKind(FeatureValue)->forAll(fv | specializes(
+    /// fv.value.result))" -- a feature that says nothing of what it is,
+    /// and is given a value, is one of what the value comes to. The
+    /// reference implementation writes it as a subsetting of the chain
+    /// from the value to its result, which a literal only inherits.
+    fn imply_valuation(&mut self, elem: ElementId) -> usize {
+        if !self.model.kind(elem).is_a(ElementKind::Feature)
+            || self.model.maybe(elem, "direction").is_some()
+        {
+            return 0;
+        }
+        let says_nothing = self.model.owned(elem).iter().all(|&it| {
+            !self.model.kind(it).is_a(ElementKind::Specialization)
+                || self.model.flag(it, "isImplied")
+        });
+        if !says_nothing {
+            return 0;
+        }
+        let values: Vec<ElementId> = self
+            .model
+            .owned(elem)
+            .iter()
+            .filter(|&&it| self.model.kind(it) == ElementKind::FeatureValue)
+            .filter_map(|&it| self.model.maybe(it, "value").and_then(Value::as_id))
+            .collect();
+        let mut written = 0;
+        for value in values {
+            let Some(result) = self
+                .result_parameter(value)
+                .or_else(|| self.inherited_result(value, value))
+            else {
+                continue;
+            };
+            let said = self
+                .generals(elem)
+                .into_iter()
+                .any(|general| self.model.chaining_feature(general) == [value, result]);
+            if said {
+                continue;
+            }
+            let before = self.model.len();
+            self.imply_subsetting_of_chain(elem, vec![value, result]);
+            written += self.model.len() - before;
+        }
+        written
+    }
+    /// An implied subsetting by `elem` of the chain through `steps`.
+    fn imply_subsetting_of_chain(&mut self, elem: ElementId, steps: Vec<ElementId>) {
+        let subsetting = self.model.create(ElementKind::Subsetting);
+        self.model.add_owned(elem, subsetting);
+        self.model
+            .set(subsetting, "subsettingFeature", Value::Ref(elem));
+        self.model.set(subsetting, "isImplied", Value::Bool(true));
+        self.model.set(elem, "isImpliedIncluded", Value::Bool(true));
+        let chain = self.chain_under(subsetting, steps);
+        self.model
+            .set(subsetting, "subsettedFeature", Value::Ref(chain));
     }
     /// What one element specializes without saying so.
     ///

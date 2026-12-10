@@ -178,6 +178,11 @@ impl Workspace {
             // and `validateInvocationExpressionInstantiatedType` holds
             // what invokes it to invoking something typed by a
             // behaviour. The notation writes that type nowhere.
+            // `x.metadata` names an element and invokes nothing: what it
+            // comes to is a `Metaobject`, and no `x`
+            if self.model.kind(elem) == ElementKind::MetadataAccessExpression {
+                continue;
+            }
             self.type_by_implied_bases(target);
             self.hands_over_what_it_takes(elem, target, stats);
             if self.model.kind(elem) == ElementKind::ConstructorExpression {
@@ -635,7 +640,10 @@ impl Workspace {
         // comes to is the thing itself: `new A(...)` comes to an `A`,
         // and a classifier hands nothing back for the result to
         // redefine.
-        let a_function = self.model.kind(function).is_a(ElementKind::Function)
+        // `expr at { ... }` is typed by a function it does not name.
+        let kind = self.model.kind(function);
+        let a_function = kind.is_a(ElementKind::Function)
+            || kind.is_a(ElementKind::Expression)
             || self
                 .supertypes_of(function)
                 .into_iter()

@@ -966,7 +966,9 @@ impl Workspace {
             return self.resolve_from(elem, &written);
         };
         for seg in segments {
-            current = self.lookup(current, seg, Reach::all(Access::External))?;
+            // whatever it declares, `protected ref var` among it: the
+            // path is the standard's and not a reference from outside
+            current = self.lookup(current, seg, Reach::all(Access::Inherited))?;
         }
         Some(current)
     }

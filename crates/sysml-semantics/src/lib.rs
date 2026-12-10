@@ -1742,8 +1742,9 @@ pub(crate) fn implicit_supertype(kind: ElementKind) -> &'static [&'static str] {
         ActionDefinition | ActionUsage | PerformActionUsage => &["Actions::Action"],
         SendActionUsage => &["Actions::SendAction"],
         // the library calls TransitionAction "the base type of all
-        // TransitionUsages"; it owns accepter and effect
-        TransitionUsage => &["States::StateTransitionAction", "Actions::TransitionAction"],
+        // TransitionUsages"; it owns accepter and effect. One in a state
+        // is a `StateTransitionAction` too: see `implied_bases_of`
+        TransitionUsage => &["Actions::TransitionAction"],
         AcceptActionUsage => &["Actions::AcceptAction"],
         CalculationDefinition | CalculationUsage => &["Calculations::Calculation"],
         StateDefinition | StateUsage | ExhibitStateUsage => &["States::StateAction"],
@@ -1800,6 +1801,7 @@ pub(crate) fn implicit_supertype(kind: ElementKind) -> &'static [&'static str] {
         Feature | Usage | ReferenceUsage => &["Base::things"],
         Step => &["Performances::performances"],
         Expression => &["Performances::evaluations"],
+        MetadataAccessExpression => &["Performances::metadataAccessEvaluations"],
         BooleanExpression => &["Performances::booleanEvaluations"],
         Invariant => &["Performances::trueEvaluations"],
         // Each kind of literal has an evaluation of its own in the

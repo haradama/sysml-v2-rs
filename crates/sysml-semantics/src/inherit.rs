@@ -224,6 +224,16 @@ impl Workspace {
             .collect();
         for target in implied {
             push_supertype(&mut supers, elem, target);
+            // "if featureTarget = self then supertypes else
+            // supertypes->append(featureTarget)". Not the succession out
+            // of a decision: the ends of `outgoingHBLink` would be beside
+            // its own, whose redefining those is not written.
+            if self.model.kind(elem).is_a(ElementKind::Connector) {
+                continue;
+            }
+            if let Some(&last) = self.model.chaining_feature(target).last() {
+                push_supertype(&mut supers, elem, last);
+            }
         }
         // What an accept waits for is typed where the statement writes
         // it, `accept s : Sig`, and the payload it types has no syntax of
@@ -336,14 +346,9 @@ impl Workspace {
         // member of. Nothing says so in the text; the roles do.
         if let Some(role) = self.model.member_role(elem) {
             if matches!(role, Role::Subject | Role::Objective) {
-                let owners: Vec<ElementId> = self.model.owner(elem).into_iter().collect();
-                for owner in owners {
-                    for sup in self.supertypes_of(owner) {
-                        for sibling in self.model.owned(sup).to_vec() {
-                            if self.model.member_role(sibling) == Some(role) {
-                                push_supertype(&mut supers, elem, sibling);
-                            }
-                        }
+                if let Some(owner) = self.model.owner(elem) {
+                    for above in self.members_of_role_above(owner, role) {
+                        push_supertype(&mut supers, elem, above);
                     }
                 }
             }
@@ -380,6 +385,38 @@ impl Workspace {
         }
         self.supertypes.insert(elem, supers.clone());
         supers
+    }
+    /// The subject, or the objective, that each type `owner` specializes
+    /// has: the one it declares, or else the one it inherits --
+    /// `objectiveRequirement` is derived from the `featureMembership`s,
+    /// the inherited ones among them.
+    pub(crate) fn members_of_role_above(&mut self, owner: ElementId, role: Role) -> Vec<ElementId> {
+        let mut found = Vec::new();
+        let mut queue = self.supertypes_of(owner);
+        let mut seen = vec![owner];
+        let mut at = 0;
+        while at < queue.len() {
+            let up = queue[at];
+            at += 1;
+            if seen.contains(&up) {
+                continue;
+            }
+            seen.push(up);
+            let own: Vec<ElementId> = self
+                .model
+                .owned(up)
+                .iter()
+                .copied()
+                .filter(|&it| self.model.member_role(it) == Some(role))
+                .collect();
+            // before the next of them: what the first inherits may be
+            // what redefines the one the second has
+            if own.is_empty() {
+                queue.splice(at..at, self.supertypes_of(up));
+            }
+            found.extend(own);
+        }
+        found
     }
     /// What an end, or the cross feature an end owns, specializes for
     /// where it stands: the end at the same position of each type its
