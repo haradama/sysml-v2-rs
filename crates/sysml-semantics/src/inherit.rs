@@ -222,6 +222,17 @@ impl Workspace {
                 .find_map(|named| self.model.maybe(owned, named).and_then(Value::as_id))
             })
             .collect();
+        // and the chain an invocation goes through is whatever the
+        // feature it ends at is
+        let invoked = self
+            .model
+            .owner(elem)
+            .is_some_and(|it| self.model.kind(it) == ElementKind::InvocationExpression);
+        if invoked && self.model.owning_member(elem) {
+            if let Some(&last) = self.model.chaining_feature(elem).last() {
+                push_supertype(&mut supers, elem, last);
+            }
+        }
         for target in implied {
             push_supertype(&mut supers, elem, target);
             // "if featureTarget = self then supertypes else

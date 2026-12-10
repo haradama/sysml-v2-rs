@@ -118,7 +118,11 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                 // an argument stands where the expression has it, the first
                 // before the second: what is inside may have no syntax of
                 // its own, or be a sequence that opens before the first
-                None if invocation && model.direction(child).is_some() => None,
+                None if invocation
+                    && (model.direction(child).is_some() || kind == ElementKind::Membership) =>
+                {
+                    None
+                }
                 None => related_to(model, child)
                     .and_then(|target| {
                         let key = (owner, target);
@@ -151,7 +155,10 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
             .any(|&heading| kind.is_a(heading));
             // `= 1` comes after all of that and before the body, and a
             // literal keeps no syntax to say where
-            let value = kind.is_a(ElementKind::FeatureValue);
+            // -- and so does what `satisfy r by s { ... }` satisfies it by
+            let value = kind.is_a(ElementKind::FeatureValue)
+                || written.is_none()
+                    && model.member_role(child) == Some(sysml_model::Role::Subject);
             if value && place.is_none() {
                 values.push(keyed.len());
             }
@@ -167,7 +174,8 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                 _ => last,
             };
             let rank = match () {
-                () if said => 0,
+                // an end's follows what it reaches, with no place of its own
+                () if said || kind == ElementKind::MultiplicityRange => 0,
                 () if value => 1,
                 () => 2,
             };
@@ -185,13 +193,66 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         for at in values {
             keyed[at].0 .2 = last_said;
         }
-        if keyed.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
-            continue;
-        }
         keyed.sort_by_key(|(key, _)| *key);
-        out.insert(owner, keyed.into_iter().map(|(_, child)| child).collect());
+        let mut order: Vec<ElementId> = keyed.into_iter().map(|(_, child)| child).collect();
+        as_the_grammar_has_it(model, owner, &mut order);
+        if order != children {
+            out.insert(owner, order);
+        }
     }
     out
+}
+
+/// Put what the notation does not write in so many words, or writes where
+/// another order would be read off it, where its production has it.
+fn as_the_grammar_has_it(model: &sysml_model::Model, owner: ElementId, order: &mut Vec<ElementId>) {
+    let kind = model.kind(owner);
+    let to = |order: &mut Vec<ElementId>, it: ElementId, at: usize| {
+        order.retain(|&other| other != it);
+        order.insert(at.min(order.len()), it);
+    };
+    // `ConnectorEnd : Feature = ( ownedRelationship +=
+    // OwnedCrossMultiplicityMember )? ( declaredName = NAME REFERENCES )?
+    // ownedRelationship += OwnedReferenceSubsetting`, and `end [1] item a :
+    // A` the same: the cross feature before what the end says of itself
+    if model.flag(owner, "isEnd") {
+        if let Some(cross) = sysml_model::owned_cross_feature(model, owner) {
+            if order.contains(&cross) && !model.flag(cross, "isImplied") {
+                to(order, cross, 0);
+            }
+        }
+    }
+    // `PortDefinition = DefinitionPrefix 'port' 'def' Definition
+    // ownedRelationship += ConjugatedPortDefinitionMember`
+    if kind.is_a(ElementKind::PortDefinition) {
+        let conjugated = order
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == ElementKind::ConjugatedPortDefinition);
+        if let Some(it) = conjugated {
+            // what is implied still follows what is written
+            let at = order
+                .iter()
+                .filter(|&&other| other != it && !model.flag(other, "isImplied"))
+                .count();
+            to(order, it, at);
+        }
+    }
+    // `AssignmentNodeDeclaration = ... 'assign' ownedRelationship +=
+    // AssignmentTargetMember ownedRelationship += FeatureChainMember ':='
+    // ownedRelationship += NodeParameterMember`
+    if kind == ElementKind::AssignmentActionUsage {
+        let assigned = order
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == ElementKind::Membership);
+        let target = order
+            .iter()
+            .position(|&it| model.kind(it) == ElementKind::ReferenceUsage);
+        if let (Some(it), Some(at)) = (assigned, target) {
+            to(order, it, at + 1);
+        }
+    }
 }
 
 /// Where the first thing under `elem` that has syntax of its own starts.
@@ -264,6 +325,7 @@ fn related_to(model: &sysml_model::Model, relationship: ElementId) -> Option<Ele
         "differencingType",
         "unioningType",
         "intersectingType",
+        "chainingFeature",
         "memberElement",
     ]
     .iter()

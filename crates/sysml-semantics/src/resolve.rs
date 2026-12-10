@@ -494,6 +494,12 @@ impl Workspace {
                                     | SyntaxKind::REDEFINITION
                                     | SyntaxKind::REFERENCES
                                     | SyntaxKind::DISJOINT_KW
+                                    | SyntaxKind::UNIONS_KW
+                                    | SyntaxKind::INTERSECTS_KW
+                                    | SyntaxKind::DIFFERENCES_KW
+                                    | SyntaxKind::INVERSE_KW
+                                    | SyntaxKind::CONJUGATES_KW
+                                    | SyntaxKind::TYPING
                             ) || part_kind == SyntaxKind::SUBSETTING
                                 && !is_definition;
                             match names_a_chain {

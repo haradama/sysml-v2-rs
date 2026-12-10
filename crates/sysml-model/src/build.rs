@@ -181,7 +181,23 @@ fn build_node(
     built.source.push((id, node.clone()));
     if crossed.is_none() {
         match owner {
-            Some(owner) => model.add_owned(owner, id),
+            Some(owner) => {
+                // `RelationshipBody = ';' | '{' ( ownedRelationship +=
+                // OwnedAnnotation )* '}'`: a relationship that is no
+                // namespace is annotated rather than having members
+                let relationship = model.kind(owner).is_a(ElementKind::Relationship)
+                    && !model.kind(owner).is_a(ElementKind::Namespace);
+                let holder = match relationship && kind.is_a(ElementKind::AnnotatingElement) {
+                    true => {
+                        let annotation = model.create(ElementKind::Annotation);
+                        model.add_owned(owner, annotation);
+                        model.set(annotation, "annotatedElement", Value::Ref(owner));
+                        annotation
+                    }
+                    false => owner,
+                };
+                model.add_owned(holder, id);
+            }
             None => built.roots.push(id),
         }
     }
@@ -1297,7 +1313,18 @@ fn expression_under(
         // `OperatorExpression::instantiatedType()` resolves the symbol against
         // the function library instead, and a feature chain expression uses that
         // one place for the name it chains to.
+        let arrow = written.kind() == SyntaxKind::ARROW_EXPR;
         match &operator {
+            // `FunctionOperationExpression = PrimaryArgumentMember '->'
+            // InstantiatedTypeMember ...`: after the first argument
+            None if arrow => {}
+            // `InstantiatedTypeMember : Membership = memberElement =
+            // InstantiatedTypeReference | OwnedFeatureChainMember`
+            None if invokes_through_a_chain(written) => {
+                let chain = model.create(ElementKind::Feature);
+                model.set_owning_member(chain);
+                model.add_owned(expression, chain);
+            }
             None => {
                 let names_it = model.create(ElementKind::Membership);
                 model.add_owned(expression, names_it);
@@ -1319,7 +1346,7 @@ fn expression_under(
             ElementKind::ConstructorExpression => {
                 let result = results_in(model, expression);
                 for (named, operand) in operands(written) {
-                    hands_over(model, result, named, &operand, None, built);
+                    hands_over(model, result, named, &operand, Some("in"), built);
                 }
             }
             _ => {
@@ -1328,6 +1355,7 @@ fn expression_under(
                 // `x as T` hands over `x` and names `T`; the type is not
                 // an argument, and `BaseFunctions::as` takes one.
                 let handed = hands_over_only(written);
+                let mut cast_to = false;
                 let mut operands = operands(written);
                 // `IndexExpression = PrimaryArgumentMember '#' '('
                 // SequenceExpressionListMember ')'`, and a bracket the
@@ -1341,11 +1369,31 @@ fn expression_under(
                 };
                 for (at, (named, operand)) in operands.into_iter().enumerate() {
                     match at < handed {
-                        true => hands_over(model, expression, named, &operand, Some("in"), built),
+                        true => {
+                            let takes = hands_over_as(written, at, &operand);
+                            let parameter =
+                                hands_over_as_it_is(model, expression, &operand, takes, built);
+                            if let Some(named) = named {
+                                built.source.push((parameter, named));
+                            }
+                            if arrow && at == 0 {
+                                let names_it = model.create(ElementKind::Membership);
+                                model.add_owned(expression, names_it);
+                            }
+                        }
+                        // what `x as T` comes to is typed by `T`
+                        // (`TypeResultMember`)
+                        false if casts(written) => cast_to = true,
+                        // `TypeReferenceMember : ParameterMembership =
+                        // ownedMemberFeature = TypeReference` and
+                        // `TypeReference : Feature = ownedRelationship +=
+                        // ReferenceTyping`
                         false => {
-                            let reference = model.create(ElementKind::Membership);
+                            let reference = model.create(ElementKind::Feature);
                             model.add_owned(expression, reference);
-                            built.source.push((reference, operand));
+                            model.set(reference, "direction", Value::EnumLit("in"));
+                            // no text of its own: one that had would be
+                            // taken for a declaration
                             built.expressions.push(reference);
                         }
                     }
@@ -1353,14 +1401,24 @@ fn expression_under(
                 if !indices.is_empty() {
                     hands_over_sequence(model, expression, written, &indices, built);
                 }
-                results_in(model, expression);
+                let result = results_in(model, expression);
+                if cast_to {
+                    built.expressions.push(result);
+                }
             }
         }
         represent_textually(model, expression, written.text().to_string().trim());
         return expression;
     }
+    // `BodyExpression : FeatureReferenceExpression = ownedRelationship +=
+    // ExpressionBodyMember`: `{ ... }` refers to the expression it writes
+    let reference = (written.kind() == SyntaxKind::BODY_EXPR).then(|| {
+        let reference = model.create(ElementKind::FeatureReferenceExpression);
+        place(model, membership, reference, built);
+        reference
+    });
     let expression = model.create(ElementKind::Expression);
-    place(model, membership, expression, built);
+    place(model, reference.or(membership), expression, built);
     // `xs->select { in x; x > 0 }` -- a body expression declares the
     // parameters it is handed, and what it says names them. Kept as text
     // alone, `x` stood for nothing anywhere in the model.
@@ -1386,7 +1444,10 @@ fn expression_under(
                 build_node(model, &member, Some(expression), built);
                 continue;
             };
-            let parameter = model.create(ElementKind::Feature);
+            let parameter = model.create(match built.dialect {
+                sysml_syntax::Dialect::KerML => ElementKind::Feature,
+                sysml_syntax::Dialect::SysML => ElementKind::ReferenceUsage,
+            });
             model.add_owned(expression, parameter);
             model.set(parameter, "declaredName", Value::String(name));
             model.set(parameter, "direction", Value::EnumLit(direction));
@@ -1394,7 +1455,124 @@ fn expression_under(
         }
     }
     represent_textually(model, expression, written.text().to_string().trim());
-    expression
+    let Some(reference) = reference else {
+        return expression;
+    };
+    results_in(model, reference);
+    represent_textually(model, reference, written.text().to_string().trim());
+    reference
+}
+
+/// How an operand is handed over.
+#[derive(Clone, Copy, PartialEq)]
+enum Handed {
+    /// `ArgumentValue : FeatureValue = value = OwnedExpression`
+    Value,
+    /// `ArgumentExpressionValue : FeatureValue = value =
+    /// OwnedExpressionReference`: the expression itself, to be evaluated
+    /// where what it is handed to says so.
+    Expression,
+    /// `MetadataValue : FeatureValue = value = MetadataReference`
+    Metadata,
+    /// `FunctionReferenceArgumentValue : FeatureValue = value =
+    /// FunctionReferenceExpression`
+    Function,
+}
+
+/// How the `at`th operand of `written` is handed over.
+fn hands_over_as(written: &SyntaxNode, at: usize, operand: &SyntaxNode) -> Handed {
+    use SyntaxKind::*;
+    let names = operand.kind() == NAME_REF;
+    match written.kind() {
+        // `'if' ArgumentMember '?' ArgumentExpressionMember 'else'
+        // ArgumentExpressionMember`
+        COND_EXPR if at > 0 => Handed::Expression,
+        // `ArgumentMember ConditionalBinaryOperator
+        // ArgumentExpressionMember`
+        BINARY_EXPR if at == 1 => match wrote_any(written, &["??", "or", "and", "implies"]) {
+            true => Handed::Expression,
+            false => Handed::Value,
+        },
+        BINARY_EXPR if at == 0 && names && wrote_any(written, &["@@", "meta"]) => Handed::Metadata,
+        // `xs->reduce '+'`: no list of arguments around it
+        ARROW_EXPR if at == 1 && names && operand.parent().as_ref() == Some(written) => {
+            Handed::Function
+        }
+        _ => Handed::Value,
+    }
+}
+
+/// Hand `operand` over as `how` says.
+fn hands_over_as_it_is(
+    model: &mut Model,
+    expression: ElementId,
+    operand: &SyntaxNode,
+    how: Handed,
+    built: &mut Built,
+) -> ElementId {
+    if how == Handed::Value {
+        return hands_over(model, expression, None, operand, Some("in"), built);
+    }
+    let parameter = model.create(ElementKind::Feature);
+    model.add_owned(expression, parameter);
+    model.set(parameter, "direction", Value::EnumLit("in"));
+    let value = model.create(ElementKind::FeatureValue);
+    model.add_owned(parameter, value);
+    model.set(value, "featureWithValue", Value::Ref(parameter));
+    let text = operand.text().to_string();
+    let handed = model.create(match how {
+        Handed::Metadata => ElementKind::MetadataAccessExpression,
+        _ => ElementKind::FeatureReferenceExpression,
+    });
+    model.add_owned(value, handed);
+    match how {
+        Handed::Metadata => {
+            built.source.push((handed, operand.clone()));
+            built.expressions.push(handed);
+            let names_it = model.create(ElementKind::Membership);
+            model.add_owned(handed, names_it);
+            results_in(model, handed);
+        }
+        Handed::Function => {
+            // `FunctionReference : Expression = ownedRelationship +=
+            // ReferenceTyping`
+            let function = model.create(ElementKind::Expression);
+            model.add_owned(handed, function);
+            built.source.push((handed, operand.clone()));
+            built.expressions.push(function);
+            results_in(model, handed);
+        }
+        _ => {
+            value_expression(model, handed, operand, built);
+            results_in(model, handed);
+        }
+    }
+    represent_textually(model, handed, text.trim());
+    model.set(value, "value", Value::Ref(handed));
+    parameter
+}
+
+/// Whether `a.f(x)` is what is written: an invocation of what a chain of
+/// features goes to.
+fn invokes_through_a_chain(written: &SyntaxNode) -> bool {
+    written.kind() == SyntaxKind::CALL_EXPR
+        && written.children().next().is_some_and(|it| {
+            it.kind() == SyntaxKind::PATH_EXPR && sysml_syntax::is_name_chain(&it)
+        })
+}
+
+/// Whether an expression is written with one of these symbols.
+fn wrote_any(written: &SyntaxNode, symbols: &[&str]) -> bool {
+    written
+        .children_with_tokens()
+        .filter_map(sysml_syntax::SyntaxElement::into_token)
+        .any(|token| symbols.contains(&token.text()))
+}
+
+/// Whether an expression comes to the type it names: `x as T`, and `x
+/// meta T` of the metadata of `x`.
+fn casts(written: &SyntaxNode) -> bool {
+    wrote_any(written, &["as", "meta"])
 }
 
 /// `SequenceExpressionList : OperatorExpression = OwnedExpression ','
@@ -1481,20 +1659,11 @@ fn invoked(written: &SyntaxNode) -> Option<(ElementKind, Option<String>)> {
             }
         }
         ARROW_EXPR => {
-            let named = written
-                .children_with_tokens()
-                .filter_map(sysml_syntax::SyntaxElement::into_token)
-                .find(|token| matches!(token.kind(), IDENT | UNRESTRICTED_NAME))
-                .map(|token| token.text().to_string());
             // `FunctionOperationExpression : InvocationExpression =
             // PrimaryArgumentMember '->' InstantiatedTypeMember ...` --
-            // `xs->minimize{ ... }` invokes what it names, and only
-            // `select` and `collect` are operators of their own.
-            match named.as_deref() {
-                Some("select") => Some((ElementKind::SelectExpression, named)),
-                Some("collect") => Some((ElementKind::CollectExpression, named)),
-                _ => Some((ElementKind::InvocationExpression, None)),
-            }
+            // `xs->select{ ... }` invokes the `select` it names, like any
+            // other: it is `xs.?{ ... }` that is a `SelectExpression`.
+            Some((ElementKind::InvocationExpression, None))
         }
         // `new Foo(1)` constructs one; anything else with an argument
         // list invokes what is named in front of it
@@ -1596,7 +1765,7 @@ fn hands_over(
     operand: &SyntaxNode,
     direction: Option<&'static str>,
     built: &mut Built,
-) {
+) -> ElementId {
     let parameter = model.create(ElementKind::Feature);
     model.add_owned(expression, parameter);
     // the parameter the argument was written against, where the
@@ -1612,6 +1781,7 @@ fn hands_over(
     model.set(value, "featureWithValue", Value::Ref(parameter));
     let inner = value_expression(model, value, operand, built);
     model.set(value, "value", Value::Ref(inner));
+    parameter
 }
 
 /// Stand a `Membership` on a feature reference expression for what it will
@@ -1749,11 +1919,7 @@ fn filter_package(
         let Some(written) = filter.children().next() else {
             continue;
         };
-        // kept as the text it was written as: what a bracketed condition
-        // names is resolved off the syntax, beside the import
-        let condition = model.create(ElementKind::Expression);
-        model.add_owned(membership, condition);
-        represent_textually(model, condition, written.text().to_string().trim());
+        let condition = value_expression(model, membership, &written, built);
         model.set(membership, "condition", Value::Ref(condition));
     }
     named
@@ -2177,6 +2343,20 @@ fn keep_condition(
     written: Option<SyntaxNode>,
     built: &mut Built,
 ) {
+    // `ForLoopNode = ... 'in' ownedRelationship += NodeParameterMember`,
+    // whose `NodeParameter : ReferenceUsage = ownedRelationship +=
+    // FeatureBinding` has the sequence as its value
+    if model.kind(id) == ElementKind::ForLoopActionUsage {
+        let parameter = model.create(ElementKind::ReferenceUsage);
+        model.add_owned(id, parameter);
+        model.set(parameter, "direction", Value::EnumLit("in"));
+        let value = model.create(ElementKind::FeatureValue);
+        model.add_owned(parameter, value);
+        model.set(value, "featureWithValue", Value::Ref(parameter));
+        let sequence = written_or_kept(model, value, asked, written, built);
+        model.set(value, "value", Value::Ref(sequence));
+        return;
+    }
     let condition = written_or_kept(model, id, asked, written, built);
     model.set(condition, "direction", Value::EnumLit("in"));
 }
@@ -3942,7 +4122,7 @@ mod tests {
                     for_loop,
                     vec![
                         ElementKind::ReferenceUsage,
-                        ElementKind::OperatorExpression,
+                        ElementKind::ReferenceUsage,
                         ElementKind::ActionUsage
                     ]
                 ),
@@ -3950,7 +4130,7 @@ mod tests {
                     for_loop,
                     vec![
                         ElementKind::ReferenceUsage,
-                        ElementKind::OperatorExpression,
+                        ElementKind::ReferenceUsage,
                         ElementKind::ActionUsage
                     ]
                 ),
@@ -5035,18 +5215,22 @@ mod tests {
         let asked = model
             .owned(loop_node)
             .iter()
-            .find(|&&id| model.kind(id).is_a(ElementKind::Expression))
+            .find(|&&id| model.maybe(id, "direction") == Some(&Value::EnumLit("in")))
             .copied()
             .expect("the loop says what it iterates over");
-        // `ExpressionParameterMember : ParameterMembership =
-        // ownedRelatedElement += OwnedExpression` -- the range itself,
-        // handed to the loop
-        assert_eq!(model.kind(asked), ElementKind::OperatorExpression);
-        assert_eq!(model.maybe(asked, "direction"), Some(&Value::EnumLit("in")));
+        // `NodeParameter : ReferenceUsage = ownedRelationship +=
+        // FeatureBinding` -- handed to the loop, with the range its value
+        assert_eq!(model.kind(asked), ElementKind::ReferenceUsage);
         assert_eq!(
             crate::membership_kind(&model, asked),
             ElementKind::ParameterMembership
         );
+        let asked = model
+            .owned(asked)
+            .iter()
+            .find_map(|&it| model.maybe(it, "value")?.as_id())
+            .expect("the parameter has a value");
+        assert_eq!(model.kind(asked), ElementKind::OperatorExpression);
         assert_eq!(
             crate::expression_text(&model, asked).as_deref(),
             Some("1..3")

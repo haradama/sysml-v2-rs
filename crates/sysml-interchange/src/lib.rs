@@ -4401,7 +4401,8 @@ mod tests {
              \tobjective obj1;\n}\n\
              action def A {\n\tin item x;\n\tout item y;\n\treturn z;\n}\n\
              part def Choice {\n\tvariant part optA;\n}\n\
-             connection def C {\n\tend a;\n\tend b;\n}\n",
+             connection def C {\n\tend a;\n\tend b;\n}\n\
+             part p1;\npart p2;\nconnection con connect h ::> p1 to p2;\n",
         );
         let json = to_json(&model);
         let objects = json.as_array().unwrap();
@@ -4435,7 +4436,10 @@ mod tests {
         assert_eq!(membership_of("y"), "FeatureMembership");
         assert_eq!(membership_of("z"), "ReturnParameterMembership");
         assert_eq!(membership_of("optA"), "VariantMembership");
-        assert_eq!(membership_of("a"), "EndFeatureMembership");
+        // `ConnectorEndMember : EndFeatureMembership`; the end a definition
+        // declares is a member of its body
+        assert_eq!(membership_of("h"), "EndFeatureMembership");
+        assert_eq!(membership_of("a"), "FeatureMembership");
 
         // an actor is a part and an objective a requirement, per the spec
         let of = |name: &str| {

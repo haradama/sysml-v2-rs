@@ -4123,10 +4123,14 @@ fn usage_prefix(model: &Model, usage: ElementId) -> String {
 /// `while-condition ='while condition'`, `until-condition ='until
 /// condition'`, `iteration ='for iterator'`.
 fn condition_compartment(model: &Model, member: ElementId) -> Option<&'static str> {
-    if !model.kind(member).is_a(ElementKind::Expression) {
+    let owner = model.owner(member)?;
+    // the sequence a `for` walks is the value of a parameter
+    let walked = model.kind(owner) == ElementKind::ForLoopActionUsage
+        && model.kind(member) == ElementKind::ReferenceUsage
+        && direction_of(model, member) == Some("in");
+    if !model.kind(member).is_a(ElementKind::Expression) && !walked {
         return None;
     }
-    let owner = model.owner(member)?;
     match model.kind(owner) {
         ElementKind::IfActionUsage => Some("if condition"),
         // `loop { ... } until n == 7;` stops once the condition holds,
@@ -4459,7 +4463,16 @@ fn shown_relationship(model: &Model, member: ElementId) -> Option<(&'static str,
     // What an `if` or a loop asks has no name of its own, only the text
     // it was written as, and goes in a compartment named for the question
     if let Some(label) = condition_compartment(model, member) {
-        let asked = written_text(model, member)?;
+        let asked = match model.kind(member) {
+            ElementKind::ReferenceUsage => written_text(
+                model,
+                model
+                    .owned(member)
+                    .iter()
+                    .find_map(|&it| model.maybe(it, "value")?.as_id())?,
+            )?,
+            _ => written_text(model, member)?,
+        };
         // A loop keeps the name it binds apart from the sequence it
         // iterates over, because they are two members of it. The
         // compartment shows the iteration the way it was written.
@@ -9210,7 +9223,10 @@ mod notation_tests {
             [
                 ("parts", "big : V8 subsets eng".to_string()),
                 ("parts", "eng3 : V8 redefines eng2".to_string()),
-                ("parts", "multi : V8[2] subsets eng, 'spare eng'".to_string()),
+                (
+                    "parts",
+                    "multi : V8[2] subsets eng, 'spare eng'".to_string()
+                ),
                 ("attributes", "a9 redefines d1".to_string()),
                 ("attributes", ":>> c1 = 2.0".to_string()),
                 // drawn alone, so what it specializes is said in words

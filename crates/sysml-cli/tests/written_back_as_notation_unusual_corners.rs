@@ -971,69 +971,7 @@ fn a_classification_in_the_standards_shape_is_written() {
          \tattribute b = p istype T;\n\
          \tattribute c = p meta T;\n\
          }\n";
-    let mut doc = document("c.sysml", text);
-    let ty = doc[named(&doc, "PartDefinition", "T")]["@id"].clone();
-    let mut added: Vec<Value> = Vec::new();
-    for at in 0..doc.len() {
-        if doc[at]["@type"] == "Membership" && doc[at]["memberElement"]["@id"] == ty {
-            // the membership that named the type becomes the one that
-            // holds a feature typed by it
-            let expression = doc[at]["owningRelatedElement"]["@id"].clone();
-            let operator = doc
-                .iter()
-                .find(|it| it["@id"] == expression)
-                .expect("what owns it")["operator"]
-                .clone();
-            let kind = match operator.as_str() {
-                Some("istype") => "ParameterMembership",
-                _ => "ReturnParameterMembership",
-            };
-            let id = doc[at]["@id"].clone();
-            let feature = format!("11111111-0000-4000-8000-{at:012}");
-            let typing = format!("22222222-0000-4000-8000-{at:012}");
-            doc[at] = json!({
-                "@type": kind, "@id": id,
-                "owningRelatedElement": { "@id": expression },
-                "ownedRelatedElement": [{ "@id": feature }],
-                "memberElement": { "@id": feature },
-            });
-            added.push(json!({
-                "@type": "Feature", "@id": feature,
-                "ownedRelationship": [{ "@id": typing }],
-            }));
-            added.push(json!({
-                "@type": "FeatureTyping", "@id": typing,
-                "typedFeature": { "@id": feature }, "type": { "@id": ty },
-            }));
-        }
-    }
-    assert_eq!(added.len(), 6, "a feature and a typing for each");
-    doc.extend(added);
-    // `MetadataReference : MetadataAccessExpression`, where the model has
-    // a reference to the feature
-    let meta = doc
-        .iter()
-        .find(|it| it["operator"] == "meta")
-        .expect("the `meta`")["@id"]
-        .clone();
-    let mut under: Vec<Value> = vec![meta];
-    let mut at = 0;
-    while at < under.len() {
-        for it in &doc {
-            let owned = ["owningRelatedElement", "owningRelationship"]
-                .iter()
-                .any(|up| it[*up]["@id"] == under[at] && under[at].is_string());
-            if owned && !under.contains(&it["@id"]) {
-                under.push(it["@id"].clone());
-            }
-        }
-        at += 1;
-    }
-    let reference = doc
-        .iter_mut()
-        .find(|it| it["@type"] == "FeatureReferenceExpression" && under.contains(&it["@id"]))
-        .expect("what `meta` is of");
-    reference["@type"] = json!("MetadataAccessExpression");
+    let doc = document("c.sysml", text);
     let read = written_from(&doc, false);
     says(
         &read.sysml,

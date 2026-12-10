@@ -2247,7 +2247,10 @@ impl Writer<'_> {
         let (Some(variable), [sequence, body]) = (variable, parameters.as_slice()) else {
             return false;
         };
-        let Some(sequence) = self.expr(*sequence) else {
+        // the value the parameter has, or the expression where a document
+        // has that for the parameter itself
+        let sequence = self.value_of(*sequence).unwrap_or(*sequence);
+        let Some(sequence) = self.expr(sequence) else {
             return false;
         };
         let mut declared = model
@@ -2806,8 +2809,33 @@ impl Writer<'_> {
                 }
             }
             K::InvocationExpression => {
-                let invoked = self.named_in(expr).first().copied()?;
-                let named = self.name_of(invoked)?;
+                // `OwnedFeatureChainMember`: the chain it invokes
+                let chain = model.owned(expr).iter().copied().find(|&it| {
+                    model.kind(it) == K::Feature
+                        && model.owning_member(it)
+                        && !self.chain(it).is_empty()
+                });
+                let named = match (chain, self.named_in(expr).first()) {
+                    (Some(chain), _) => self.feature_ref(chain)?,
+                    (None, invoked) => self.name_of(*invoked?)?,
+                };
+                // `xs->select { in x; ... }` and `xs->reduce '+'`: a body
+                // and a function are written after an arrow, with no
+                // list of arguments around them
+                if let [from, body] = self.arguments(expr)[..] {
+                    let a_body = model.kind(body) == K::FeatureReferenceExpression
+                        && model
+                            .owned(body)
+                            .iter()
+                            .any(|&it| model.kind(it) == K::Expression);
+                    if a_body {
+                        return Some(format!(
+                            "({})->{named} {}",
+                            self.expr(from)?,
+                            self.expr(body)?
+                        ));
+                    }
+                }
                 self.invoked_with(&named, expr, true)
             }
             K::ConstructorExpression => {
@@ -2854,11 +2882,12 @@ impl Writer<'_> {
             }
             K::SelectExpression | K::CollectExpression => {
                 let [from, body]: [String; 2] = arguments()?.try_into().ok()?;
+                // `xs->select { ... }` is an invocation of the function
                 let word = match model.kind(expr) {
-                    K::SelectExpression => "select",
-                    _ => "collect",
+                    K::SelectExpression => ".?",
+                    _ => ".",
                 };
-                Some(format!("({from})->{word} {body}"))
+                Some(format!("({from}){word}{body}"))
             }
             K::IndexExpression => {
                 let [from, index]: [String; 2] = arguments()?.try_into().ok()?;
@@ -2921,6 +2950,21 @@ impl Writer<'_> {
             // a body: the parameters it declares, and the expression it
             // comes to
             K::Expression => {
+                // `xs->reduce '+'`: `FunctionReference : Expression =
+                // ownedRelationship += ReferenceTyping`
+                let function = model.owned(expr).iter().find_map(|&rel| {
+                    match (model.kind(rel), model.maybe(rel, "type")) {
+                        (K::FeatureTyping, Some(Value::Ref(function)))
+                            if !model.flag(rel, "isImplied") =>
+                        {
+                            Some(*function)
+                        }
+                        _ => None,
+                    }
+                });
+                if let Some(function) = function {
+                    return self.name_of(function);
+                }
                 let result = model.owned(expr).iter().copied().find(|&it| {
                     model.member_role(it) == Some(Role::Result)
                         && model.kind(it).is_a(K::Expression)
@@ -2930,13 +2974,17 @@ impl Writer<'_> {
                     .iter()
                     .copied()
                     .filter(|&it| {
-                        model.kind(it) == K::Feature
+                        model.kind(it).is_a(K::Feature)
                             && model.direction(it) == Some("in")
                             && model.name(it).is_some()
                     })
                     .collect();
                 let came_to = self.expr(result)?;
-                if declared.is_empty() {
+                // `BodyExpression`, as against what a result says alone
+                let braced = model
+                    .owner(expr)
+                    .is_some_and(|it| model.kind(it) == K::FeatureReferenceExpression);
+                if declared.is_empty() && !braced {
                     return Some(came_to);
                 }
                 let mut said = String::from("{ ");

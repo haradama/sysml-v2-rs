@@ -70,14 +70,24 @@ impl Workspace {
                 self.chains_to(elem, &node, stats);
                 continue;
             }
-            // `x istype T` names the type it asks about through a
-            // membership of its own, beside the one naming the function
             if self.model.kind(elem) == ElementKind::Membership {
-                match self.model.owner(elem).map(|it| self.model.kind(it)) {
-                    Some(ElementKind::FeatureChainExpression) => {
-                        self.chains_to(elem, &node, stats);
-                    }
-                    _ => self.names_what_it_asks_about(elem, &node, stats),
+                self.chains_to(elem, &node, stats);
+                continue;
+            }
+            // `x istype T` hands over a feature typed by `T`, and what `x
+            // as T` comes to is one; `xs->reduce '+'` is handed an
+            // expression typed by the function
+            if matches!(
+                self.model.kind(elem),
+                ElementKind::Feature | ElementKind::Expression
+            ) {
+                // written with the expression, after what it is asked of
+                let named = match node.kind() {
+                    SyntaxKind::NAME_REF => Some(node),
+                    _ => node.children().last(),
+                };
+                if let Some(named) = named {
+                    self.names_what_it_asks_about(elem, &named, stats);
                 }
                 continue;
             }
@@ -125,7 +135,20 @@ impl Workspace {
                             (segments, range, counted)
                         }
                     };
-                    let found = self.resolve_operand(elem, &segments);
+                    let from = match self.model.kind(elem) {
+                        ElementKind::MetadataAccessExpression => self.written_from(elem),
+                        _ => elem,
+                    };
+                    let found = match &segments[..] {
+                        // the library's own, imported or not
+                        [alone]
+                            if node.kind() == SyntaxKind::ARROW_EXPR
+                                && matches!(alone.as_str(), "select" | "collect") =>
+                        {
+                            self.named_globally(&format!("ControlFunctions::{alone}"))
+                        }
+                        _ => self.resolve_operand(from, &segments),
+                    };
                     if !segments.is_empty() && !counted {
                         let file = self.file_of(elem);
                         match found {
@@ -151,29 +174,19 @@ impl Workspace {
             let Some(target) = found else {
                 continue;
             };
-            // `x hastype T` owns a membership too, and it names `T`: the
-            // function the operator invokes is never what that one holds,
-            // and written there when `T` did not resolve, a misspelt type
-            // was a test against the library's `hastype` itself
-            let asks_about_a_type = matches!(
-                self.model.maybe(elem, "operator").and_then(Value::as_str),
-                Some("istype" | "hastype" | "as" | "meta" | "@" | "@@")
-            );
             let standing = self
                 .model
                 .owned(elem)
                 .iter()
                 .copied()
-                // nor is it what a chain chains to: `x.nope` is no
+                // it is not what a chain chains to: `x.nope` is no
                 // reference to the library's `'.'`
-                .filter(|_| {
-                    !asks_about_a_type
-                        && self.model.kind(elem) != ElementKind::FeatureChainExpression
-                })
+                .filter(|_| self.model.kind(elem) != ElementKind::FeatureChainExpression)
                 .find(|&child| self.model.kind(child) == ElementKind::Membership);
             if let Some(membership) = standing {
                 self.try_set(membership, "memberElement", Value::Ref(target));
             }
+            self.invokes_through(elem, &node);
             // `private calc getElapsedUtcTime { ... }` names no type,
             // and `validateInvocationExpressionInstantiatedType` holds
             // what invokes it to invoking something typed by a
@@ -190,6 +203,24 @@ impl Workspace {
             }
             self.comes_to_what_it_invokes(elem, target);
         }
+    }
+    /// The chain `a.b.f(x)` invokes, where what is invoked is one.
+    fn invokes_through(&mut self, invocation: ElementId, node: &SyntaxNode) -> Option<()> {
+        if self.model.kind(invocation) != ElementKind::InvocationExpression {
+            return None;
+        }
+        let chain = self.model.owned(invocation).iter().copied().find(|&it| {
+            self.model.kind(it) == ElementKind::Feature && self.model.owning_member(it)
+        })?;
+        let callee = invoked_by_name(node)?;
+        let segments = operand_segments(&callee);
+        let mut targets = Vec::new();
+        for depth in operand_chain_steps(&callee) {
+            targets.push(self.resolve_operand(invocation, &segments[..depth])?);
+        }
+        self.try_set(chain, "chainingFeature", Value::RefList(targets.clone()));
+        self.chainings(chain, targets);
+        Some(())
     }
     /// The expression an element the expression builder made was written
     /// as.
@@ -319,12 +350,11 @@ impl Workspace {
     }
     /// The type a classification operator asks about.
     ///
-    /// `x istype T` hands over `x` and names `T`, and the name is held
-    /// on a membership of the expression's own beside the one naming
-    /// the function it invokes.
+    /// `x istype T` hands over `x` and a feature typed by `T`:
+    /// `TypeReference : Feature = ownedRelationship += ReferenceTyping`.
     fn names_what_it_asks_about(
         &mut self,
-        membership: ElementId,
+        feature: ElementId,
         node: &SyntaxNode,
         stats: &mut ResolveStats,
     ) {
@@ -333,15 +363,16 @@ impl Workspace {
         // expression already looked up; `xs istype T` writes it as a type
         // reference, which nothing else reads
         let counted = matches!(node.kind(), SyntaxKind::NAME_REF | SyntaxKind::PATH_EXPR);
-        let found = self.resolve_operand(membership, &segments);
+        let from = self.model.owner(feature).unwrap_or(feature);
+        let found = self.resolve_operand(self.written_from(from), &segments);
         if !counted {
             match found {
                 Some(target) => {
                     stats.resolved += 1;
-                    let file = self.file_of(membership);
+                    let file = self.file_of(feature);
                     let at = operand_ranges(node);
                     self.record(
-                        membership,
+                        feature,
                         file,
                         node.text_range(),
                         last_name_range(node),
@@ -351,7 +382,7 @@ impl Workspace {
                 }
                 // `xs istype Nope` asks about nothing
                 None => {
-                    let file = self.file_of(membership);
+                    let file = self.file_of(feature);
                     self.record_miss(file, node.text_range(), &segments, stats);
                 }
             }
@@ -359,51 +390,16 @@ impl Workspace {
         let Some(target) = found else {
             return;
         };
-        self.try_set(membership, "memberElement", Value::Ref(target));
-        self.comes_to_what_it_casts_to(membership, target);
-    }
-    /// A cast comes to the type it casts to.
-    ///
-    /// `as` is "select instances of type (cast)", and `BaseFunctions::'as'`
-    /// returns `Anything`: the type is named beside the operator rather than
-    /// returned, so what the expression comes to is nowhere in the model
-    /// unless this puts it there. `(that as SpatialItem).localClock` reads
-    /// `localClock` on the strength of it.
-    fn comes_to_what_it_casts_to(&mut self, membership: ElementId, cast: ElementId) {
-        let casts = self
-            .model
-            .owner(membership)
-            .filter(|&it| {
-                matches!(
-                    self.model.maybe(it, "operator").and_then(Value::as_str),
-                    Some("as" | "meta")
-                )
-            })
-            .and_then(|expression| self.hands_back(expression));
-        let Some(result) = casts else {
-            return;
-        };
-        let (kind, from, to) = match self.model.kind(cast).is_a(ElementKind::Classifier) {
-            true => (ElementKind::FeatureTyping, "typedFeature", "type"),
-            false => (
-                ElementKind::Subsetting,
-                "subsettingFeature",
-                "subsettedFeature",
-            ),
-        };
         self.reified(
-            result,
-            kind,
+            feature,
+            ElementKind::FeatureTyping,
             &[
-                (from, Value::Ref(result)),
-                (to, Value::Ref(cast)),
-                ("isImplied", Value::Bool(true)),
+                ("typedFeature", Value::Ref(feature)),
+                ("type", Value::Ref(target)),
             ],
         );
-        self.model
-            .set(result, "isImpliedIncluded", Value::Bool(true));
         // what it specializes was worked out before this was written
-        self.supertypes.remove(&result);
+        self.supertypes.remove(&feature);
     }
     /// The features a chain expression chains through.
     ///
@@ -527,7 +523,7 @@ impl Workspace {
             .collect();
         let mut scopes = Vec::new();
         for expression in held {
-            // a cast names the type it casts to outright
+            // a reference names the feature it is to outright
             scopes.extend(
                 self.model
                     .owned(expression)
@@ -564,13 +560,31 @@ impl Workspace {
             .iter()
             .map(|&argument| self.names_a_parameter(argument, function, stats))
             .collect();
-        let pairs: Vec<(ElementId, ElementId)> = match named.iter().all(Option::is_some) {
+        let by_name = !named.is_empty() && named.iter().all(Option::is_some);
+        let pairs: Vec<(ElementId, ElementId)> = match by_name {
             true => handed
                 .iter()
                 .copied()
                 .zip(named.into_iter().flatten())
                 .collect(),
-            false => handed.into_iter().zip(taken).collect(),
+            false => handed
+                .into_iter()
+                .enumerate()
+                .filter_map(|(at, argument)| {
+                    // `@T` writes the type it asks about and not what it
+                    // asks it of, which the type still comes after
+                    let valued = self
+                        .model
+                        .owned(argument)
+                        .iter()
+                        .any(|&it| self.model.kind(it) == ElementKind::FeatureValue);
+                    let input = match valued || taken.len() < 2 {
+                        true => taken.get(at),
+                        false => taken.last(),
+                    };
+                    Some((argument, *input?))
+                })
+                .collect(),
         };
         for (argument, input) in pairs {
             self.reified(
@@ -579,11 +593,15 @@ impl Workspace {
                 &[
                     ("redefiningFeature", Value::Ref(argument)),
                     ("redefinedFeature", Value::Ref(input)),
-                    ("isImplied", Value::Bool(true)),
+                    // `NamedArgument = ownedRelationship +=
+                    // ParameterRedefinition '=' ...` writes it
+                    ("isImplied", Value::Bool(!by_name)),
                 ],
             );
-            self.model
-                .set(argument, "isImpliedIncluded", Value::Bool(true));
+            if !by_name {
+                self.model
+                    .set(argument, "isImpliedIncluded", Value::Bool(true));
+            }
             // what it specializes was worked out before this was written
             self.supertypes.remove(&argument);
         }
@@ -611,11 +629,8 @@ impl Workspace {
                 &[
                     ("redefiningFeature", Value::Ref(argument)),
                     ("redefinedFeature", Value::Ref(feature)),
-                    ("isImplied", Value::Bool(true)),
                 ],
             );
-            self.model
-                .set(argument, "isImpliedIncluded", Value::Bool(true));
             self.supertypes.remove(&argument);
         }
         Some(())
@@ -918,84 +933,17 @@ impl Workspace {
             .find_map(|at| self.elem_file.get(&at).copied())
             .unwrap_or_default()
     }
-    /// Look up the names a bracketed import filter is written with: the
-    /// metadata each `@` asks about, and any other name in the condition.
+    /// Look up the names a bracketed import filter is written with. The
+    /// types it asks about and casts to are looked up where the condition
+    /// is built, as those of `filter @Safety;` are.
     pub(crate) fn resolve_filter_names(
         &mut self,
         import: ElementId,
         filter: &SyntaxNode,
         stats: &mut ResolveStats,
     ) {
-        let file = self.file_of(import);
-        // `[@Safety]` writes the metadata it asks about, and `[(as T).x]`
-        // the type it casts to, under the operator
-        let asked_about = |it: &SyntaxNode| {
-            it.ancestors()
-                .skip(1)
-                .find(|up| up.kind() != SyntaxKind::TYPE_REF)
-                .is_some_and(|up| up.kind() == SyntaxKind::UNARY_EXPR)
-        };
-        for asked in filter
-            .descendants()
-            .filter(|it| it.kind() == SyntaxKind::QUALIFIED_NAME && asked_about(it))
-        {
-            let segments = name_segments(&asked);
-            match self.resolve_from(import, &segments) {
-                Some(target) => {
-                    stats.resolved += 1;
-                    let at = segment_ranges(&asked);
-                    let range = asked.text_range();
-                    self.record(import, file, range, last_name_range(&asked), &at, target);
-                }
-                None => self.record_miss(file, asked.text_range(), &segments, stats),
-            }
-        }
         for condition in filter.children() {
             self.resolve_expression(import, &condition, stats);
-        }
-        // `[(as T).level > 1]` reads `level` off what the member is cast
-        // to: a bracketed condition is built into no expression, so the
-        // chain is followed here, from the type the cast names
-        let cast_to = |chain: &SyntaxNode| {
-            let cast = chain
-                .children()
-                .next()
-                .filter(|it| it.kind() == SyntaxKind::PAREN_EXPR)?
-                .children()
-                .next()
-                .filter(|it| it.kind() == SyntaxKind::UNARY_EXPR)?;
-            let ty = cast
-                .descendants()
-                .find(|it| it.kind() == SyntaxKind::QUALIFIED_NAME)?;
-            let member = chain
-                .children_with_tokens()
-                .filter_map(|it| it.into_token())
-                .filter(|it| matches!(it.kind(), SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME))
-                .last()?;
-            Some((ty, member))
-        };
-        let casts: Vec<_> = filter
-            .descendants()
-            .filter(|it| it.kind() == SyntaxKind::PATH_EXPR)
-            .filter_map(|chain| cast_to(&chain))
-            .collect();
-        // where the type does not resolve, that is reported above
-        let resolved: Vec<_> = casts
-            .into_iter()
-            .filter_map(|(ty, member)| {
-                Some((self.resolve_from(import, &name_segments(&ty))?, member))
-            })
-            .collect();
-        for (ty, member) in resolved {
-            let name = sysml_syntax::unquote(member.text());
-            let range = member.text_range();
-            match self.lookup(ty, &name, Reach::all(Access::External)) {
-                Some(target) => {
-                    stats.resolved += 1;
-                    self.record(import, file, range, range, &[range], target);
-                }
-                None => self.record_miss(file, range, &[name], stats),
-            }
         }
     }
     /// What `xs->f(...)` invokes, looked up where the expression is

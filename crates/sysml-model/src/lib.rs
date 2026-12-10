@@ -206,7 +206,10 @@ pub fn membership_kind(model: &Model, owned: ElementId) -> ElementKind {
     {
         return ElementKind::OwningMembership;
     }
-    if model.flag(owned, "isEnd") {
+    // `ConnectorEndMember`, `FlowEndMember` and `SourceEndMember` are
+    // each an `EndFeatureMembership`; the `end item a;` of a definition is
+    // a member like any other
+    if model.flag(owned, "isEnd") && owner_kind.is_a(ElementKind::Connector) {
         return ElementKind::EndFeatureMembership;
     }
     if transition_role(model, owned).is_some() {
@@ -222,8 +225,19 @@ pub fn membership_kind(model: &Model, owned: ElementId) -> ElementKind {
     // always `in`: read the other way round, every `out` parameter in
     // the corpus would be one whose direction is not what its own
     // membership requires.
+    //
+    // An instantiation is what hands anything over: the `in :>> x;` of a
+    // requirement, an expression too, is a member it declares. What a
+    // constructor hands over is held by what it comes to: `ConstructorResult
+    // : Feature = ArgumentList`.
+    let constructed = || {
+        let result = model.owner(owned)?;
+        (model.member_role(result) == Some(Role::Return)
+            && model.kind(model.owner(result)?) == ElementKind::ConstructorExpression)
+            .then_some(())
+    };
     if model.maybe(owned, "direction").is_some()
-        && owner_kind.is_a(ElementKind::Expression)
+        && (owner_kind.is_a(ElementKind::InstantiationExpression) || constructed().is_some())
         && model.name(owned).is_none()
     {
         return ElementKind::ParameterMembership;

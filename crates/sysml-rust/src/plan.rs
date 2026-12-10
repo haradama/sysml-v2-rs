@@ -1345,6 +1345,18 @@ fn loop_clauses(model: &sysml_model::Model, structured: ElementId) -> Vec<Elemen
 
 /// The text of a condition clause.
 fn clause_text(model: &sysml_model::Model, clause: ElementId) -> Option<String> {
+    // the sequence a `for` walks is the value of its parameter
+    let walked = model.owner(clause).is_some_and(|it| {
+        model.kind(it) == ElementKind::ForLoopActionUsage
+            && model.kind(clause) == ElementKind::ReferenceUsage
+    });
+    let clause = match walked {
+        true => model
+            .owned(clause)
+            .iter()
+            .find_map(|&it| model.maybe(it, "value")?.as_id())?,
+        false => clause,
+    };
     if !model.kind(clause).is_a(ElementKind::Expression) {
         return None;
     }

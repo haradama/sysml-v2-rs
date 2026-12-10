@@ -335,10 +335,8 @@ fn a_condition_is_the_parameter_itself() {
             (ElementKind::LiteralBoolean, Some("true".to_string())),
         ]
     );
-    assert_eq!(
-        asked(ElementKind::ForLoopActionUsage),
-        [(ElementKind::OperatorExpression, Some("(1, 2)".to_string()))]
-    );
+    // `NodeParameterMember`: the sequence is the value of a parameter
+    assert_eq!(asked(ElementKind::ForLoopActionUsage), []);
     // nothing is the result of an expression that only stands around it
     assert!(model
         .ids()

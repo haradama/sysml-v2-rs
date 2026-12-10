@@ -321,7 +321,7 @@ const EXPRESSIONS: &str = "package K {
         attribute d = v @ Vehicle;
         attribute g = 2.5;
         attribute h = 1e3;
-        attribute j = xs->select {in x; x > 1};
+        attribute j = xs.?{in x; x > 1};
         attribute m = (1 , (2, 3));
         attribute o = v.speed;
         attribute p = not flag;
@@ -349,7 +349,7 @@ fn an_expression_is_written_from_what_it_is_when_the_document_kept_no_text_of_it
             "attribute d = (v @ Vehicle);",
             "attribute g = 2.5;",
             "attribute h = 1000.0;",
-            "attribute j = (Vehicle::xs)->select { in x; (x > 1) };",
+            "attribute j = (Vehicle::xs).?{ in x; (x > 1) };",
             "attribute m = (1, 2, 3);",
             "attribute p = (not Vehicle::flag);",
             "attribute r = all Vehicle;",

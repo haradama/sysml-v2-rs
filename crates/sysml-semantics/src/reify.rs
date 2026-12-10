@@ -319,13 +319,15 @@ impl Workspace {
         stats: &mut ResolveStats,
     ) -> Option<()> {
         let (keyword, source_prop, target_prop) = relation_ends(self.model.kind(id))?;
-        // `subset a.b subsets c.d;` writes a chain on either side, and a
-        // subsetting is the one relationship the abstract syntax stands
-        // a chain feature under. A specialization or a typing relates
-        // types, and the published abstract syntax carries no chain
-        // beneath either.
-        let chains = self.model.kind(id).is_a(ElementKind::Subsetting)
-            || self.model.kind(id) == ElementKind::Disjoining;
+        // `subset a.b subsets c.d;` writes a chain on either side, and so
+        // do the rest: `SpecificType`, `GeneralType`, `Conjugation`,
+        // `Disjoining` and `FeatureInverting` each take a `[QualifiedName]`
+        // or a feature chain they own. A subclassification relates
+        // classifiers, and `TypeFeaturing` takes names alone.
+        let chains = !matches!(
+            self.model.kind(id),
+            ElementKind::Subclassification | ElementKind::TypeFeaturing
+        );
         let file = self.file_of(id);
         if let Some(operand) = operand_after(node, keyword) {
             self.resolve_operand_into(id, &operand, source_prop, stats, chains);

@@ -399,7 +399,8 @@ fn what_an_arrow_invokes_is_named_by_a_path() {
     let invoked: Vec<&str> = model
         .ids()
         .filter(|&it| model.kind(it) == sysml_model::ElementKind::InvocationExpression)
-        .filter_map(|it| model.owned(it).first().copied())
+        .flat_map(|it| model.owned(it).to_vec())
+        .filter(|&it| model.kind(it) == sysml_model::ElementKind::Membership)
         .filter_map(|it| model.maybe(it, "memberElement")?.as_id())
         .filter_map(|it| model.name(it))
         .collect();

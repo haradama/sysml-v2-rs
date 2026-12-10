@@ -85,7 +85,7 @@ const DECLARATIONS: &str = "package P {
     import Q::*::**;
     part z[*];
     part m { metadata Safety about car; }
-    part sel { attribute items; attribute k = items->select {in i; i > 1}; attribute l = items->collect {in i; i * 2}; }
+    part sel { attribute items; attribute k = items.?{in i; i > 1}; attribute l = items.{in i; i * 2}; }
     part def Qty { attribute n; }
     part items : Qty;
     attribute f = (items).n;
@@ -524,15 +524,10 @@ fn text_kept_in_a_language_that_is_not_the_notation_is_not_used() {
             doc[it]["language"] = json!("ocl");
         }
     });
-    // the expression is written from what it is, and the exposure that
-    // has no other way of being said is left out
+    // both are written from what they are
     said(&w, "attribute m = (1 + 2);");
-    assert!(
-        w.unwritten
-            .contains(&("NamespaceExpose".to_string(), "vw".to_string())),
-        "{:?}",
-        w.unwritten
-    );
+    said(&w, "expose Q::*[@Safety];");
+    assert!(w.unwritten.is_empty(), "{:?}", w.unwritten);
 }
 
 #[test]

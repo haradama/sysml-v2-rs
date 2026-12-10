@@ -935,6 +935,10 @@ fn an_alias_of_nothing_is_not_for_its_own_documentation() {
     let alias = of_type(&objects, "Membership");
     assert_eq!(alias["memberElement"], Json::Null);
     let doc = of_type(&objects, "Documentation");
-    assert_eq!(alias["ownedRelatedElement"], json!([id(doc)]));
-    assert_eq!(alias["relatedElement"].as_array().unwrap().len(), 2);
+    // `RelationshipBody = '{' ( ownedRelationship += OwnedAnnotation )* '}'`
+    let annotation = of_type(&objects, "Annotation");
+    assert_eq!(alias["ownedRelationship"], json!([id(annotation)]));
+    assert_eq!(annotation["ownedRelatedElement"], json!([id(doc)]));
+    assert_eq!(annotation["annotatedElement"]["@id"], alias["@id"]);
+    assert_eq!(alias["ownedRelatedElement"], json!([]));
 }

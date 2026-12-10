@@ -893,11 +893,6 @@ const MUTATED: &[(&str, Break, &[&str])] = &[
         &["validateForLoopActionUsageParameters"],
     ),
     (
-        "TradeStudyTest.sysml",
-        Swap("in ", "inout "),
-        &["validateParameterMembershipParameterDirection"],
-    ),
-    (
         "ControlNodeTest.sysml",
         Swap("join", "fork"),
         &["validateForkNodeIncomingSuccessions"],

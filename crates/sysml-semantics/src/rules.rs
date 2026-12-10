@@ -423,7 +423,9 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// so the rule is false of every operator written with fewer operands
 /// than its function has -- `-x`, `x istype T`, `as T` -- once the
 /// typing the standard implies is in the model. The parameters *of the
-/// expression* are the ones it owns.
+/// expression* are the ones it owns. And `ExtentExpression = 'all'
+/// TypeReferenceMember` hands the type over as a parameter, of a
+/// `BaseFunctions::'all'` that takes none.
 ///
 /// `validateSubsettingFeaturingTypes` is
 /// `subsettingFeature.canAccess(subsettedFeature)`, which holds the
@@ -434,7 +436,9 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// it: only of a subsetting the model writes -- which those of the ends
 /// of a binding the standard implies are not -- only where the subsetted
 /// feature has a featuring type, and with `canAccess` recursing up through
-/// a featuring type that is itself a feature. `part e :> A::b::c;` beside
+/// a featuring type that is itself a feature. Nor is it run of the
+/// parameter `x` that `f(x = 1)` redefines, which the argument is of by
+/// the invocation being of `f`. `part e :> A::b::c;` beside
 /// `b` reaches nothing, and is reported; `part e :> b.c;` is not.
 ///
 /// `validateRedefinitionFeaturingTypes` says in words that the redefining
@@ -504,7 +508,7 @@ const MISREAD: [(&str, &str, &str); 14] = [
     (
         "validateSubsettingFeaturingTypes",
         "subsettingFeature.canAccess(subsettedFeature)",
-        "not isImplied and subsettingFeature <> null and (subsettingFeature.owner.oclIsKindOf(Relationship) implies not subsettingFeature.owner.oclAsType(Relationship).isImplied) and subsettedFeature <> null and subsettedFeature.featuringType->notEmpty() implies\n\
+        "not isImplied and subsettingFeature <> null and (subsettingFeature.owner.oclIsKindOf(Relationship) implies not subsettingFeature.owner.oclAsType(Relationship).isImplied) and subsettedFeature <> null and not subsettingFeature.owner.oclIsKindOf(InstantiationExpression) and (subsettingFeature.owner <> null implies not subsettingFeature.owner.owner.oclIsKindOf(ConstructorExpression)) and subsettedFeature.featuringType->notEmpty() implies\n\
          (subsettingFeature.featuringType->isEmpty() and subsettedFeature.isFeaturedWithin(null) or\n\
          subsettingFeature.featuringType->union(subsettingFeature.featuringType->closure(t |\n\
              if t.oclIsKindOf(Feature) then t.oclAsType(Feature).featuringType else Set{} endif))\n\
@@ -513,7 +517,8 @@ const MISREAD: [(&str, &str, &str); 14] = [
     (
         "validateInvocationExpressionParameterRedefinition",
         "input->forAll(inp |",
-        "input->select(inp | inp.owningType = self)->forAll(inp |",
+        "input->select(inp | inp.owningType = self and not \
+         (oclIsKindOf(OperatorExpression) and oclAsType(OperatorExpression).operator = 'all'))->forAll(inp |",
     ),
     (
         "validateElementFilterMembershipConditionIsBoolean",
@@ -2018,6 +2023,15 @@ impl Scope<'_> {
         // What the metamodel calls an owned X is an owned element that
         // is an X, and an owning Y the owner where the owner is a Y.
         // Both are the containment the model does keep.
+        // `alias A for B { doc /* ... */ }` owns the annotation that owns
+        // its documentation, with no membership between them
+        if name == "ownedAnnotatingElement" {
+            let annotating = model
+                .owned(elem)
+                .iter()
+                .find(|&&it| model.kind(it).is_a(ElementKind::AnnotatingElement));
+            return annotating.map_or(Val::Null, |&it| Val::Elem(it));
+        }
         if let Some(kind) = owned_kind(name) {
             // A relationship that is not itself a feature -- a typing, a subsetting,
             // an import -- is an owned relationship outright. Everything else is a
@@ -2115,11 +2129,14 @@ impl Scope<'_> {
         {
             return model.owner(elem).map_or(Val::Null, Val::Elem);
         }
-        // The other side of that: an annotation this model builds is
-        // owned by the annotating element -- the comment, the metadata
-        // usage -- and never by what it annotates.
+        // An annotation is owned by the annotating element -- the comment,
+        // the metadata usage -- or, in the body of a relationship, by the
+        // relationship it annotates.
         if name == "owningAnnotatedElement" && model.kind(elem).is_a(ElementKind::Annotation) {
-            return Val::Null;
+            return model
+                .owner(elem)
+                .filter(|&it| !model.kind(it).is_a(ElementKind::AnnotatingElement))
+                .map_or(Val::Null, Val::Elem);
         }
         // The one derived property of a Type the metamodel states in
         // prose alone: it "indicates whether this Type has an
@@ -3638,9 +3655,6 @@ fn owned_kind(name: &str) -> Option<ElementKind> {
         "redefinition" => ElementKind::Redefinition,
         "ownedFeatureMembership" => ElementKind::FeatureMembership,
         "ownedImport" => ElementKind::Import,
-        // an annotation owns no annotating element in this model: what
-        // annotates owns the annotation, never the other way about
-        "ownedAnnotatingElement" => ElementKind::AnnotatingElement,
         // `port def P` owns its conjugate, and the conjugate owns the
         // conjugation that says what it is the conjugate of
         "ownedPortConjugator" => ElementKind::PortConjugation,

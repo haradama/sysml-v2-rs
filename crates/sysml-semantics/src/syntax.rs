@@ -383,6 +383,10 @@ pub(crate) fn asked_expressions(node: &SyntaxNode) -> Vec<SyntaxNode> {
 /// `new Foo(1)` writes `new` in front of the name, and what it
 /// constructs is the name rather than the keyword.
 pub(crate) fn invoked_by_name(node: &SyntaxNode) -> Option<SyntaxNode> {
+    // `x meta T`: what it reads the metadata of is `x`, and all it writes
+    if node.kind() == SyntaxKind::NAME_REF {
+        return Some(node.clone());
+    }
     let callee = node.children().next()?;
     match callee.kind() {
         SyntaxKind::UNARY_EXPR => callee.children().next(),
