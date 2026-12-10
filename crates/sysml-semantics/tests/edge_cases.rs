@@ -5501,3 +5501,39 @@ fn an_alias_reached_below_that_names_nothing_is_passed_over() {
     names.sort_unstable();
     assert_eq!(names, ["Nope", "X"]);
 }
+
+/// `message a.e to b.e;` relates what `message from a.e to b.e;` does:
+/// `MessageDeclaration = ... | MessageEventMember 'to' MessageEventMember`,
+/// and `FlowDeclaration` the same. The first end was lost, or read as the
+/// name of the flow.
+#[test]
+fn a_flow_with_no_from_relates_both_its_ends() {
+    for statement in [
+        "message s to t;",
+        "message a.e to b.e;",
+        "flow s to t;",
+        "flow a.i to b.i;",
+        "succession flow a.i to b.i;",
+        "event occurrence z; then message s to t;",
+    ] {
+        let text = format!(
+            "package P {{ occurrence def O {{ event occurrence e; item i; }}\n\
+             occurrence def Q {{ occurrence a : O; occurrence b : O;\n\
+             event occurrence s; event occurrence t;\n{statement} }} }}"
+        );
+        let ws = ws(&[("m.sysml", &text)]);
+        assert!(ws.file_parse(0).ok(), "{statement}");
+        assert!(ws.unresolved().is_empty(), "{statement}");
+        let model = ws.model();
+        let flow = model
+            .descendants(ws.root())
+            .into_iter()
+            .find(|&it| model.kind(it).is_a(ElementKind::FlowUsage))
+            .expect("the flow");
+        assert_eq!(model.name(flow), None, "{statement}");
+        let Some(sysml_model::Value::RefList(related)) = model.maybe(flow, "relatedFeature") else {
+            panic!("{statement} relates nothing");
+        };
+        assert_eq!(related.len(), 2, "{statement}");
+    }
+}

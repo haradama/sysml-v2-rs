@@ -2114,7 +2114,7 @@ impl Parser<'_> {
             // `flow p1.torque to p2.torque;` keeps `p1.torque` an expression
             if self.current().is_keyword() && self.keyword_declared() {
                 self.keyword_as_name();
-            } else {
+            } else if !(self.carries_payload && self.ends_with_no_from(0)) {
                 self.declaring_effect = effect;
                 self.opt_decl_name();
                 self.declaring_effect = false;
@@ -2290,7 +2290,7 @@ impl Parser<'_> {
             _ => Clauses::Any,
         };
         self.is_state = kind_kw == STATE_KW;
-        self.opens_on_ends = connects;
+        self.opens_on_ends = connects || carries;
         self.opens_body = match kind_kw {
             VIEW_KW => BodyOf::View,
             _ => BodyOf::Other,
@@ -2312,6 +2312,25 @@ impl Parser<'_> {
         self.stops_at_then = stops;
         self.carries_payload = false;
         self.finish_node();
+    }
+
+    /// Whether a flow or a message, `n` tokens on, opens on the first of its
+    /// ends and not on a name: `flow a to b`, `message a.e to b.f`.
+    ///
+    /// `FlowDeclaration = UsageDeclaration ValuePart? ( 'of' ... )? ( 'from'
+    /// FlowEndMember 'to' FlowEndMember )? | FlowEndMember 'to'
+    /// FlowEndMember`, and `MessageDeclaration` the same: what is declared
+    /// stands only in front of a `from`, so a name with a `to` after it is
+    /// an end. Read as the name, it left the flow with one end.
+    fn ends_with_no_from(&self, n: usize) -> bool {
+        let mut at = match self.nth(n) {
+            DOLLAR => n + 2,
+            _ => n,
+        };
+        while self.nth_is_name(at) && matches!(self.nth(at + 1), COLON_COLON | DOT) {
+            at += 2;
+        }
+        self.nth_is_name(at) && self.nth(at + 1) == TO_KW
     }
 
     /// Say that what is written where a declaration has its name is none.
@@ -2877,6 +2896,12 @@ impl Parser<'_> {
                 }
                 // `then message m of T` declares the message the flow
                 // runs into, before what it carries
+                // -- and `then message a.b to c.d` one that declares no name
+                MESSAGE_KW if after_flow && self.ends_with_no_from(1) => {
+                    let nested = self.checkpoint();
+                    self.definition_or_usage(nested);
+                    return;
+                }
                 MESSAGE_KW => {
                     self.bump();
                     let before = self.pos;

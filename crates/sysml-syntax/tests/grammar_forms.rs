@@ -1368,3 +1368,40 @@ fn a_declaration_is_counted_once_and_a_definition_is_of_a_kind() {
     }
     reads_kerml("binding [1] a = [1] b; feature f [1] : A; connector c [1] from [1] a to [2] b;");
 }
+
+/// `MessageDeclaration = UsageDeclaration ... ( 'from' MessageEventMember
+/// 'to' MessageEventMember )? | MessageEventMember 'to'
+/// MessageEventMember`, and `FlowDeclaration` the same: with no `from`,
+/// what stands before the `to` is an end and no name.
+#[test]
+fn what_a_flow_or_a_message_runs_from_is_not_its_name() {
+    for text in [
+        "message a to b;",
+        "abstract message a.e to b.f;",
+        "flow a to b;",
+        "flow $::P::a.x to b;",
+        "succession flow a to b;",
+        "action x { action a; then message a to b.f; then flow a to b; }",
+    ] {
+        let parsed = reads(text);
+        let names = declared(&parsed);
+        assert!(!names.contains(&"b".to_string()), "{text}: {names:?}");
+        assert_eq!(
+            names.len(),
+            2 * usize::from(text.starts_with("action")),
+            "{text}: {names:?}"
+        );
+    }
+    for text in [
+        "message m from a to b;",
+        "flow m of T from a to b;",
+        "message m;",
+    ] {
+        assert_eq!(declared(&reads(text)), ["m"], "{text}");
+    }
+    says(
+        "message a-b to c;",
+        Dialect::SysML,
+        "`a-b` is an expression",
+    );
+}
