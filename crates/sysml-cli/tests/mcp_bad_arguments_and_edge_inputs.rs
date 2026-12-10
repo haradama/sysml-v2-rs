@@ -924,3 +924,63 @@ fn what_the_toolchain_made_is_declared_nowhere() {
     assert_eq!(said["element"], "P::Q::'~Q'", "{said}");
     assert!(said["declared"].is_null(), "{said}");
 }
+
+/// An argument of another type than the tool's schema gives it is
+/// refused: read as one not given, `library_search` of the number 5
+/// answered with whatever of the library came first.
+#[test]
+fn an_argument_of_another_type_than_the_schema_gives_is_refused() {
+    for (tool, arguments, said) in [
+        (
+            "library_search",
+            json!({ "query": 5 }),
+            "`query` must be a string",
+        ),
+        (
+            "library_search",
+            json!({ "query": "Part", "limit": -1 }),
+            "`limit` must be a whole number, 0 or more",
+        ),
+        ("notation", json!({ "of": 5 }), "`of` must be a string"),
+        (
+            "export_json",
+            json!({ "text": "package P;", "include_library": "yes" }),
+            "`include_library` must be true or false",
+        ),
+        (
+            "check",
+            json!(["package P;"]),
+            "`arguments` must be an object",
+        ),
+    ] {
+        let out = bare(&[call(tool, arguments)]);
+        assert_eq!(refused(&out[0]), said, "{tool}");
+        assert_eq!(out[0]["result"]["structuredContent"]["error"], said);
+    }
+    // what is null is not given, and what the tool never heard of is let be
+    let out = bare(&[call("notation", json!({ "of": null, "since": 2 }))]);
+    assert!(answered(&out[0])["constructs"].is_array(), "{out:?}");
+}
+
+/// JSON-RPC has `jsonrpc` be exactly "2.0" and an `id` a string or a
+/// number, which the protocol on it narrows no further than to forbid
+/// null.
+#[test]
+fn a_request_in_another_envelope_is_invalid() {
+    for id in [json!(null), json!(true), json!([1]), json!({})] {
+        let out = bare(&[json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })]);
+        assert_eq!(out[0]["error"]["code"], -32600, "{out:?}");
+        assert_eq!(out[0]["id"], Value::Null, "{out:?}");
+    }
+    for request in [
+        json!({ "id": "a", "method": "ping" }),
+        json!({ "jsonrpc": "1.0", "id": "a", "method": "ping" }),
+        json!({ "jsonrpc": 2.0, "id": "a", "method": "ping" }),
+    ] {
+        let out = bare(&[request]);
+        assert_eq!(out[0]["error"]["code"], -32600, "{out:?}");
+        assert_eq!(out[0]["id"], "a", "{out:?}");
+    }
+    let out = bare(&[json!({ "jsonrpc": "2.0", "id": "a", "method": "ping" })]);
+    assert_eq!(out[0]["result"], json!({}), "{out:?}");
+}
