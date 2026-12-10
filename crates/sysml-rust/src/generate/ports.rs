@@ -328,7 +328,7 @@ impl<'a> Generator<'a> {
             .model
             .owned(target)
             .iter()
-            .filter(|&&child| self.model.direction(child) == Some("in"))
+            .filter(|&&child| super::behavior::passed_in(self.model, child))
             .filter_map(|&child| self.model.name(child).map(str::to_string))
             .collect();
         Some(expr::Callee {

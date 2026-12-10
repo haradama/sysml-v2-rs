@@ -470,9 +470,7 @@ impl Workspace {
                 continue;
             }
             let slot = self.lookup(child, name, Reach::all(Access::Internal))?;
-            let Some(node) = self.source.get(&slot).cloned() else {
-                return None;
-            };
+            let node = self.source.get(&slot).cloned()?;
             let Some(value) = node
                 .children()
                 .find(|it| it.kind() == SyntaxKind::VALUE)

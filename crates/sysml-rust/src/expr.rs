@@ -366,24 +366,29 @@ pub(crate) enum Number {
     Written,
 }
 
+/// A whole number, written or held, as the real number it is.
+fn real(node: &mut Node) {
+    if node.number == Number::Written && node.atomic {
+        node.rust = format!("{}.0", node.rust);
+    } else if node.number == Number::Written {
+        // `1 + 2`, every number in it a literal
+        node.rust = format!("f64::from({})", node.rust);
+        node.atomic = true;
+    } else {
+        // parenthesised by whatever it is an operand of, where that
+        // needs it, and not inside a call's argument list
+        node.rust = format!("{} as f64", wrap(node));
+        node.atomic = false;
+    }
+    node.number = Number::Real;
+}
+
 /// `lhs` and `rhs` made to agree as numbers, and what they then are.
 ///
 /// A whole number written next to a real is that real number; a whole
 /// number held in an integer is converted where it meets a real, since
 /// `Integer` specializes `Real` and every integer is one.
 fn agreed(lhs: &mut Node, rhs: &mut Node) -> Number {
-    // asked only of a whole number, written or held
-    let real = |node: &mut Node| {
-        if node.number == Number::Written {
-            node.rust = format!("{}.0", node.rust);
-        } else {
-            // parenthesised by whatever it is an operand of, where that
-            // needs it, and not inside a call's argument list
-            node.rust = format!("{} as f64", wrap(node));
-            node.atomic = false;
-        }
-        node.number = Number::Real;
-    };
     match (lhs.number, rhs.number) {
         (Number::Real, Number::Whole | Number::Written) => {
             real(rhs);
@@ -617,6 +622,15 @@ impl Parser<'_> {
                     } else {
                         ""
                     };
+                    let whole =
+                        |node: &Node| matches!(node.number, Number::Whole | Number::Written);
+                    // `IntegerFunctions::'/'` gives a `Rational`: `7 / 2`
+                    // is 3.5 in the model, where Rust divides two
+                    // integers into 3
+                    if spelled.trim() == "/" && whole(&lhs) && whole(&rhs) {
+                        real(&mut lhs);
+                        real(&mut rhs);
+                    }
                     let number = agreed(&mut lhs, &mut rhs);
                     lhs = Node {
                         rust: format!("{}{spelled}{borrowed}{}", wrap(&lhs), wrap(&rhs)),

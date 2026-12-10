@@ -194,7 +194,7 @@ impl Workspace {
         elem: ElementId,
         relationship: (ElementKind, &'static str, &'static str),
         chain: Vec<ElementId>,
-    ) {
+    ) -> ElementId {
         let (kind, source_prop, target_prop) = relationship;
         // the one an earlier pass made, as `reified` takes it:
         // the same declaring end, and a chain of its own through the same
@@ -224,6 +224,7 @@ impl Workspace {
         self.claimed.insert(relationship);
         let feature = self.chain_feature(relationship, chain);
         self.try_set(relationship, target_prop, Value::Ref(feature));
+        relationship
     }
     /// What each step of a dotted operand resolved to, from `scope`, where
     /// the operand stands in a clause of the kind `part`.
@@ -894,7 +895,11 @@ impl Workspace {
                     Some(Value::RefList(actions)) => actions.clone(),
                     _ => Vec::new(),
                 };
-                if let Some(window) = sysml_model::clause(node, opens) {
+                let window = match opens {
+                    SyntaxKind::ACCEPT_KW => sysml_model::trigger_clause(node),
+                    _ => sysml_model::clause(node, opens),
+                };
+                if let Some(window) = window {
                     // `do action1` performs an action declared
                     // elsewhere: `TransitionPerformActionUsage :
                     // PerformActionUsage = PerformActionUsageDeclaration`,
@@ -949,12 +954,24 @@ impl Workspace {
                 }
             }
         };
+        let parameters: Vec<ElementId> = self
+            .model
+            .owned(id)
+            .iter()
+            .copied()
+            .filter(|&child| self.model.kind(child) == ElementKind::ReferenceUsage)
+            .collect();
         // `assign v := 1;` refers to `v` without owning it, which is the
         // one membership of an assignment that is not an owning one
         if kind == ElementKind::AssignmentActionUsage {
-            if let Some(target) = operand_after(node, SyntaxKind::ASSIGN_KW)
-                .and_then(|operand| resolve(self, operand))
-            {
+            let Some(operand) = operand_after_in(node, SyntaxKind::ASSIGN_KW, window)
+                .or_else(|| operand_after(node, SyntaxKind::ASSIGN_KW))
+            else {
+                return;
+            };
+            // `assign a.b := 1` names `b`, and the `a` it is reached through
+            // is the value the first parameter is bound to
+            if let Some(target) = resolve(self, operand) {
                 self.reified(
                     id,
                     ElementKind::Membership,
@@ -963,13 +980,6 @@ impl Workspace {
             }
             return;
         }
-        let parameters: Vec<ElementId> = self
-            .model
-            .owned(id)
-            .iter()
-            .copied()
-            .filter(|&child| self.model.kind(child) == ElementKind::ReferenceUsage)
-            .collect();
         for &(slot, keyword) in arguments {
             let Some(operand) = operand_after_in(node, keyword, window) else {
                 continue;
@@ -1249,14 +1259,21 @@ impl Workspace {
                 }
                 self.reified(end, ElementKind::ReferenceSubsetting, &props);
             }
-            // `connect a.x to b;` is an end chained through `a` to `x`, and
-            // `chainingFeature` is derived from the `FeatureChaining`s the
-            // end owns. Kept alone, the model would say the end is a chain and
-            // hold none of the relationships that make one, and a document
-            // written from it would have no `ownedFeatureChaining` to read.
+            [] => {}
+            // `connect a.x to b;` refers to the chain of `a` and `x`:
+            // `OwnedReferenceSubsetting = referencedFeature =
+            // [QualifiedName] | ownedRelatedElement += OwnedFeatureChain`
             _ => {
-                self.try_set(end, "chainingFeature", Value::RefList(chain.clone()));
-                self.chainings(end, chain);
+                let relationship = (
+                    ElementKind::ReferenceSubsetting,
+                    "referencingFeature",
+                    "referencedFeature",
+                );
+                let refers = self.refers_through_chain(end, relationship, chain);
+                if !written {
+                    self.model.set(refers, "isImplied", Value::Bool(true));
+                    self.model.set(end, "isImpliedIncluded", Value::Bool(true));
+                }
             }
         }
         end
@@ -1302,15 +1319,14 @@ impl Workspace {
                     ],
                 );
             }
-            _ => self.refers_through_chain(
-                event,
-                (
+            _ => {
+                let relationship = (
                     ElementKind::ReferenceSubsetting,
                     "referencingFeature",
                     "referencedFeature",
-                ),
-                chain,
-            ),
+                );
+                self.refers_through_chain(event, relationship, chain);
+            }
         }
         event
     }
@@ -1420,11 +1436,25 @@ impl Workspace {
         // payloadParameter of an AcceptActionUsage is its first
         // parameter", and the type written after the payload's name
         // belongs to it rather than to the node that waits for it.
-        let Some(trigger) = declared.and_then(|it| sysml_model::payload_parameter(&self.model, it))
-        else {
-            return;
+        let within = match declared {
+            Some(it) if it != transition => sysml_model::trigger_clause(node),
+            _ => Some(node.text_range()),
         };
-        self.type_where_written(transition, trigger, payload_parts(node), stats);
+        // and what a transition accepts on its way across
+        let effect = match self.model.maybe(transition, "effectAction") {
+            Some(Value::RefList(effects)) => effects.first().copied(),
+            _ => None,
+        }
+        .filter(|&it| self.model.kind(it) == ElementKind::AcceptActionUsage);
+        for (accept, within) in [
+            (declared, within),
+            (effect, sysml_model::clause(node, SyntaxKind::DO_KW)),
+        ] {
+            let payload = accept.and_then(|it| sysml_model::payload_parameter(&self.model, it));
+            if let (Some(payload), Some(within)) = (payload, within) {
+                self.type_where_written(transition, payload, payload_parts(node, within), stats);
+            }
+        }
     }
     /// Type `typed` by what the typings among `parts` name, looked up from
     /// `written`, the element whose statement writes them.

@@ -64,7 +64,12 @@ impl Workspace {
             .flatten()
             .find_map(|written| {
                 let node = self.source.get(&written)?;
-                Some((written, payload_parts(node)))
+                let within = match sysml_model::transition_role(&self.model, owner) {
+                    _ if written == owner => node.text_range(),
+                    Some("effect") => sysml_model::clause(node, SyntaxKind::DO_KW)?,
+                    _ => sysml_model::trigger_clause(node)?,
+                };
+                Some((written, payload_parts(node, within)))
             })
     }
     /// What an element specializes, as the resolver worked it out.

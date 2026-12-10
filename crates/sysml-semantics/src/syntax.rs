@@ -428,18 +428,27 @@ pub(crate) fn metadata_target(node: &SyntaxNode) -> Option<Target> {
 }
 
 pub(crate) fn relationship_parts(node: &SyntaxNode) -> Vec<(SyntaxKind, Vec<Target>)> {
-    parts_written(node, false)
+    parts_written(node, None)
 }
 
 /// What the payload of an accept is written with: `accept s : Sig` types
 /// the payload `s`, and the action that waits for it is no `Sig`. Read
 /// with the action's own, `action a accept s : Sig;` made `a` one and
 /// left `s` typed by nothing, so `a.s.x` named nothing.
-pub(crate) fn payload_parts(node: &SyntaxNode) -> Vec<(SyntaxKind, Vec<Target>)> {
-    parts_written(node, true)
+///
+/// `within` is where the accept is written, the whole statement or one
+/// clause of a transition.
+pub(crate) fn payload_parts(
+    node: &SyntaxNode,
+    within: TextRange,
+) -> Vec<(SyntaxKind, Vec<Target>)> {
+    parts_written(node, Some(within))
 }
 
-fn parts_written(node: &SyntaxNode, of_payload: bool) -> Vec<(SyntaxKind, Vec<Target>)> {
+fn parts_written(
+    node: &SyntaxNode,
+    of_payload: Option<TextRange>,
+) -> Vec<(SyntaxKind, Vec<Target>)> {
     let accepts = node
         .children_with_tokens()
         .find(|it| it.kind() == SyntaxKind::ACCEPT_KW)
@@ -452,7 +461,10 @@ fn parts_written(node: &SyntaxNode, of_payload: bool) -> Vec<(SyntaxKind, Vec<Ta
     // refers to.
     let end_refers = names_an_end(node);
     node.children()
-        .filter(|part| payload(part) == of_payload)
+        .filter(|part| match of_payload {
+            Some(within) => payload(part) && within.contains_range(part.text_range()),
+            None => !payload(part),
+        })
         .filter_map(|part| match part.kind() {
             SyntaxKind::REFERENCES if end_refers => None,
             SyntaxKind::TYPING

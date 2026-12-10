@@ -98,6 +98,7 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         }
         let mut taken: HashMap<(ElementId, ElementId), usize> = HashMap::new();
         let expression = model.kind(owner).is_a(ElementKind::Expression);
+        let invocation = model.kind(owner).is_a(ElementKind::InstantiationExpression);
         // where the last thing placed was written, and the last of what a
         // declaration says before its body
         let (mut last, mut last_said) = (0u32, 0u32);
@@ -114,6 +115,10 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                 // the builder makes a multiplicity from the clause that
                 // writes it and keeps no syntax for it
                 None if kind.is_a(ElementKind::Multiplicity) => multiplicity_clause(ws, owner),
+                // an argument stands where the expression has it, the first
+                // before the second: what is inside may have no syntax of
+                // its own, or be a sequence that opens before the first
+                None if invocation && model.direction(child).is_some() => None,
                 None => related_to(model, child)
                     .and_then(|target| {
                         let key = (owner, target);

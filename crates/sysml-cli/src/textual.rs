@@ -566,12 +566,17 @@ impl Writer<'_> {
         // a message is an abstract flow, and says so by its keyword
         let message = kind == K::FlowUsage && model.flag(elem, "isAbstract");
         let keyword = if message { "message" } else { keyword };
+        let in_role = matches!(role, Some(Role::Entry | Role::Do | Role::Exit))
+            // `do action e` on a transition the same way
+            || sysml_model::transition_role(model, elem) == Some("effect");
         // `entry action warmUp { }` declares the action it performs: the
         // word that says where it stands is the performance, and `perform`
         // is not written beside it (`EntryActionMember`, `ActionUsage`
         // inside `StateActionUsage`)
-        let keyword = match role {
-            Some(Role::Entry | Role::Do | Role::Exit) if kind == K::PerformActionUsage => "action",
+        let keyword = match kind {
+            K::PerformActionUsage if in_role => "action",
+            // `inv false { ... }` -- `'inv' ( 'true' | isNegated ?= 'false' )?`
+            K::Invariant if model.flag(elem, "isNegated") => "inv false",
             _ => keyword,
         };
         // the words in front of the keyword, in the order each notation
@@ -706,7 +711,6 @@ impl Writer<'_> {
                 .map(|target| (word, target))
         });
         if let Some((word, target)) = shorthand {
-            let in_role = matches!(role, Some(Role::Entry | Role::Do | Role::Exit));
             match kind == K::AssertConstraintUsage && model.flag(elem, "isNegated") {
                 true => words.push(format!("{word} not {target}")),
                 // `do senseTemperature;` performs what it names
@@ -1551,6 +1555,12 @@ impl Writer<'_> {
                     continue;
                 }
                 match (model.kind(child), model.maybe(child, "referencedFeature")) {
+                    // a chain is reached through, and is no one thing
+                    (K::ReferenceSubsetting, Some(Value::Ref(target)))
+                        if model.owner(*target) == Some(child) =>
+                    {
+                        return None;
+                    }
                     (K::ReferenceSubsetting, Some(Value::Ref(target))) => found = Some(*target),
                     (K::MultiplicityRange | K::Multiplicity, _) => {}
                     _ => return None,

@@ -768,7 +768,7 @@ fn a_multiplicity_is_read_from_whichever_bounds_the_document_keeps() {
 
 #[test]
 fn an_assignment_is_written_through_what_its_first_parameter_comes_to() {
-    let src = "package P { part def Q { attribute n; } action def A { attribute c : Q; attribute d : Q; action asg { assign c.n := d; } } }";
+    let src = "package P { part def Q; action def A { attribute n; attribute d : Q; action asg { assign n := d; } } }";
     let through = |value_of: fn(&[Value], usize) -> Value| {
         written_after(src, true, |doc| {
             let assign = all(doc, "AssignmentActionUsage")[0];
@@ -873,4 +873,73 @@ fn metadata_that_is_typed_by_nothing_is_not_written() {
         w.unwritten
     );
     said(&w, "// not written: MetadataUsage");
+}
+
+#[test]
+fn an_assignment_through_a_path_is_written_with_the_path() {
+    let src = "package P { part def Q { attribute x; ref part r : Q; } action def A { part p : Q; action s { assign p.x := 1; } action t { assign p.r.x := 2; } } }";
+    let w = written(src, false);
+    said(&w, "assign p.x := 1;");
+    said(&w, "assign p.r.x := 2;");
+}
+
+#[test]
+fn what_a_transition_does_is_not_what_triggers_it() {
+    let src = "package P { item def R; state def S { state a; state b; transition t first a do accept z : R then b; } }";
+    let w = written_after(src, false, |doc| {
+        let transition = all(doc, "TransitionUsage")[0];
+        assert_eq!(doc[transition]["triggerAction"], json!([]));
+        assert_eq!(doc[transition]["effectAction"].as_array().unwrap().len(), 1);
+    });
+    said(&w, "do accept z : R");
+}
+
+#[test]
+fn an_invariant_said_not_to_hold_keeps_saying_so() {
+    let w = written(
+        "package P { part p { assert not constraint c { 1 > 2 } } }",
+        false,
+    );
+    said(&w, "assert not constraint c");
+    let mut ws = sysml_semantics::Workspace::new();
+    ws.add_file("m.kerml", "package P { inv false i { 1 > 2 } }");
+    ws.resolve_all();
+    let document = sysml_interchange::to_json(ws.model());
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let (model, roots, _) = sysml_interchange::read_json(&bytes).unwrap();
+    let w = write_with(&model, &roots, &HashMap::new(), false);
+    said(&w, "inv false i");
+}
+
+#[test]
+fn the_values_of_a_sequence_stay_in_order() {
+    written_after("package P { attribute a = (1, 2, 3); }", false, |doc| {
+        let values: Vec<i64> = all(doc, "LiteralInteger")
+            .into_iter()
+            .map(|at| doc[at]["value"].as_i64().unwrap())
+            .collect();
+        assert_eq!(values, [1, 2, 3]);
+    });
+    said(
+        &written("package P { attribute a = (1, 2, 3); }", false),
+        "= (1, 2, 3)",
+    );
+}
+
+#[test]
+fn the_variable_of_a_loop_has_no_direction() {
+    written_after(
+        "package P { action def A { attribute xs[*]; for i in xs { action z; } } }",
+        false,
+        |doc| {
+            let i = named(doc, "ReferenceUsage", "i")[0];
+            assert!(doc[i]["direction"].is_null(), "{}", doc[i]);
+        },
+    );
+}
+
+#[test]
+fn a_connection_through_a_path_is_written_with_the_path() {
+    let src = "package P { port def V; part def X { port r : V; } part p : X; part q : X; connection c connect p.r to q.r; }";
+    said(&written(src, false), "connect p.r to q.r;");
 }

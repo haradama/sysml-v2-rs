@@ -547,3 +547,37 @@ fn a_formula_through_what_is_no_one_struct_is_left_to_write() {
         assert!(body.starts_with("todo!"), "{name}: {rust}");
     }
 }
+
+#[test]
+fn integers_divide_into_a_real_number() {
+    // `IntegerFunctions::'/'` gives a `Rational`, and Rust's gives 3 for 7 / 2
+    let rust = rust_of("package P { private import ScalarValues::*; calc def D { in a : Integer; in b : Integer; return : Real = a / b; } }").rust;
+    assert!(rust.contains("(a as f64) / (b as f64)"), "{rust}");
+}
+
+#[test]
+fn an_inout_parameter_goes_in_and_comes_out() {
+    let rust = rust_of("package P { private import ScalarValues::*; action def Step { in x : Real; inout y : Integer; out z : String; } }").rust;
+    assert!(
+        rust.contains("fn step(&mut self, x: f64, y: i64) -> (i64, String);"),
+        "{rust}"
+    );
+}
+
+#[test]
+fn parallel_states_are_declined_and_not_made_exclusive() {
+    let generated = rust_of(
+        "package P { state def S parallel { state a; state b; } part def Q { state s : S; } }",
+    );
+    assert!(
+        !generated.rust.contains("enum SState"),
+        "{}",
+        generated.rust
+    );
+    assert!(!generated.rust.contains("SState"), "{}", generated.rust);
+    assert!(
+        generated.rust.contains("states are parallel"),
+        "{}",
+        generated.rust
+    );
+}

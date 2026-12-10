@@ -10,7 +10,7 @@ use sysml_semantics::Workspace;
 fn resolved(files: &[&str]) -> Workspace {
     let mut ws = Workspace::default();
     for (at, text) in files.iter().enumerate() {
-        ws.add_file(format!("{at}.kerml"), *text);
+        ws.add_file(format!("{at}.kerml"), text);
     }
     ws.resolve_all();
     ws
@@ -143,4 +143,65 @@ fn a_filter_reads_what_the_annotation_says() {
         let names: Vec<&str> = ws.unresolved().iter().map(|it| it.name.as_str()).collect();
         assert_eq!(names, misses, "{filter}");
     }
+}
+
+/// "if the resulting Element does not have the proper type for its
+/// context, then the qualified name has no resolution" -- and what an
+/// expression refers to is a feature.
+#[test]
+fn a_definition_is_no_value() {
+    for (text, reported) in [
+        ("package P { part def D; attribute a = D; }", 1),
+        ("package P { part def D; attribute a = 1 + D; }", 1),
+        ("package P { part def D; part d : D; attribute a = d; }", 0),
+        (
+            "package P { part def D; part d : D; attribute a = d istype D; }",
+            0,
+        ),
+        ("package P { part def D; attribute a = D.metadata; }", 0),
+        (
+            "package P { enum def E { enum x; } attribute a : E = E::x; }",
+            0,
+        ),
+    ] {
+        let mut ws = Workspace::default();
+        ws.add_file("m.sysml", text);
+        ws.resolve_all();
+        let wrong = ws
+            .unresolved()
+            .iter()
+            .filter(|it| it.wrong_kind.is_some())
+            .count();
+        assert_eq!(wrong, reported, "{text}: {:?}", ws.unresolved());
+    }
+}
+
+/// `ConnectorEnd` owns a reference subsetting of the chain it is written
+/// as, so what the connector relates is that chain.
+#[test]
+fn a_connector_relates_the_path_its_end_is_written_as() {
+    use sysml_model::ElementKind;
+    let mut ws = Workspace::default();
+    ws.add_file(
+        "m.sysml",
+        "package P { part def X { port r; } part p : X; part q : X; connection c connect p.r to q.r; }",
+    );
+    ws.resolve_all();
+    let model = ws.model();
+    let connection = model
+        .ids()
+        .find(|&id| model.kind(id) == ElementKind::ConnectionUsage)
+        .unwrap();
+    let chains: Vec<Vec<&str>> = model
+        .owned(connection)
+        .iter()
+        .filter(|&&end| model.flag(end, "isEnd"))
+        .map(|&end| {
+            sysml_model::end_reaches(model, end)
+                .into_iter()
+                .filter_map(|step| model.name(step))
+                .collect()
+        })
+        .collect();
+    assert_eq!(chains, [["p", "r"], ["q", "r"]]);
 }

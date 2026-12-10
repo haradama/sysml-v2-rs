@@ -351,6 +351,22 @@ pub fn clause(
     Some(sysml_syntax::TextRange::new(start, end))
 }
 
+/// The stretch of a transition its trigger is written in: the `accept`
+/// before any `do`.
+///
+/// `transition first a do accept s then b;` accepts on its way across --
+/// `EffectBehaviorUsage = ... | TransitionAcceptActionUsage` -- and waits
+/// for nothing before it.
+pub fn trigger_clause(node: &sysml_syntax::SyntaxNode) -> Option<sysml_syntax::TextRange> {
+    use sysml_syntax::SyntaxKind::*;
+    let first = node
+        .children_with_tokens()
+        .find(|part| matches!(part.kind(), ACCEPT_KW | DO_KW))?;
+    (first.kind() == ACCEPT_KW)
+        .then(|| clause(node, ACCEPT_KW))
+        .flatten()
+}
+
 /// What an accept node waits for.
 ///
 /// `deriveAcceptActionUsagePayloadParameter` -- "the payloadParameter of
@@ -689,19 +705,11 @@ pub fn library_primitive(model: &Model, ty: ElementId) -> Option<&'static str> {
 
 /// What a connector end reaches, in the order it reaches it.
 ///
-/// An end written as a chain -- `connect w.hub to a.mount` -- holds the
-/// steps as its `chainingFeature`. One naming a single feature refers to
-/// it through an owned `ReferenceSubsetting` instead, because
-/// `validateFeatureChainingFeatureNotOne` gives a feature either no
-/// chaining features or more than one. Both are the same question, so
-/// both are answered here rather than at each place that asks.
+/// An end refers to what it relates through an owned `ReferenceSubsetting`:
+/// to the feature it names, or -- `connect w.hub to a.mount` -- to a chain
+/// the subsetting owns, whose steps are the path. A model read from
+/// elsewhere may hold the steps on the end itself.
 pub fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
-    // An event of a message refers to what the message runs from or to
-    // -- `MessageEvent : EventOccurrenceUsage = ownedRelationship +=
-    // OwnedReferenceSubsetting` -- and `from a.p` is a chain its reference
-    // subsetting owns. It stands where a flow has an end, so it is read
-    // as one: the steps of the path, not the feature that holds them.
-    let event = message_event(model, end);
     let mut reached = match model.maybe(end, "chainingFeature") {
         Some(Value::RefList(chain)) => chain.clone(),
         _ => model
@@ -714,9 +722,7 @@ pub fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
             })
             .flat_map(
                 |(child, referenced)| match model.maybe(referenced, "chainingFeature") {
-                    Some(Value::RefList(chain))
-                        if event && model.owner(referenced) == Some(child) =>
-                    {
+                    Some(Value::RefList(chain)) if model.owner(referenced) == Some(child) => {
                         chain.clone()
                     }
                     _ => vec![referenced],

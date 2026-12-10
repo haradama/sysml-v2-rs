@@ -10,6 +10,31 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### What a second reading against the standard found
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`,
+`sysmlv2-diagram`, `sysmlv2-rust`
+
+- A redefinition is read among what the owner inherits, so it no longer
+  reaches a sibling of its own; what a connector's end refers to is read
+  from around the connector; and a file does not see another's private
+  root members or imports.
+- An import's filter that reads a property of the metadata, `[@S and
+  S::m == 1]`, is evaluated.
+- In JSON, a connector's end written as a path refers to a chain of
+  features and is not one itself; `do accept` is a transition's effect
+  and not its trigger; a loop's variable has no direction; and `assign
+  p.x` assigns to `x` of `p`.
+- Read back from JSON, `(1, 2, 3)` keeps its order, `inv false` stays
+  false, and `assign p.x` keeps its path.
+- Generated Rust divides two integers into a real number, takes an
+  `inout` parameter and gives it back, and declines parallel states,
+  which it wrote as an enum of which only one holds. A `fn` of an action
+  with an `inout` parameter changes its signature by this.
+- A connection whose ends have names is drawn.
+- `attribute a = D;`, where `D` is a definition, and `part x-y;` are
+  errors. Neither was reported.
+
 ### What forks of this repository had found
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`

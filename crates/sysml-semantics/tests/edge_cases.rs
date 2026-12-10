@@ -1810,10 +1810,9 @@ fn an_end_chain_is_cut_where_the_dots_fall() {
         .owned(succession)
         .iter()
         .filter(|&&end| ws.model().maybe(end, "isEnd") == Some(&sysml_model::Value::Bool(true)))
-        .filter_map(|&end| match ws.model().maybe(end, "chainingFeature") {
-            Some(sysml_model::Value::RefList(chain)) => Some(chain.len()),
-            _ => None,
-        })
+        // the chain is what the end refers to, not the end itself
+        .map(|&end| sysml_model::end_reaches(ws.model(), end).len())
+        .filter(|&steps| steps > 1)
         .collect();
     assert_eq!(chained, vec![2], "one chain of two steps: {chained:?}");
 }

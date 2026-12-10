@@ -445,14 +445,13 @@ fn build_node(
         let occurrence = model.create(ElementKind::ReferenceUsage);
         model.add_owned(id, occurrence);
         model.set(occurrence, "direction", Value::EnumLit("in"));
-        if has_token(node, ACCEPT_KW) {
+        if let Some(window) = crate::trigger_clause(node) {
             let accepted = model.create(ElementKind::ReferenceUsage);
             model.add_owned(id, accepted);
             model.set(accepted, "direction", Value::EnumLit("in"));
             let trigger = model.create(ElementKind::AcceptActionUsage);
             model.add_owned(id, trigger);
-            let payload = reify_accept_payload(model, node, trigger, built);
-            let window = crate::clause(node, ACCEPT_KW).unwrap_or_else(|| node.text_range());
+            let payload = reify_accept_payload(model, node, window, trigger, built);
             reify_action_arguments(
                 model,
                 node,
@@ -490,7 +489,7 @@ fn build_node(
         model.set_owning_member(succession);
     }
     let payload = (kind == ElementKind::AcceptActionUsage)
-        .then(|| reify_accept_payload(model, node, id, built))
+        .then(|| reify_accept_payload(model, node, node.text_range(), id, built))
         .flatten();
     reify_action_arguments(model, node, node.text_range(), id, kind, payload, built);
     // The condition is what an `if` or a loop node is about, and it was being
@@ -708,7 +707,7 @@ fn reify_multiplicity(model: &mut Model, node: &SyntaxNode, owner: ElementId, bu
     // nor is what an `accept` writes of its payload, nor the `[1]` of
     // `[1] then b;`, which counts the end the succession runs from:
     // `TargetSuccession = ownedRelationship += SourceEndMember 'then' ...`
-    let of_payload = payload_clauses(node);
+    let of_payload = payload_clauses(node, node.text_range());
     let before_then = |clause: &SyntaxNode| {
         std::iter::successors(clause.next_sibling_or_token(), |it| {
             it.next_sibling_or_token()
@@ -1080,7 +1079,7 @@ fn bound_expression(
 /// `FeatureValue` membership the standard stores: it owns the value
 /// expression and says whether the value is a default or an initial one.
 fn reify_feature_value(model: &mut Model, node: &SyntaxNode, owner: ElementId, built: &mut Built) {
-    let of_payload = payload_clauses(node);
+    let of_payload = payload_clauses(node, node.text_range());
     let Some(clause) = node
         .children()
         .find(|child| child.kind() == SyntaxKind::VALUE && !of_payload.contains(child))
@@ -1761,6 +1760,7 @@ fn filter_package(
 fn reify_accept_payload(
     model: &mut Model,
     node: &SyntaxNode,
+    window: TextRange,
     owner: ElementId,
     built: &mut Built,
 ) -> Option<ElementId> {
@@ -1771,6 +1771,7 @@ fn reify_accept_payload(
     // payload and says nothing about it.
     let written = node
         .children_with_tokens()
+        .filter(|element| window.contains_range(element.text_range()))
         .filter(|element| {
             element
                 .as_token()
@@ -1801,7 +1802,7 @@ fn reify_accept_payload(
     // ValuePart? | OwnedFeatureTyping OwnedMultiplicity? | OwnedMultiplicity
     // OwnedFeatureTyping`. Read as the action's own, the `[1]` said how
     // many times it waits.
-    for clause in payload_clauses(node) {
+    for clause in payload_clauses(node, window) {
         match clause.kind() {
             SyntaxKind::MULTIPLICITY => reify_range(
                 model,
@@ -1818,8 +1819,9 @@ fn reify_accept_payload(
 
 /// The multiplicity and the value an `accept` writes of its payload: what
 /// stands between the keyword and the next one that is the statement's.
-fn payload_clauses(node: &SyntaxNode) -> Vec<SyntaxNode> {
+fn payload_clauses(node: &SyntaxNode, window: TextRange) -> Vec<SyntaxNode> {
     node.children_with_tokens()
+        .filter(|element| window.contains_range(element.text_range()))
         .filter(|element| {
             element
                 .as_token()
@@ -1896,6 +1898,14 @@ fn reify_action_arguments(
                 .find(|it| it.kind() == SyntaxKind::VALUE)
                 .and_then(|value| value.children().find(|it| it.kind().is_expression())),
             Some(keyword) => operand_after_in(node, *keyword, window),
+            // `assign a.b := 1;` assigns to the `b` of what `a` comes to:
+            // `AssignmentTargetParameter = ( ownedRelationship +=
+            // AssignmentTargetBinding '.' )?`
+            None if kind == ElementKind::AssignmentActionUsage => {
+                operand_after_in(node, SyntaxKind::ASSIGN_KW, window)
+                    .filter(|operand| operand.kind() == SyntaxKind::PATH_EXPR)
+                    .and_then(|chain| chain.children().find(|it| it.kind().is_expression()))
+            }
             None if kind == ElementKind::SendActionUsage => {
                 node_after_in(node, SyntaxKind::SEND_KW, window)
                     .filter(|it| it.kind().is_expression())
@@ -1914,7 +1924,7 @@ fn reify_action_arguments(
     // `accept when ready;` names no payload, and the parameter it waits
     // through stands there all the same
     if let Some(payload) = waits_through {
-        reify_trigger(model, node, payload, built);
+        reify_trigger(model, node, window, payload, built);
     }
 }
 
@@ -1927,6 +1937,7 @@ fn reify_action_arguments(
 fn reify_trigger(
     model: &mut Model,
     node: &SyntaxNode,
+    window: TextRange,
     payload: ElementId,
     built: &mut Built,
 ) -> Option<()> {
@@ -1936,8 +1947,11 @@ fn reify_trigger(
         (SyntaxKind::WHEN_KW, "when"),
     ]
     .into_iter()
-    .find(|&(keyword, _)| has_token(node, keyword))?;
-    let written = node_after(node, keyword)?;
+    .find(|&(keyword, _)| {
+        node.children_with_tokens()
+            .any(|part| part.kind() == keyword && window.contains_range(part.text_range()))
+    })?;
+    let written = node_after_in(node, keyword, window)?;
     let membership = model.create(ElementKind::FeatureValue);
     model.add_owned(payload, membership);
     model.set(membership, "featureWithValue", Value::Ref(payload));
@@ -1985,11 +1999,6 @@ fn reify_trigger(
 /// expression there would be something else; what a trigger waits for is
 /// an expression of any shape -- `after 10[SI::s]`, `at new
 /// Time::Iso8601DateTime(...)`, `when senseTemperature.temp > Tmax`.
-fn node_after(node: &SyntaxNode, keyword: SyntaxKind) -> Option<SyntaxNode> {
-    node_after_in(node, keyword, node.text_range())
-}
-
-/// [`node_after`], among what is written within `window`.
 fn node_after_in(node: &SyntaxNode, keyword: SyntaxKind, window: TextRange) -> Option<SyntaxNode> {
     let mut after = false;
     for element in node
@@ -2236,12 +2245,14 @@ fn reify_effect(model: &mut Model, node: &SyntaxNode, transition: ElementId, bui
     let mut after_do = false;
     let mut sends = false;
     let mut assigns = false;
+    let mut accepts = false;
     for token in tokens(node) {
         match token {
             SyntaxKind::THEN_KW => break,
             SyntaxKind::DO_KW => after_do = true,
             SyntaxKind::SEND_KW if after_do => sends = true,
             SyntaxKind::ASSIGN_KW if after_do => assigns = true,
+            SyntaxKind::ACCEPT_KW if after_do => accepts = true,
             _ => {}
         }
     }
@@ -2258,6 +2269,8 @@ fn reify_effect(model: &mut Model, node: &SyntaxNode, transition: ElementId, bui
         ElementKind::SendActionUsage
     } else if assigns {
         ElementKind::AssignmentActionUsage
+    } else if accepts {
+        ElementKind::AcceptActionUsage
     } else {
         ElementKind::ActionUsage
     };
@@ -2269,7 +2282,10 @@ fn reify_effect(model: &mut Model, node: &SyntaxNode, transition: ElementId, bui
     // `validateSendActionParameters` counts the three parameters it is
     // handed whether the statement wrote a clause for each or not.
     let window = crate::clause(node, SyntaxKind::DO_KW).unwrap_or_else(|| node.text_range());
-    reify_action_arguments(model, node, window, effect, kind, None, built);
+    let payload = accepts
+        .then(|| reify_accept_payload(model, node, window, effect, built))
+        .flatten();
+    reify_action_arguments(model, node, window, effect, kind, payload, built);
 }
 
 /// Whether a declaration written in a transition statement is the effect
@@ -3265,12 +3281,16 @@ fn declared_direction(node: &SyntaxNode) -> Option<&'static str> {
         return None;
     }
     with_wrapper(node).find_map(|scope| {
-        tokens(&scope).find_map(|token| match token {
-            INOUT_KW => Some("inout"),
-            IN_KW => Some("in"),
-            OUT_KW => Some("out"),
-            _ => None,
-        })
+        tokens(&scope)
+            // nor does the `in` of a loop that has a name of its own,
+            // `action a for i in xs { ... }`
+            .take_while(|&token| token != FOR_KW)
+            .find_map(|token| match token {
+                INOUT_KW => Some("inout"),
+                IN_KW => Some("in"),
+                OUT_KW => Some("out"),
+                _ => None,
+            })
     })
 }
 

@@ -786,7 +786,19 @@ impl Workspace {
             let at = operand_ranges(&chain);
             let name_range = *at.last().expect("a name chain spells a name");
             let range = chain.text_range();
-            match self.resolve_operand(from, &segments) {
+            let found = self.resolve_operand(from, &segments);
+            // "if the resulting Element does not have the proper type for
+            // its context, then the qualified name has no resolution":
+            // what an expression refers to is a feature
+            let itself = matches!(&segments[..], [only] if only == "self" || only == "that");
+            let mismatch = found.filter(|&it| {
+                !itself && names_a_value(&chain) && !self.model.kind(it).is_a(ElementKind::Feature)
+            });
+            if let Some(hit) = mismatch {
+                self.wrong_kind = Some((hit, ElementKind::Feature));
+                self.chain.clear();
+            }
+            match found.filter(|_| mismatch.is_none()) {
                 Some(target) => {
                     stats.resolved += 1;
                     self.record(owner, file, range, name_range, &at, target);
@@ -1175,5 +1187,41 @@ impl Workspace {
             scope = self.model.owner(current);
         }
         None
+    }
+}
+
+/// Whether a name in an expression stands for a value -- `= x`, `x + 1`,
+/// `f(x)` -- rather than for what is invoked, a type asked about or an
+/// element whose metadata is read.
+fn names_a_value(name: &SyntaxNode) -> bool {
+    use SyntaxKind::*;
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        VALUE | ARG_LIST | PAREN_EXPR => true,
+        BINARY_EXPR => parent
+            .children_with_tokens()
+            .filter_map(|it| it.into_token())
+            .find(|it| !it.kind().is_trivia())
+            .is_some_and(|operator| {
+                matches!(
+                    operator.kind(),
+                    PLUS | MINUS
+                        | STAR
+                        | SLASH
+                        | EQ_EQ
+                        | NOT_EQ
+                        | LT
+                        | LT_EQ
+                        | GT
+                        | GT_EQ
+                        | AND_KW
+                        | OR_KW
+                        | XOR_KW
+                        | IMPLIES_KW
+                )
+            }),
+        _ => false,
     }
 }

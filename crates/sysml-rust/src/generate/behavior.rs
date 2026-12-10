@@ -19,12 +19,31 @@ const COPIED: &[&str] = &[
     "bool", "i64", "u64", "f64", "f32", "i32", "u32", "u8", "usize",
 ];
 
+/// Whether a parameter is one a caller hands over. An `inout` is handed
+/// over and handed back: an argument, and one of the results.
+pub(crate) fn passed_in(model: &Model, parameter: ElementId) -> bool {
+    matches!(model.direction(parameter), Some("in" | "inout"))
+}
+
+/// Whether a parameter is one a caller is handed.
+fn passed_out(model: &Model, parameter: ElementId) -> bool {
+    matches!(model.direction(parameter), Some("out" | "inout"))
+}
+
 impl<'a> Generator<'a> {
     /// A `state def` as a runnable machine: states, events, hooks and a
     /// `step` over the transition table.
     pub(crate) fn state_machine(&self, def: ElementId, out: &mut String) {
         let model = self.model;
         let name = type_ident(model.name(def).expect("collected named"));
+        // a state of `parallel` states is in all of them at once, which
+        // an enum of them -- in one at a time -- says the opposite of
+        if model.flag(def, "isParallel") {
+            let why = "its states are parallel, and a machine here is in one state at a time";
+            self.open(OpenKind::Skipped, name.clone(), None, why);
+            writeln!(out, "\n// not generated: state def `{name}` -- {why}").unwrap();
+            return;
+        }
         let states: Vec<(ElementId, &str)> = model
             .owned(def)
             .iter()
@@ -442,7 +461,7 @@ impl<'a> Generator<'a> {
                 }
                 continue;
             }
-            if model.direction(child) != Some("in") {
+            if !passed_in(model, child) {
                 continue;
             }
             let Some(param) = model.name(child) else {
@@ -620,7 +639,7 @@ impl<'a> Generator<'a> {
         };
         let mut params: Vec<(String, String)> = Vec::new();
         for &child in model.owned(usage) {
-            if model.direction(child) != Some("in") {
+            if !passed_in(model, child) {
                 continue;
             }
             let Some(param) = model.name(child) else {
@@ -702,7 +721,8 @@ impl<'a> Generator<'a> {
     /// generated enum, under the name the model gave the usage.
     pub(crate) fn state_field(&self, usage: ElementId) -> Option<(String, String)> {
         let def = self.model.type_of(usage)?;
-        if self.shapes.get(&def) != Some(&Shape::StateMachine) {
+        if self.shapes.get(&def) != Some(&Shape::StateMachine) || self.model.flag(def, "isParallel")
+        {
             return None;
         }
         let name = self.model.name(usage)?.to_string();
@@ -759,7 +779,7 @@ impl<'a> Generator<'a> {
         // the result is whatever flows into the definition's own outs
         let mut results = Vec::new();
         for out in model.owned(def).iter().copied() {
-            if model.direction(out) != Some("out") {
+            if !passed_out(model, out) {
                 continue;
             }
             let named = model.name(out).unwrap_or("?");
@@ -1314,7 +1334,7 @@ impl<'a> Generator<'a> {
             .owned(def)
             .iter()
             .copied()
-            .filter(|&child| self.model.direction(child) == Some("in"))
+            .filter(|&child| passed_in(self.model, child))
             .filter(|&child| self.model.name(child).is_some())
             .collect()
     }
@@ -1401,7 +1421,7 @@ impl<'a> Generator<'a> {
             .owned(performed)
             .iter()
             .copied()
-            .filter(|&child| self.model.direction(child) == Some("out"))
+            .filter(|&child| passed_out(self.model, child))
             .collect();
         // A flow comes out of what it names, so where the end resolved to
         // an `in` of the same name -- which an action that transforms its
@@ -1463,12 +1483,13 @@ impl<'a> Generator<'a> {
         (named.len() == 2).then(|| format!("`{}` -> `{}`", named[0], named[1]))
     }
     /// What an action definition's `out` parameters make of its result:
-    /// nothing, the one type, or a tuple of them.
+    /// nothing, the one type, or a tuple of them. An `inout` is one of
+    /// them, as the caller gets it back.
     pub(crate) fn action_result(&self, def: ElementId) -> Option<String> {
         let model = self.model;
         let mut outputs = Vec::new();
         for &child in model.owned(def) {
-            if model.direction(child) != Some("out") {
+            if !passed_out(model, child) {
                 continue;
             }
             outputs.push(self.parameter_type(child)?);
@@ -1481,7 +1502,7 @@ impl<'a> Generator<'a> {
     }
     /// An `action def` as a trait with one method: `in` parameters become
     /// its arguments and `out` parameters its result -- a tuple where
-    /// there are several. A behaviour assembled from subactions, flows
+    /// there are several -- and an `inout` is both. A behaviour assembled from subactions, flows
     /// and successions is not something this generator can write, so it
     /// asks for it the way it asks for an abstract calculation.
     pub(crate) fn action(&self, def: ElementId, out: &mut String) {
@@ -1490,7 +1511,7 @@ impl<'a> Generator<'a> {
         let name = type_ident(spelled);
         let mut inputs: Vec<String> = Vec::new();
         for &child in model.owned(def) {
-            if model.direction(child) != Some("in") {
+            if !passed_in(model, child) {
                 continue;
             }
             let Some(param) = model.name(child) else {
@@ -1651,7 +1672,7 @@ impl<'a> Generator<'a> {
         let mut params: Vec<(String, String)> = Vec::new();
         let mut arguments: Vec<String> = Vec::new();
         for &child in model.owned(def) {
-            if model.direction(child) != Some("in") {
+            if !passed_in(model, child) {
                 continue;
             }
             let Some(param) = model.name(child) else {

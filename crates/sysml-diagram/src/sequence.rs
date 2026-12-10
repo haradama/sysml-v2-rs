@@ -252,10 +252,12 @@ fn ends_named_by_events(model: &Model, members: &[ElementId], message: ElementId
 /// Where `event` refers to the `wanted` end of `message`, the participant
 /// it belongs to.
 fn named_end(model: &Model, event: ElementId, message: ElementId, wanted: &str) -> Option<Reach> {
-    sysml_model::end_reaches(model, event)
-        .into_iter()
-        .filter_map(|reached| model.maybe(reached, "chainingFeature")?.as_ids())
-        .find(|chain| matches!(chain, [named, end] if *named == message && model.name(*end) == Some(wanted)))?;
+    let [named, end] = sysml_model::end_reaches(model, event)[..] else {
+        return None;
+    };
+    if named != message || model.name(end) != Some(wanted) {
+        return None;
+    }
     let mut taking_part: Vec<ElementId> =
         std::iter::successors(model.owner(event), |&above| model.owner(above))
             .take_while(|&above| model.kind(above).is_a(ElementKind::Feature))

@@ -2120,10 +2120,21 @@ fn effect_label(model: &Model, effect: ElementId) -> String {
     // `assign t := 0` names what it assigns to through a membership and
     // hands the value over as its second parameter
     if model.kind(effect).is_a(ElementKind::AssignmentActionUsage) {
+        let through = model
+            .owned(effect)
+            .iter()
+            .find(|&&child| model.maybe(child, "direction").is_some())
+            .and_then(|&parameter| bound_value(model, parameter))
+            .and_then(|bound| text_beneath(model, bound));
         let target = model.owned(effect).iter().find_map(|&member| {
             (model.kind(member) == ElementKind::Membership)
                 .then(|| model.name(model.maybe(member, "memberElement")?.as_id()?))
                 .flatten()
+        });
+        // `assign a.b := 0` reaches `b` through `a`
+        let target = target.map(|name| match &through {
+            Some(through) => format!("{through}.{name}"),
+            None => name.to_string(),
         });
         let value = model
             .owned(effect)
@@ -4763,6 +4774,29 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_with_named_ends_is_drawn() {
+        // `l ::> a.p` names the end it gives the path of
+        for ends in ["a.p to b.p", "l ::> a.p to r ::> b.p"] {
+            let ws = resolved(&format!(
+                "part def X {{ port p; }}\n\
+                 part def V {{ part a : X; part b : X; connect {ends}; }}\n"
+            ));
+            let model = ws.model();
+            let v = model
+                .descendants(ws.root())
+                .into_iter()
+                .find(|&id| model.name(id) == Some("V"))
+                .expect("V is declared");
+            let drawn = interconnection_diagram(model, v)
+                .edges
+                .iter()
+                .filter(|edge| edge.relation == Relation::Connection)
+                .count();
+            assert_eq!(drawn, 1, "{ends}");
+        }
+    }
+
+    #[test]
     fn what_a_feature_subsets_or_redefines_is_drawn() {
         // The standard's type relationships are `subclassification |
         // subsetting | definition | redefinition | composite-feature-
@@ -4776,7 +4810,7 @@ mod tests {
              part def Rig {\n\
              \tpart a1 : A;\n\
              \tpart a2 :> a1;\n\
-             \tpart a3 redefines a1 : Big;\n\
+             \tpart a3 redefines Rig::a1 : Big;\n\
              }\n",
         );
         let model = ws.model();

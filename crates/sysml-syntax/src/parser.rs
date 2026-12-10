@@ -2019,7 +2019,20 @@ impl Parser<'_> {
         // on from it; `part x` still being typed has its own error.
         let belongs = match self.current() {
             IF_KW | TILDE => true,
-            IDENT | UNRESTRICTED_NAME => !matches!(self.nth(1), COLON_COLON | DOT),
+            IDENT | UNRESTRICTED_NAME => !matches!(
+                self.nth(1),
+                // `part x-y;` is a name of no kind
+                COLON_COLON
+                    | DOT
+                    | PLUS
+                    | MINUS
+                    | STAR
+                    | STAR_STAR
+                    | SLASH
+                    | PERCENT
+                    | CARET
+                    | HASH
+            ),
             _ => false,
         };
         if self.pos == before
@@ -2031,8 +2044,15 @@ impl Parser<'_> {
             && !belongs
         {
             let word = &self.text[self.current_range()];
-            let message = if self.at_name() {
+            let message = if self.at_name() && matches!(self.nth(1), COLON_COLON | DOT) {
                 format!("expected the name it declares: `{word}` goes on into a path, and a declared name is one name")
+            } else if self.at_name() {
+                let joint = self.tokens[self.pos..]
+                    .iter()
+                    .filter(|t| !t.kind.is_trivia())
+                    .nth(1)
+                    .map_or("", |t| &self.text[t.range.clone()]);
+                format!("expected the name it declares: `{word}` is followed by `{joint}`, and a name with that in it is written in single quotes")
             } else {
                 format!("expected the name it declares, found `{word}`")
             };
@@ -3989,6 +4009,8 @@ mod tests {
         for (text, wanted) in [
             ("part x :: A;", "a declared name is one name"),
             ("part 123;", "expected the name it declares"),
+            ("part x-y;", "expected the name it declares"),
+            ("attribute a+b : A;", "expected the name it declares"),
             ("part def 123;", "expected the name it declares"),
             ("package P P { }", "unexpected `P`"),
             ("private import SI::mm mm;", "unexpected `mm`"),

@@ -184,7 +184,7 @@ fn an_end_written_as_a_dotted_name_round_trips_its_chainings() {
     let chained: Vec<&serde_json::Value> = objects
         .iter()
         .filter(|it| {
-            it["isEnd"] == true
+            it["@type"] == "Feature"
                 && it["chainingFeature"]
                     .as_array()
                     .is_some_and(|c| !c.is_empty())
@@ -192,6 +192,20 @@ fn an_end_written_as_a_dotted_name_round_trips_its_chainings() {
         .collect();
     let mut steps: Vec<(&str, &str)> = Vec::new();
     for end in &chained {
+        // which the end refers to: `OwnedReferenceSubsetting =
+        // ... | ownedRelatedElement += OwnedFeatureChain`
+        let refers = objects
+            .iter()
+            .find(|it| {
+                it["@id"] == end["owner"]["@id"] || it["referencedFeature"]["@id"] == end["@id"]
+            })
+            .expect("an end refers to it");
+        assert_eq!(refers["@type"], "ReferenceSubsetting");
+        let referring = objects
+            .iter()
+            .find(|it| it["@id"] == refers["referencingFeature"]["@id"])
+            .unwrap();
+        assert_eq!(referring["isEnd"], true);
         let chainings = end["ownedFeatureChaining"].as_array().unwrap();
         assert_eq!(
             chainings.len(),
