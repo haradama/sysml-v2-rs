@@ -93,6 +93,14 @@ const MODEL_LEVEL_FUNCTIONS: [&str; 35] = [
     "ControlFunctions::select",
 ];
 
+/// The library functions an operator stands for that are not among
+/// [`MODEL_LEVEL_FUNCTIONS`].
+const OTHER_OPERATORS: [&str; 3] = [
+    "BaseFunctions::'['",
+    "BaseFunctions::all",
+    "DataFunctions::'~'",
+];
+
 /// The library elements the constraints here name.
 const NAMED: [&str; 6] = [
     "Occurrences::Occurrence",
@@ -283,6 +291,7 @@ impl Writing<'_> {
                     let wanted = NAMED
                         .iter()
                         .chain(MODEL_LEVEL_FUNCTIONS.iter())
+                        .chain(OTHER_OPERATORS.iter())
                         .find(|it| **it == name)?;
                     Some((*wanted, id))
                 })
@@ -603,7 +612,10 @@ impl Writing<'_> {
                 .iter()
                 .find_map(|package| {
                     let wanted = format!("{package}::{spelled}");
-                    let known = MODEL_LEVEL_FUNCTIONS.iter().find(|it| **it == wanted)?;
+                    let known = MODEL_LEVEL_FUNCTIONS
+                        .iter()
+                        .chain(OTHER_OPERATORS.iter())
+                        .find(|it| **it == wanted)?;
                     self.named(known)
                 });
         }
@@ -631,24 +643,43 @@ impl Writing<'_> {
     }
 
     /// `argument`: "the value Expressions of the FeatureValues of its
-    /// ownedFeatures" -- of the result's, for a constructor.
+    /// ownedFeatures" -- of the result's, for a constructor -- "in an
+    /// order corresponding to the order of the input parameters of the
+    /// instantiatedType that the ownedFeatures redefine", or of its
+    /// features. One that redefines none of them follows those that do.
     fn arguments(&self, expression: ElementId) -> Vec<ElementId> {
-        let holder = match self
+        let constructs = self
             .kind(expression)
-            .is_a(ElementKind::ConstructorExpression)
-        {
+            .is_a(ElementKind::ConstructorExpression);
+        let holder = match constructs {
             true => self.result_of(expression),
             false => Some(expression),
         };
-        holder
+        let mut handed: Vec<(ElementId, ElementId)> = holder
             .into_iter()
             .flat_map(|holder| self.closures.owned_features(holder))
             .filter(|&feature| {
                 sysml_model::membership_kind(self.model, feature)
                     != ElementKind::ReturnParameterMembership
             })
-            .filter_map(|feature| self.value_of(feature))
-            .collect()
+            .filter_map(|feature| Some((feature, self.value_of(feature)?)))
+            .collect();
+        if handed.len() > 1 {
+            if let Some(ty) = self.instantiated_type(expression) {
+                let order = match constructs {
+                    true => self.closures.features(ty),
+                    false => self.closures.directed(ty, &["in", "inout"]),
+                };
+                handed.sort_by_key(|&(feature, _)| {
+                    let redefined: Vec<ElementId> = self.closures.redefined_by(feature).collect();
+                    order
+                        .iter()
+                        .position(|it| redefined.contains(it))
+                        .unwrap_or(order.len())
+                });
+            }
+        }
+        handed.into_iter().map(|(_, value)| value).collect()
     }
 
     /// `result`: the first parameter held through a
@@ -982,6 +1013,15 @@ impl Writing<'_> {
                     meta,
                     &self.through(id, ElementKind::SubjectMembership, true),
                 ))
+            }
+            // `reqId` redefines `declaredShortName`
+            "reqId" => {
+                return Some(
+                    self.model
+                        .maybe(id, "declaredShortName")
+                        .and_then(Value::as_str)
+                        .map_or(Json::Null, Json::from),
+                )
             }
             "actorParameter" => {
                 return Some(self.fit(meta, &self.through(id, ElementKind::ActorMembership, true)))

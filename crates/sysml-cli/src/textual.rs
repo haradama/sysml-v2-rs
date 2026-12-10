@@ -192,6 +192,20 @@ impl Writer<'_> {
             .collect()
     }
 
+    /// Whether a multiplicity range is the one its owner's heading writes
+    /// in brackets, rather than a member of its own: `class M [1..3];`
+    /// counts `M`, and `class M { multiplicity mm [1..3]; }` declares `mm`
+    /// in it. Only a type has a heading to count it in (`TypeDeclaration
+    /// = 'type' 'all'? Identification OwnedMultiplicity? ...`).
+    fn counts(&self, range: ElementId) -> bool {
+        let model = self.model;
+        model.name(range).is_none()
+            && model.maybe(range, "declaredShortName").is_none()
+            && model
+                .owner(range)
+                .is_some_and(|owner| model.kind(owner).is_a(K::Type))
+    }
+
     /// Whether `child` is said by the declaration that owns it, or is
     /// nothing the text says at all.
     fn said_in_the_header(&self, child: ElementId) -> bool {
@@ -243,6 +257,12 @@ impl Writer<'_> {
         {
             return true;
         }
+        // `multiplicity m [1..3];` declares a range of its own: the one a
+        // heading says has no name, and is a type's -- a package has none
+        // to say it in
+        if kind == K::MultiplicityRange {
+            return self.counts(child);
+        }
         matches!(
             kind,
             K::FeatureTyping
@@ -260,7 +280,6 @@ impl Writer<'_> {
                 | K::FeatureInverting
                 | K::TypeFeaturing
                 | K::FeatureValue
-                | K::MultiplicityRange
                 | K::FeatureChaining
                 // what a comment or metadata is about is said by it
                 | K::Annotation
@@ -422,8 +441,10 @@ impl Writer<'_> {
                 self.dependency(elem, &indent);
                 return;
             }
-            // `first start;` -- the step an action begins with, named
-            K::Membership if model.maybe(elem, "memberName").is_none() => {
+            // `first start;` -- the step an action begins with, named. A
+            // membership anywhere but in an action, or one of a short
+            // name alone, is an alias
+            K::Membership if self.begins(elem) => {
                 let first = match model.maybe(elem, "memberElement") {
                     Some(Value::Ref(target)) => self.feature_ref(*target),
                     _ => None,
@@ -436,21 +457,33 @@ impl Writer<'_> {
                 }
                 return;
             }
-            // an alias is a membership that carries a name of its own
+            // `AliasMember : Membership = MemberPrefix 'alias' ( '<'
+            // memberShortName = NAME '>' )? ( memberName = NAME )? 'for'
+            // memberElement = [QualifiedName] RelationshipBody` -- either
+            // name may go unsaid
             K::Membership => {
                 let target = match model.maybe(elem, "memberElement") {
                     Some(Value::Ref(target)) => self.name_of(*target),
                     _ => None,
                 };
-                let name = model.maybe(elem, "memberName").and_then(Value::as_str);
-                if let (Some(target), Some(name)) = (target, name) {
-                    let line = format!(
-                        "{indent}{}alias {} for {target}",
-                        self.prefix(elem),
-                        sysml_syntax::quote(name)
-                    );
-                    self.finish(line, elem, depth, &[]);
-                } else {
+                let Some(target) = target else {
+                    self.leave_out(elem, &indent);
+                    return;
+                };
+                let mut line = format!("{indent}{}alias", self.prefix(elem));
+                let (short, name) = self.alias_names(elem);
+                if let Some(short) = short {
+                    let _ = write!(line, " <{}>", sysml_syntax::quote(short));
+                }
+                if let Some(name) = name {
+                    let _ = write!(line, " {}", sysml_syntax::quote(name));
+                }
+                let _ = write!(line, " for {target}");
+                self.finish(line, elem, depth, &[]);
+                return;
+            }
+            K::Multiplicity | K::MultiplicityRange => {
+                if !self.multiplicity_member(elem, depth) {
                     self.leave_out(elem, &indent);
                 }
                 return;
@@ -500,6 +533,74 @@ impl Writer<'_> {
         if !written {
             self.leave_out(elem, &indent);
         }
+    }
+
+    /// The short name and the name an alias gives what it is for. The
+    /// standard keeps them as the `memberShortName` and the `memberName`
+    /// of the membership, and a model built from the notation as what the
+    /// membership itself is called.
+    fn alias_names(&self, alias: ElementId) -> (Option<&str>, Option<&str>) {
+        let said = |names: [&str; 2]| {
+            names
+                .into_iter()
+                .find_map(|name| self.model.maybe(alias, name).and_then(Value::as_str))
+        };
+        (
+            said(["memberShortName", "declaredShortName"]),
+            said(["memberName", "declaredName"]),
+        )
+    }
+
+    /// Whether a membership is `first a;`, the step an action begins with
+    /// (`InitialNodeMember`), rather than an alias: it stands in an action
+    /// and gives what it names no name.
+    fn begins(&self, membership: ElementId) -> bool {
+        let model = self.model;
+        self.alias_names(membership) == (None, None)
+            && model.owner(membership).is_some_and(|owner| {
+                let kind = model.kind(owner);
+                kind.is_a(K::Behavior) || kind.is_a(K::Step)
+            })
+    }
+
+    /// `multiplicity m [1..3];` and `multiplicity m subsets n;`, KerML's
+    /// multiplicities declared as members, or `false` for one that says
+    /// neither its bounds nor what it subsets.
+    fn multiplicity_member(&mut self, elem: ElementId, depth: usize) -> bool {
+        let model = self.model;
+        let mut line = format!("{}{}multiplicity", "    ".repeat(depth), self.prefix(elem));
+        if let Some(short) = model
+            .maybe(elem, "declaredShortName")
+            .and_then(Value::as_str)
+        {
+            let _ = write!(line, " <{}>", sysml_syntax::quote(short));
+        }
+        if let Some(name) = model.name(elem) {
+            let _ = write!(line, " {}", sysml_syntax::quote(name));
+        }
+        let mut skip = Vec::new();
+        if model.kind(elem) == K::MultiplicityRange {
+            let Some(bounds) = self.multiplicity(elem) else {
+                return false;
+            };
+            let _ = write!(line, " {bounds}");
+            skip = model
+                .owned(elem)
+                .iter()
+                .copied()
+                .filter(|&it| model.kind(it).is_a(K::Expression))
+                .collect();
+        } else {
+            let mut subsets = String::new();
+            self.header(elem, &mut subsets, false);
+            if subsets.is_empty() {
+                return false;
+            }
+            line.push_str(&subsets);
+        }
+        self.kerml = true;
+        self.finish(line, elem, depth, &skip);
+        true
     }
 
     /// `keyword name : T :> S [m] = v { ... }`, with what goes in front of
@@ -746,7 +847,17 @@ impl Writer<'_> {
         {
             // a role written alone stands for a reference: `subject v :
             // V;`, but `return attribute r : R;` says what it is
-            words.push(keyword.to_string());
+            // `ActorUsage : PartUsage = 'actor' UsageExtensionKeyword*
+            // Usage`, the same of a stakeholder, and an objective is a
+            // requirement with no more said: the role is the keyword
+            let role_says = matches!(
+                (role, kind),
+                (Some(Role::Actor | Role::Stakeholder), K::PartUsage)
+                    | (Some(Role::Objective), K::RequirementUsage)
+            );
+            if !role_says {
+                words.push(keyword.to_string());
+            }
         }
         if let Some(short) = model
             .maybe(elem, "declaredShortName")
@@ -1086,7 +1197,7 @@ impl Writer<'_> {
                         say(Said::Referenced, name);
                     }
                 }
-                K::MultiplicityRange => {
+                K::MultiplicityRange if self.counts(rel) => {
                     let written = self
                         .multiplicity(rel)
                         .unwrap_or_else(|| self.missing("multiplicity", rel));
@@ -2472,21 +2583,117 @@ impl Writer<'_> {
         self.structure(expr)
     }
 
-    /// The arguments an invocation is handed: each of its input
-    /// parameters' values, in order.
+    /// The arguments an invocation is handed: the values of its own
+    /// features, in order -- the result it comes to is no argument, and
+    /// neither is the type `x as T` names.
     fn arguments(&self, expr: ElementId) -> Vec<ElementId> {
-        let model = self.model;
-        model
-            .owned(expr)
-            .iter()
-            .copied()
-            .filter(|&it| {
-                model.kind(it).is_a(K::Feature)
-                    && model.member_role(it) != Some(Role::Return)
-                    && model.direction(it) == Some("in")
-            })
-            .filter_map(|it| self.value_of(it))
+        self.handed(expr)
+            .into_iter()
+            .map(|(_, value)| value)
             .collect()
+    }
+
+    /// Each argument's value, with the parameter it is for where that has
+    /// to be said: where the argument names it -- `NamedArgument : Feature
+    /// = ownedRelationship += ParameterRedefinition '=' ownedRelationship
+    /// += ArgumentValue` -- or where the redefinitions, marked implied,
+    /// are not of the parameters the order would have them be.
+    fn handed(&self, expr: ElementId) -> Vec<(Option<ElementId>, ElementId)> {
+        let model = self.model;
+        let mut written = Vec::new();
+        let mut implied = Vec::new();
+        for &it in model.owned(expr) {
+            if !model.kind(it).is_a(K::Feature)
+                || matches!(model.member_role(it), Some(Role::Return | Role::Result))
+            {
+                continue;
+            }
+            let Some(value) = self.value_of(it) else {
+                continue;
+            };
+            let mut parameter = None;
+            for &rel in model.owned(it) {
+                if let (K::Redefinition, Some(Value::Ref(redefined))) =
+                    (model.kind(rel), model.maybe(rel, "redefinedFeature"))
+                {
+                    let said = !model.flag(rel, "isImplied");
+                    parameter = Some((*redefined, said));
+                    if said {
+                        break;
+                    }
+                }
+            }
+            written.push((parameter.filter(|&(_, said)| said).map(|(it, _)| it), value));
+            implied.push(parameter.map(|(it, _)| it));
+        }
+        if written.iter().all(|(named, _)| named.is_none()) {
+            // every one of them redefines a parameter, and not the one
+            // that stands where it does
+            let all: Option<Vec<ElementId>> = implied.iter().copied().collect();
+            if let Some(all) = all.filter(|all| self.out_of_order(all)) {
+                for ((named, _), parameter) in written.iter_mut().zip(all) {
+                    *named = Some(parameter);
+                }
+            }
+        }
+        written
+    }
+
+    /// Whether the parameters arguments stand for, in the order of the
+    /// arguments, are other than the first of the one function or type
+    /// that declares them. Nothing can be told of those of something the
+    /// document only refers to.
+    fn out_of_order(&self, parameters: &[ElementId]) -> bool {
+        let model = self.model;
+        let Some(owner) = parameters.first().and_then(|&it| model.owner(it)) else {
+            return false;
+        };
+        if self.outside.contains_key(&owner) {
+            return false;
+        }
+        let takes = model.owned(owner).iter().copied().filter(|&it| {
+            model.kind(it).is_a(K::Feature)
+                && model.member_role(it).is_none()
+                && (!model.kind(owner).is_a(K::Behavior)
+                    || matches!(model.direction(it), Some("in" | "inout")))
+        });
+        !takes.take(parameters.len()).eq(parameters.iter().copied())
+    }
+
+    /// `named(a, b)`, or `named(x = a, y = b)` where the arguments name
+    /// the parameters they are for. An argument list is one or the other
+    /// (`'(' ( PositionalArgumentList | NamedArgumentList )? ')'`), so one
+    /// whose first argument alone goes unnamed is, where `arrow` allows
+    /// one, the `a->f(x = b)` that makes such a list, and any other
+    /// mixture is not written.
+    fn invoked_with(&self, named: &str, holder: ElementId, arrow: bool) -> Option<String> {
+        let mut said: Vec<(Option<String>, String)> = Vec::new();
+        for (parameter, value) in self.handed(holder) {
+            let parameter = match parameter {
+                Some(parameter) => Some(sysml_syntax::quote(&self.simple_name(parameter)?)),
+                None => None,
+            };
+            said.push((parameter, self.expr(value)?));
+        }
+        let list = |said: &[(Option<String>, String)]| -> String {
+            said.iter()
+                .map(|(parameter, value)| match parameter {
+                    Some(parameter) => format!("{parameter} = {value}"),
+                    None => value.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let unnamed = said.iter().filter(|(name, _)| name.is_none()).count();
+        if unnamed == 0 || unnamed == said.len() {
+            return Some(format!("{named}({})", list(&said)));
+        }
+        match said.split_first() {
+            Some(((None, first), rest)) if arrow && unnamed == 1 => {
+                Some(format!("({first})->{named}({})", list(rest)))
+            }
+            _ => None,
+        }
     }
 
     /// The elements an expression names rather than is handed: what it
@@ -2502,6 +2709,35 @@ impl Writer<'_> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The type a classification names: `x istype T` owns a parameter
+    /// typed by it, and `x as T` a result that is (`TypeReferenceMember :
+    /// ParameterMembership = ownedMemberFeature = TypeReference`,
+    /// `TypeResultMember`, `TypeReference : Feature = ownedRelationship +=
+    /// ReferenceTyping`). A model built from the notation names it outright.
+    fn classified_by(&self, expr: ElementId) -> Option<ElementId> {
+        let model = self.model;
+        let outright = self.named_in(expr).first().copied();
+        outright.or_else(|| {
+            model
+                .owned(expr)
+                .iter()
+                .copied()
+                .filter(|&it| model.kind(it).is_a(K::Feature) && self.value_of(it).is_none())
+                .find_map(|it| {
+                    model.owned(it).iter().find_map(|&rel| {
+                        match (model.kind(rel), model.maybe(rel, "type")) {
+                            (K::FeatureTyping, Some(Value::Ref(ty)))
+                                if !model.flag(rel, "isImplied") =>
+                            {
+                                Some(*ty)
+                            }
+                            _ => None,
+                        }
+                    })
+                })
+        })
     }
 
     /// An expression written from what it is, for a document that does
@@ -2556,7 +2792,7 @@ impl Writer<'_> {
             K::InvocationExpression => {
                 let invoked = self.named_in(expr).first().copied()?;
                 let named = self.name_of(invoked)?;
-                Some(format!("{named}({})", arguments()?.join(", ")))
+                self.invoked_with(&named, expr, true)
             }
             K::ConstructorExpression => {
                 let invoked = self.named_in(expr).first().copied()?;
@@ -2566,12 +2802,7 @@ impl Writer<'_> {
                     .iter()
                     .copied()
                     .find(|&it| model.member_role(it) == Some(Role::Return))?;
-                let handed: Option<Vec<String>> = self
-                    .arguments(result)
-                    .into_iter()
-                    .map(|it| self.expr(it))
-                    .collect();
-                Some(format!("new {named}({})", handed?.join(", ")))
+                Some(format!("new {}", self.invoked_with(&named, result, false)?))
             }
             K::MetadataAccessExpression => {
                 let of = self.named_in(expr).first().copied()?;
@@ -2619,19 +2850,33 @@ impl Writer<'_> {
             }
             K::OperatorExpression => {
                 let operator = model.maybe(expr, "operator").and_then(Value::as_str)?;
-                let handed = arguments()?;
                 let classifies = matches!(
                     operator,
                     "as" | "meta" | "istype" | "hastype" | "@" | "@@" | "all"
                 );
                 if classifies {
-                    let ty = self.name_of(*self.named_in(expr).first()?)?;
+                    let ty = self.name_of(self.classified_by(expr)?)?;
+                    // `w meta T` is of the element `w` names, and what it
+                    // is handed is what reads that element's metadata:
+                    // `MetadataArgument : Feature = ownedRelationship +=
+                    // MetadataValue`, whose value is a `MetadataReference`
+                    let handed: Vec<String> = self
+                        .arguments(expr)
+                        .into_iter()
+                        .map(|it| match model.kind(it) {
+                            K::MetadataAccessExpression if matches!(operator, "meta" | "@@") => {
+                                self.name_of(*self.named_in(it).first()?)
+                            }
+                            _ => self.expr(it),
+                        })
+                        .collect::<Option<_>>()?;
                     return match handed.as_slice() {
                         [] => Some(format!("{operator}{}{ty}", spacer(operator))),
                         [of] => Some(format!("({of} {operator} {ty})")),
                         _ => None,
                     };
                 }
+                let handed = arguments()?;
                 match (operator, handed.as_slice()) {
                     ("if", [condition, then, otherwise]) => {
                         Some(format!("(if {condition} ? {then} else {otherwise})"))
@@ -3145,9 +3390,26 @@ fn comment(body: &str, indent: &str) -> String {
     said
 }
 
-/// A string literal: quoted, with what would end it escaped.
+/// A string literal: quoted, with what would end it escaped, and what a
+/// string cannot hold as it is -- `STRING_CHARACTER` is "any printable
+/// character other than backslash or \"" -- written as KerML's Table 4
+/// writes it.
 fn string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' | '"' => out.extend(['\\', ch]),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// What goes between a prefix operator and its operand: nothing after a

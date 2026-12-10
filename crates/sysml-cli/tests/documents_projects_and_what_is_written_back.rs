@@ -474,6 +474,82 @@ fn a_project_archive_of_the_notation_is_checked_like_its_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The archive `export` writes is one `import` reads: its model
+/// interchange files as one document, since an element of one names those
+/// of another, and as the notation where that is asked for.
+#[test]
+fn a_project_archive_written_is_imported() {
+    let dir = scratch("kpar-imported");
+    let a = written(&dir, "a.sysml", "package A { part def X; }\n");
+    let b = written(&dir, "b.sysml", "package B { part x : A::X; }\n");
+    let archive = dir.join("ab.kpar");
+    let run = |args: &[&str]| {
+        let out = sysml(args);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), out.stdout, stderr)
+    };
+    let archive = archive.to_str().unwrap();
+    let (ok, _, said) = run(&[
+        "export",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-o",
+        archive,
+    ]);
+    assert!(ok, "{said}");
+
+    let (ok, out, said) = run(&["--format", "json", "import", archive]);
+    assert!(ok, "{said}");
+    let read: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(read["roots"], 2, "{read}");
+    assert_eq!(read["counts"]["PartDefinition"], 1, "{read}");
+
+    let back = dir.join("ab.sysml");
+    let (ok, _, said) = run(&["import", archive, "-o", back.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let text = std::fs::read_to_string(&back).unwrap();
+    assert!(text.contains("part x : A::X;"), "{text}");
+    let (ok, _, said) = run(&["check", back.to_str().unwrap()]);
+    assert!(ok, "{said}");
+
+    // what reads only the notation says what does read it
+    for command in ["check", "export", "stats"] {
+        let (ok, _, said) = run(&[command, archive]);
+        assert!(!ok, "{command}");
+        assert!(said.contains("`sysml import` reads an archive"), "{said}");
+    }
+
+    // and an archive of the notation is counted, and not imported
+    let notation = dir.join("n.kpar");
+    std::fs::write(
+        &notation,
+        sysml_cli::kpar::zip(&[
+            (
+                ".project.json".to_string(),
+                br#"{"name":"N","version":"1"}"#.to_vec(),
+            ),
+            (
+                ".meta.json".to_string(),
+                br#"{"index":{},"created":"c"}"#.to_vec(),
+            ),
+            ("a.sysml".to_string(), b"package A { part def X; }".to_vec()),
+        ]),
+    )
+    .unwrap();
+    let notation = notation.to_str().unwrap();
+    let (ok, out, said) = run(&["--format", "json", "stats", notation]);
+    assert!(ok, "{said}");
+    let counted: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(counted["counts"]["PartDefinition"], 1, "{counted}");
+    let (ok, _, said) = run(&["import", notation]);
+    assert!(!ok);
+    assert!(
+        said.contains("`a.sysml` is in the textual notation"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A model that is not the one its archive's `.meta.json` took a checksum
 /// of is not loaded: `check` says which file and what both checksums are,
 /// and fails. The container's own CRC is of the file as it stands, and
@@ -501,6 +577,7 @@ fn a_project_archive_whose_model_was_replaced_is_refused() {
     let stated = read.meta["checksum"]["a.json"]["value"].clone();
     let mut meta = read.meta.clone();
     meta["checksum"] = json!({ "a.sysml": { "value": stated, "algorithm": "SHA256" } });
+    meta["index"] = json!({ "A": "a.sysml" });
     let replaced = b"package A { part def Y; }\n".to_vec();
     let found = sysml_cli::kpar::sha256(&replaced);
     let tampered = dir.join("tampered.kpar");
@@ -549,5 +626,179 @@ fn a_project_archive_whose_model_was_replaced_is_refused() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `deriveInvocationExpressionArgument`: "in an order corresponding to the
+/// order of the input parameters of the instantiatedType that the
+/// ownedFeatures redefine", and of a constructor, of its features --
+/// whatever order the text names them in. And the function an operator
+/// stands for is the library's of that name, evaluable or not.
+#[test]
+fn an_invocation_is_of_what_it_invokes_in_the_order_that_takes_it() {
+    let dir = scratch("invoked");
+    let file = written(
+        &dir,
+        "m.sysml",
+        "package M {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tcalc def Sub { in a : Real; in b : Real; a - b }\n\
+         \tattribute def AD { attribute u : Real; attribute w : Real; }\n\
+         \tattribute x = Sub(b = 1.5, a = 2.5);\n\
+         \tattribute y = new AD(w = 1.5, u = 2.5);\n\
+         \tattribute z = 3 [SI::kg];\n\
+         \tattribute t = all AD;\n\
+         \tattribute n = ~x;\n\
+         }\n",
+    );
+    let objects = exported(&file);
+    let by_id = |it: &Value| {
+        objects
+            .iter()
+            .find(|object| object["@id"] == it["@id"])
+            .unwrap_or_else(|| panic!("{it} is written"))
+    };
+    for kind in ["InvocationExpression", "ConstructorExpression"] {
+        let of = objects.iter().find(|it| it["@type"] == kind).unwrap();
+        let values: Vec<f64> = of["argument"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| by_id(it)["value"].as_f64().unwrap())
+            .collect();
+        assert_eq!(values, [2.5, 1.5], "{kind}");
+    }
+    for operator in ["[", "all", "~"] {
+        let of = objects
+            .iter()
+            .find(|it| it["operator"] == operator)
+            .unwrap();
+        assert!(of["instantiatedType"]["@id"].is_string(), "`{operator}`");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A connection of two things has two ends, whatever says so: what the
+/// library's `binaryConnections` brings in of its own is what the two
+/// stand in the place of.
+#[test]
+fn a_connection_of_two_things_has_two_ends() {
+    let dir = scratch("ends");
+    let file = written(
+        &dir,
+        "m.sysml",
+        "package M { part a; part b; connection c connect a to b; connect a to b; }\n",
+    );
+    let connections: Vec<Value> = exported(&file)
+        .into_iter()
+        .filter(|it| it["@type"] == "ConnectionUsage")
+        .collect();
+    assert_eq!(connections.len(), 2);
+    for it in connections {
+        assert_eq!(it["connectorEnd"].as_array().unwrap().len(), 2, "{it}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name that resolves to nothing leaves a relationship out of the
+/// document, and nothing in the document says so: `export` says it on
+/// stderr. The document and the exit code are what they were.
+#[test]
+fn an_export_of_a_model_with_a_name_unresolved_says_so() {
+    let dir = scratch("unresolved");
+    let file = written(&dir, "m.sysml", "package P { part a : Nope; }\n");
+    let out = sysml(&["export", file.to_str().unwrap()]);
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("warning: 1 name(s) in this model"), "{said}");
+    assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
+    let file = written(&dir, "m.sysml", "package P { part a; }\n");
+    let out = sysml(&["export", file.to_str().unwrap()]);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writing over the model that was read would leave nothing of it.
+#[test]
+fn a_command_does_not_write_over_what_it_reads() {
+    let dir = scratch("over");
+    let text = "package P { part def A; }\n";
+    let file = written(&dir, "m.sysml", text);
+    let path = file.to_str().unwrap();
+    let roundabout = format!("{}/./m.sysml", dir.display());
+    let whole = dir.to_str().unwrap();
+    for args in [
+        vec!["export", path, "-o", path],
+        vec!["export", path, "-o", &roundabout],
+        vec!["diagram", whole, "-o", path],
+        vec!["rustgen", path, "-o", path],
+        vec!["import", path, "-o", path],
+    ] {
+        let out = sysml(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("is one of the files to read"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{args:?}");
+    }
+    // a file beside it is nobody's source, there already or not
+    let beside = dir.join("m.json");
+    for _ in 0..2 {
+        let out = sysml(&["export", path, "-o", beside.to_str().unwrap()]);
+        assert!(out.status.success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--format json` has a failure be a document too: a program is told
+/// what `stderr` tells a person.
+#[test]
+fn a_failure_is_json_where_json_was_asked_for() {
+    let dir = scratch("json-failure");
+    let good = written(&dir, "good.sysml", "package G { part def A; }\n");
+    let broken = written(&dir, "broken.sysml", "package P { part def ; } }\n");
+    let dangling = written(&dir, "dangling.sysml", "package D { part a : Nope; }\n");
+    let missing = dir.join("missing.sysml");
+    let svg = dir.join("d.svg");
+    let (good, broken, dangling, missing, svg) = (
+        good.to_str().unwrap(),
+        broken.to_str().unwrap(),
+        dangling.to_str().unwrap(),
+        missing.to_str().unwrap(),
+        svg.to_str().unwrap(),
+    );
+    let nowhere = format!("{}/no/such/directory.json", dir.display());
+    for (args, key) in [
+        (vec!["export", missing], "unreadable"),
+        (vec!["export", broken], "broken"),
+        (vec!["export", good, "-o", &nowhere], "error"),
+        (vec!["fmt", missing], "unreadable"),
+        (vec!["fmt", good, broken], "broken"),
+        (vec!["diagram", missing], "unreadable"),
+        (vec!["diagram", good, "--internal", "Nope"], "error"),
+        (vec!["diagram", good, "--skin", "nope"], "error"),
+        (vec!["diagram", dangling, "-o", svg], "unresolved"),
+        (vec!["rustgen", missing], "unreadable"),
+        (vec!["rustgen", broken], "broken"),
+        (vec!["rustgen", dangling], "unresolved"),
+    ] {
+        let out = sysml(&[&["--format", "json"], args.as_slice()].concat());
+        assert!(!out.status.success(), "{args:?}");
+        let said: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|why| panic!("{args:?}: {why}"));
+        assert_eq!(said["command"], args[0], "{said}");
+        assert_eq!(said["ok"], false, "{said}");
+        assert!(said["unreadable"].is_array(), "{said}");
+        let found = &said[key];
+        assert!(
+            !found.is_null() && *found != json!([]),
+            "{args:?}, {key}: {said}"
+        );
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+    // and what does not fail writes what it is for
+    let out = sysml(&["--format", "json", "fmt", good]);
+    assert!(out.status.success());
+    assert!(out.stdout.starts_with(b"package G"));
     let _ = std::fs::remove_dir_all(&dir);
 }

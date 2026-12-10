@@ -109,12 +109,12 @@ fn what_plays_a_part_in_a_requirement_is_written_with_the_word_for_its_part() {
         &sysml,
         &[
             "subject s : A;",
-            "actor part a1 : A;",
-            "stakeholder part sh : A;",
-            "objective requirement;",
+            "actor a1 : A;",
+            "stakeholder sh : A;",
+            "objective;",
             "assume constraint ac {",
             "require constraint rc {",
-            "actor part u : A;",
+            "actor u : A;",
             "subject sub : A;",
             "requirement R1 : R;",
             "frame R1;",
@@ -149,7 +149,7 @@ fn a_comment_is_written_with_its_name_what_it_is_about_and_its_locale() {
             "rep <r1> ocl language \"ocl\" /* x > 1 */",
             "doc <d1> /* doc */",
             "alias Al for A;",
-            "alias Al2 for B;",
+            "alias <al2> Al2 for B;",
         ],
     );
 }
@@ -841,4 +841,207 @@ fn metadata_typed_after_another_relationship_is_still_the_prefix_of_what_it_is_o
         },
     );
     says(&w.sysml, &["#M def Q2 {"]);
+}
+
+/// Arguments written by name are written back by name: in the order they
+/// stand in they are of other parameters, and by position `Sub(b = 1.0,
+/// a = 2.0)` came back as `Sub(1.0, 2.0)`. A document that keeps no text
+/// of its expressions is every document of another tool.
+#[test]
+fn arguments_are_written_to_the_parameters_they_are_for() {
+    let model = "package NA {\n\
+         \tcalc def Sub { in a; in b; a - b }\n\
+         \tattribute def AD { attribute u; attribute w; }\n\
+         \tattribute x = Sub(b = 1.5, a = 2.5);\n\
+         \tattribute y = new AD(w = 1.5, u = 2.5);\n\
+         \tattribute z = new AD(1.5, 2.5);\n\
+         \tattribute v = Sub(1.5, 2.5);\n\
+         }\n";
+    let doc = document("na.sysml", model);
+    let lines = [
+        "attribute x = Sub(b = 1.5, a = 2.5);",
+        "attribute y = new AD(w = 1.5, u = 2.5);",
+        "attribute z = new AD(1.5, 2.5);",
+        "attribute v = Sub(1.5, 2.5);",
+    ];
+    let read = written_from(&doc, false);
+    says(&read.sysml, &lines);
+    assert!(read.unwritten.is_empty(), "{:?}", read.unwritten);
+    // and from a document that says of those redefinitions alone that
+    // the notation wrote them, as another tool's does
+    let x = doc[named(&doc, "AttributeUsage", "x")]["@id"].clone();
+    let under = |mut at: Value, doc: &[Value]| -> bool {
+        while let Some(it) = doc.iter().find(|it| it["@id"] == at) {
+            if it["@id"] == x {
+                return true;
+            }
+            let up = ["owningRelatedElement", "owningRelationship"]
+                .into_iter()
+                .find(|up| it[*up].is_object());
+            match up {
+                Some(up) => at = it[up]["@id"].clone(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut theirs = doc.clone();
+    for it in &mut theirs {
+        if it["@type"] == "Redefinition" && under(it["@id"].clone(), &doc) {
+            it["isImplied"] = json!(false);
+        }
+    }
+    says(&written_from(&theirs, false).sysml, &lines);
+}
+
+/// `AliasMember = MemberPrefix 'alias' ( '<' memberShortName = NAME '>' )?
+/// ( memberName = NAME )? 'for' ...`: either name may go unsaid, and one
+/// that gives a short name alone came back as `first P;`, a step.
+#[test]
+fn an_alias_keeps_whichever_names_it_gives() {
+    let sysml = written(
+        "al.sysml",
+        "package P {\n\
+         \tpart def X;\n\
+         \talias <a1> for X;\n\
+         \talias <a2> Long for X;\n\
+         \talias Name for X;\n\
+         \taction def A { action a; first a; alias <a4> for a; }\n\
+         }\n",
+    );
+    says(
+        &sysml,
+        &[
+            "alias <a1> for X;",
+            "alias <a2> Long for X;",
+            "alias Name for X;",
+            "first a;",
+            "alias <a4> for a;",
+        ],
+    );
+}
+
+/// KerML's Table 4: what a string cannot hold as it is, it escapes.
+#[test]
+fn a_string_is_written_with_its_escapes() {
+    let text = r#"attribute s = "one\ntwo\tthree \\ \"four\"";"#;
+    for kept_text in [true, false] {
+        let doc = document("s.sysml", &format!("package P {{ {text} }}"));
+        let sysml = written_from(&doc, kept_text).sysml;
+        says(&sysml, &[text]);
+        assert!(sysml_syntax::parse(&sysml).errors().is_empty(), "{sysml}");
+    }
+}
+
+/// A multiplicity declared as a member is one: a package has no heading
+/// to count it in, and a class whose heading says it has lost its name.
+#[test]
+fn a_multiplicity_declared_as_a_member_is_written_as_one() {
+    let sysml = written(
+        "m.kerml",
+        "package K {\n\
+         \tmultiplicity mp [2];\n\
+         \tmultiplicity few subsets mp;\n\
+         \tclass M { multiplicity mm [1..3]; }\n\
+         \tclass N [4];\n\
+         }\n",
+    );
+    says(
+        &sysml,
+        &[
+            "package K {",
+            "multiplicity mp [2];",
+            "multiplicity few :> mp;",
+            "class M {",
+            "multiplicity mm [1..3];",
+            "class N [4];",
+        ],
+    );
+}
+
+/// The shape the grammar gives `x as T` and `x istype T`: a parameter
+/// typed by `T` (`TypeReferenceMember`), or a result that is
+/// (`TypeResultMember`), rather than a membership naming it.
+#[test]
+fn a_classification_in_the_standards_shape_is_written() {
+    let text = "package P {\n\
+         \tpart def T;\n\
+         \tpart p;\n\
+         \tattribute a = p as T;\n\
+         \tattribute b = p istype T;\n\
+         \tattribute c = p meta T;\n\
+         }\n";
+    let mut doc = document("c.sysml", text);
+    let ty = doc[named(&doc, "PartDefinition", "T")]["@id"].clone();
+    let mut added: Vec<Value> = Vec::new();
+    for at in 0..doc.len() {
+        if doc[at]["@type"] == "Membership" && doc[at]["memberElement"]["@id"] == ty {
+            // the membership that named the type becomes the one that
+            // holds a feature typed by it
+            let expression = doc[at]["owningRelatedElement"]["@id"].clone();
+            let operator = doc
+                .iter()
+                .find(|it| it["@id"] == expression)
+                .expect("what owns it")["operator"]
+                .clone();
+            let kind = match operator.as_str() {
+                Some("istype") => "ParameterMembership",
+                _ => "ReturnParameterMembership",
+            };
+            let id = doc[at]["@id"].clone();
+            let feature = format!("11111111-0000-4000-8000-{at:012}");
+            let typing = format!("22222222-0000-4000-8000-{at:012}");
+            doc[at] = json!({
+                "@type": kind, "@id": id,
+                "owningRelatedElement": { "@id": expression },
+                "ownedRelatedElement": [{ "@id": feature }],
+                "memberElement": { "@id": feature },
+            });
+            added.push(json!({
+                "@type": "Feature", "@id": feature,
+                "ownedRelationship": [{ "@id": typing }],
+            }));
+            added.push(json!({
+                "@type": "FeatureTyping", "@id": typing,
+                "typedFeature": { "@id": feature }, "type": { "@id": ty },
+            }));
+        }
+    }
+    assert_eq!(added.len(), 6, "a feature and a typing for each");
+    doc.extend(added);
+    // `MetadataReference : MetadataAccessExpression`, where the model has
+    // a reference to the feature
+    let meta = doc
+        .iter()
+        .find(|it| it["operator"] == "meta")
+        .expect("the `meta`")["@id"]
+        .clone();
+    let mut under: Vec<Value> = vec![meta];
+    let mut at = 0;
+    while at < under.len() {
+        for it in &doc {
+            let owned = ["owningRelatedElement", "owningRelationship"]
+                .iter()
+                .any(|up| it[*up]["@id"] == under[at] && under[at].is_string());
+            if owned && !under.contains(&it["@id"]) {
+                under.push(it["@id"].clone());
+            }
+        }
+        at += 1;
+    }
+    let reference = doc
+        .iter_mut()
+        .find(|it| it["@type"] == "FeatureReferenceExpression" && under.contains(&it["@id"]))
+        .expect("what `meta` is of");
+    reference["@type"] = json!("MetadataAccessExpression");
+    let read = written_from(&doc, false);
+    says(
+        &read.sysml,
+        &[
+            "attribute a = (p as T);",
+            "attribute b = (p istype T);",
+            "attribute c = (p meta T);",
+        ],
+    );
+    assert!(read.unwritten.is_empty(), "{:?}", read.unwritten);
 }

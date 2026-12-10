@@ -426,6 +426,7 @@ fn an_expression_the_document_alters_is_written_as_what_it_has_become_or_not_at_
             }
             ("LiteralBoolean", _) => {
                 object.insert("@type".into(), json!("LiteralString"));
+                object.remove("value");
             }
             _ => {}
         }

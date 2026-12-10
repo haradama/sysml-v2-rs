@@ -40,7 +40,9 @@ fn to_stdout(args: std::fmt::Arguments<'_>) {
     use std::io::Write as _;
     let failed = {
         let mut out = std::io::stdout().lock();
-        out.write_fmt(args).err()
+        // flushed as well: what does not end its line is held back, and
+        // a failure to write it at the end of the run goes unsaid
+        out.write_fmt(args).and_then(|()| out.flush()).err()
     };
     if let Some(err) = failed {
         stdout_failed(&err);
@@ -123,7 +125,7 @@ enum Command {
     },
     /// Parse files, build the element model and print element counts by kind
     Stats {
-        /// Files to analyze
+        /// Files to analyze, or `.kpar` project archives of them
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -229,7 +231,7 @@ enum Command {
     /// Read standard interchange JSON back into a model: what `export`
     /// writes, and what a SysML v2 API & Services model server hands out
     Import {
-        /// The interchange document
+        /// The interchange document, or a `.kpar` project archive of them
         json: PathBuf,
         /// Draw it instead of counting it: the definitions it holds and
         /// the specializations between them, as SVG
@@ -491,6 +493,7 @@ fn main() -> ExitCode {
             &project_version,
             bare,
             include_library,
+            format,
         ),
         Command::Fmt {
             files,
@@ -513,6 +516,12 @@ fn main() -> ExitCode {
                 }
                 None => sysml_diagram::Skin::default(),
             };
+            if let Some(refused) = [diagram.as_deref(), output.as_deref()]
+                .into_iter()
+                .find_map(|it| over_a_source("import", format, it, &[std::slice::from_ref(&json)]))
+            {
+                return refused;
+            }
             import(
                 &json,
                 diagram.as_deref(),
@@ -544,34 +553,67 @@ fn main() -> ExitCode {
             let skin = match skin.as_deref().map(read_skin) {
                 Some(Ok(skin)) => skin,
                 Some(Err(why)) => {
-                    eprintln!("error: {why}");
-                    return ExitCode::FAILURE;
+                    return refuse("diagram", format, &why);
                 }
                 None => sysml_diagram::Skin::default(),
             };
-            diagram(&paths, &library, view, output.as_deref(), bare, skin)
+            if let Some(refused) =
+                over_a_source("diagram", format, output.as_deref(), &[&paths, &library])
+            {
+                return refused;
+            }
+            diagram(
+                &paths,
+                &library,
+                view,
+                output.as_deref(),
+                bare,
+                skin,
+                format,
+            )
         }
         Command::ImportRust {
             json,
             package,
             surface,
             output,
-        } => import_rust(&json, package.as_deref(), surface, output.as_deref()),
+        } => import_rust(
+            &json,
+            package.as_deref(),
+            surface,
+            output.as_deref(),
+            format,
+        ),
+        Command::ImportCode {
+            output,
+            schema: true,
+            ..
+        } => {
+            let schema = serde_json::to_string_pretty(&sysml_rust::surface::schema())
+                .expect("a schema is JSON");
+            emitted(
+                "import-code",
+                format,
+                &format!("{schema}\n"),
+                output.as_deref(),
+                "the schema of a surface",
+            )
+        }
         Command::ImportCode {
             inputs,
             lang,
             via,
             package,
             output,
-            schema,
+            schema: false,
         } => import_code(
             &inputs,
             lang.as_deref(),
             via.as_deref(),
             package.as_deref(),
             output.as_deref(),
-            schema,
             bare,
+            format,
         ),
         Command::Codegen {
             paths,
@@ -586,12 +628,13 @@ fn main() -> ExitCode {
             via.as_deref(),
             output.as_deref(),
             bare,
+            format,
         ),
         Command::Rustgen {
             paths,
             library,
             output,
-        } => rustgen(&paths, &library, output.as_deref(), bare),
+        } => rustgen(&paths, &library, output.as_deref(), bare, format),
         Command::Mcp { library, project } => {
             // an agent's launcher often has nowhere to put a flag, so the
             // environment says it too -- the language server reads the
@@ -649,21 +692,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// The text at `path`, or the texts of the models in it where it is a
+/// project archive, each under the name that says its dialect.
+fn texts_at(path: &Path) -> Result<Vec<(PathBuf, String)>, Unreadable> {
+    let failed = |verb, error: String| Unreadable {
+        path: path.display().to_string(),
+        verb,
+        error,
+    };
+    if !is_archive(path) {
+        let text = std::fs::read_to_string(path).map_err(|err| failed("read", err.to_string()))?;
+        return Ok(vec![(path.to_path_buf(), text)]);
+    }
+    let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
+    let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
+    let texts = archive.texts().map_err(|why| failed("load", why))?;
+    Ok(texts
+        .into_iter()
+        .map(|(member, text)| (path.join(member), text.to_string()))
+        .collect())
+}
+
 fn stats(files: &[PathBuf], format: Format) -> ExitCode {
     let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
     let mut total = 0usize;
     let mut errors = 0usize;
     for path in files {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(err) => return Unreadable::refuse(path, err, "stats", format),
+        let texts = match texts_at(path) {
+            Ok(texts) => texts,
+            Err(unreadable) => return unreadable.stop("stats", format),
         };
-        let parse = parse_file(path, &text);
-        errors += parse.errors().len();
-        let (model, _roots) = sysml_model::build_model(&parse);
-        total += model.len();
-        for id in model.ids() {
-            *counts.entry(model.kind(id).name()).or_default() += 1;
+        for (name, text) in texts {
+            let parse = parse_file(&name, &text);
+            errors += parse.errors().len();
+            let (model, _roots) = sysml_model::build_model(&parse);
+            total += model.len();
+            for id in model.ids() {
+                *counts.entry(model.kind(id).name()).or_default() += 1;
+            }
         }
     }
     if format == Format::Json {
@@ -700,18 +766,22 @@ fn export(
     version: &str,
     bare: bool,
     whole: bool,
+    format: Format,
 ) -> ExitCode {
-    let Some((ws, extras, borrowed)) = resolved(files, library, bare, whole) else {
-        return ExitCode::FAILURE;
+    if let Some(refused) = over_a_source("export", format, output, &[files, library]) {
+        return refused;
+    }
+    let (ws, extras, borrowed) = match resolved(files, library, bare, whole, "export", format) {
+        Ok(resolved) => resolved,
+        Err(refused) => return refused,
     };
     // "Each root namespace shall correspond with a model interchange
     // file" (KerML 10.4.1), and several of them are a project. Asked for a
     // project archive or a directory, that is what is written: a file for
     // each. One file or stdout holds them one after another, each whole.
-    let apart =
-        output.filter(|path| path.extension().is_some_and(|it| it == "kpar") || path.is_dir());
+    let apart = output.filter(|path| is_archive(path) || path.is_dir());
     if let Some(path) = apart {
-        return export_apart(&ws, &extras, path, version);
+        return export_apart(&ws, &extras, path, version, format);
     }
     // Written straight out, an element at a time. A model of the standard
     // library is large and the document of it is far larger as text;
@@ -731,10 +801,12 @@ fn export(
                     std::io::Write::flush(&mut out).map_err(serde_json::Error::io)?;
                     Ok(written)
                 });
-            let Ok(written) = wrote.inspect_err(|err| {
-                eprintln!("error: cannot write {}: {err}", path.display());
-            }) else {
-                return ExitCode::FAILURE;
+            let written = match wrote {
+                Ok(written) => written,
+                Err(err) => {
+                    let why = format!("cannot write {}: {err}", path.display());
+                    return refuse("export", format, &why);
+                }
             };
             eprintln!("wrote {written} element(s) to {}", path.display());
             if let Some(note) = library_share(borrowed) {
@@ -777,6 +849,7 @@ fn export_apart(
     extras: &sysml_interchange::Extras,
     path: &Path,
     version: &str,
+    format: Format,
 ) -> ExitCode {
     let mut taken = std::collections::HashSet::new();
     let mut documents = Vec::new();
@@ -800,8 +873,8 @@ fn export_apart(
         .map(|(_, document)| document.as_array().map_or(0, Vec::len))
         .sum();
     let refused = |err: std::io::Error| {
-        eprintln!("error: cannot write {}: {err}", path.display());
-        ExitCode::FAILURE
+        let why = format!("cannot write {}: {err}", path.display());
+        refuse("export", format, &why)
     };
     if path.is_dir() {
         for (name, document) in &documents {
@@ -875,22 +948,27 @@ fn resolved(
     library: &[PathBuf],
     bare: bool,
     whole: bool,
-) -> Option<(sysml_semantics::Workspace, sysml_interchange::Extras, usize)> {
+    command: &str,
+    format: Format,
+) -> Result<(sysml_semantics::Workspace, sysml_interchange::Extras, usize), ExitCode> {
     // resolve before serializing: the reified typings and specializations
     // are what the interchange derives inheritance and types from
     let mut ws = sysml_semantics::Workspace::new();
-    load_paths(&mut ws, files).map_err(|e| e.say()).ok()?;
+    let stop = |unreadable: Unreadable| unreadable.stop(command, format);
+    load_paths(&mut ws, files).map_err(stop)?;
     let own = ws.file_count();
-    load_paths(&mut ws, library).map_err(|e| e.say()).ok()?;
-    ensure_library(&mut ws, bare).map_err(|e| e.say()).ok()?;
+    load_paths(&mut ws, library).map_err(stop)?;
+    ensure_library(&mut ws, bare).map_err(stop)?;
     // parse diagnostics still get printed while exporting
-    let mut broken = false;
+    let mut broken = Vec::new();
     for file in 0..own {
         let parse = ws.file_parse(file);
         let text = parse.syntax().text().to_string();
         for diagnostic in parse.errors() {
             print_diagnostic(Path::new(ws.file_name(file)), &text, diagnostic);
-            broken = true;
+        }
+        if !parse.ok() {
+            broken.push(ws.file_name(file));
         }
     }
     // A file the parser could not follow is missing whole declarations,
@@ -898,10 +976,22 @@ fn resolved(
     // file of its own that is merely wrong; `api push` sends the same
     // export to a server, where a declaration that failed to parse and
     // one that was deleted look exactly alike.
-    if broken {
-        return None;
+    if !broken.is_empty() {
+        let found = serde_json::json!({ "broken": broken });
+        return Err(fell_short(command, format, found));
     }
     ws.resolve_all();
+    // A name that resolves to nothing is a relationship the document does
+    // not hold, and nothing in the document says it is missing. Said, and
+    // no more than said: a model being written is exported all the same,
+    // and what reads the exit code reads the one it always has.
+    let missing = ws.unresolved().iter().filter(|it| it.file < own).count();
+    if missing > 0 {
+        eprintln!(
+            "warning: {missing} name(s) in this model resolve to nothing, so what they type or \
+             relate is missing from the document; `sysml check` says where they are"
+        );
+    }
     // the implied specializations resolution reasons with become part of
     // the model, the way the standard interchanges them
     ws.materialize_implied();
@@ -927,7 +1017,7 @@ fn resolved(
         true => extras.library.len(),
         false => 0,
     };
-    Some((ws, extras, borrowed))
+    Ok((ws, extras, borrowed))
 }
 
 /// The model of `files` as interchange JSON, whole.
@@ -939,13 +1029,14 @@ fn exported(
     library: &[PathBuf],
     bare: bool,
     whole: bool,
-) -> Option<(serde_json::Value, usize, usize)> {
-    let (ws, extras, borrowed) = resolved(files, library, bare, whole)?;
+    format: Format,
+) -> Result<(serde_json::Value, usize, usize), ExitCode> {
+    let (ws, extras, borrowed) = resolved(files, library, bare, whole, "api push", format)?;
     // what was written, rather than what was loaded: the library the
     // model resolved against is in the second and not the first
     let json = sysml_interchange::to_json_with(ws.model(), &extras);
     let written = json.as_array().map_or(0, Vec::len);
-    Some((json, written, borrowed))
+    Ok((json, written, borrowed))
 }
 
 fn fmt(
@@ -964,6 +1055,10 @@ fn fmt(
     // were rewritten, and `--format json` saying nothing at all.
     let mut unreadable = Vec::new();
     let mut unwritten = Vec::new();
+    // Where a program reads stdout it is handed the text or the report of
+    // what went wrong, and not the one in front of the other: what is
+    // formatted waits until every file has been.
+    let mut waiting = String::new();
     let failed = |path: &Path, verb, err: std::io::Error| {
         let failed = Unreadable {
             path: path.display().to_string(),
@@ -1014,6 +1109,8 @@ fn fmt(
                     Err(err) => unwritten.push(failed(path, "write", err)),
                 }
             }
+        } else if format == Format::Json {
+            waiting.push_str(&formatted);
         } else {
             out!("{formatted}");
         }
@@ -1022,7 +1119,9 @@ fn fmt(
     // `--write` refuses a file it could not parse and exits non-zero
     // for it, so the JSON has to name it too -- otherwise a program is
     // told nothing is wrong and handed a failure
-    if format == Format::Json && (check_only || write) {
+    if ok && !waiting.is_empty() {
+        out!("{waiting}");
+    } else if format == Format::Json && (check_only || write || !ok) {
         report(serde_json::json!({
             "command": "fmt",
             "ok": ok,
@@ -1089,6 +1188,70 @@ impl Unreadable {
     }
 }
 
+/// Refuse to go on, said the way `command` says things: a sentence on
+/// stderr, and under `--format json` the document every command's failure
+/// is -- `ok`, the `unreadable` list, and here the sentence as `error`.
+fn refuse(command: &str, format: Format, error: &str) -> ExitCode {
+    eprintln!("error: {error}");
+    fell_short(command, format, serde_json::json!({ "error": error }))
+}
+
+/// That `command` failed over something already said on stderr: the same
+/// for a program, with what `found` adds to it.
+fn fell_short(command: &str, format: Format, found: serde_json::Value) -> ExitCode {
+    if format == Format::Json {
+        let mut said = serde_json::json!({
+            "command": command,
+            "ok": false,
+            "unreadable": [],
+        });
+        for (key, value) in found.as_object().into_iter().flatten() {
+            said[key] = value.clone();
+        }
+        report(said);
+    }
+    ExitCode::FAILURE
+}
+
+/// Refuse to write `output` where it is one of the files read for it.
+///
+/// `sysml export m.sysml -o m.sysml` would put the JSON where the model
+/// was, and the model would be gone.
+fn over_a_source(
+    command: &str,
+    format: Format,
+    output: Option<&Path>,
+    sources: &[&[PathBuf]],
+) -> Option<ExitCode> {
+    let output = output?;
+    // one that is not there yet is nobody's source
+    let target = std::fs::canonicalize(output).ok()?;
+    let is_it = |path: &Path| std::fs::canonicalize(path).is_ok_and(|it| it == target);
+    let read = sources.iter().copied().flatten().any(|path| {
+        (!path.is_dir() && is_it(path))
+            || (path.is_dir()
+                && sysml_semantics::model_files(path)
+                    .iter()
+                    .any(|file| is_it(file)))
+    });
+    read.then(|| {
+        refuse(
+            command,
+            format,
+            &format!(
+                "{} is one of the files to read, and writing to it would leave nothing of what \
+                 it says; give `-o` another",
+                output.display()
+            ),
+        )
+    })
+}
+
+/// Whether `path` is named as a project archive (KerML 10.3) is.
+fn is_archive(path: &Path) -> bool {
+    path.extension().is_some_and(|it| it == "kpar")
+}
+
 /// Load every path -- file or directory -- into `ws`, stopping at the
 /// first one that cannot be read.
 ///
@@ -1110,28 +1273,11 @@ fn load_paths(ws: &mut sysml_semantics::Workspace, paths: &[PathBuf]) -> Result<
         // A project archive (KerML 10.3) is its model interchange files,
         // each loaded as the file it is and named by where it sits in the
         // archive.
-        if path.extension().is_some_and(|it| it == "kpar") {
+        if is_archive(path) {
             let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
             let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
-            let mut textual = 0;
-            for (member, content) in &archive.members {
-                if !(member.ends_with(".sysml") || member.ends_with(".kerml")) {
-                    continue;
-                }
-                let text = std::str::from_utf8(content)
-                    .map_err(|err| failed("read", format!("{member}: {err}")))?;
+            for (member, text) in archive.texts().map_err(|why| failed("load", why))? {
                 ws.add_file(format!("{}/{member}", path.display()), text);
-                textual += 1;
-            }
-            // one whose models are JSON holds a model already built, which
-            // is `import`'s to read and nothing a workspace of text checks
-            if textual == 0 {
-                return Err(failed(
-                    "load",
-                    "it holds no model in the textual notation; `sysml import` reads a model \
-                     interchange file in JSON"
-                        .to_string(),
-                ));
             }
             continue;
         }
@@ -1402,11 +1548,11 @@ fn diagram(
     output: Option<&Path>,
     bare: bool,
     skin: sysml_diagram::Skin,
+    format: Format,
 ) -> ExitCode {
     let mut ws = sysml_semantics::Workspace::new();
     if let Err(unreadable) = load_paths(&mut ws, paths) {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("diagram", format);
     }
     // everything loaded so far is drawn; the library that follows only has
     // to be resolvable, so its definitions never become boxes
@@ -1414,8 +1560,7 @@ fn diagram(
     if let Err(unreadable) =
         load_paths(&mut ws, library).and_then(|()| ensure_library(&mut ws, bare))
     {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("diagram", format);
     }
     // only what is drawn, and what it reaches: a library is loaded so
     // that names resolve, not so that all of it is worked through
@@ -1427,7 +1572,7 @@ fn diagram(
     // page says so. It is still drawn, as `plan` still plans, since the
     // person writing the model is entitled to see it so far; what is
     // wrong is said, and the exit code says not to take it as the model.
-    let mut broken = false;
+    let mut broken = Vec::new();
     for file in files
         .iter()
         .copied()
@@ -1437,7 +1582,7 @@ fn diagram(
             "warning: {} does not parse, so what is drawn of it is a guess; `sysml parse` says where",
             ws.file_name(file)
         );
-        broken = true;
+        broken.push(ws.file_name(file).to_string());
     }
     if stats.unresolved > 0 {
         eprintln!(
@@ -1445,9 +1590,19 @@ fn diagram(
              relate is missing from the drawing; `sysml check` says where they are",
             stats.unresolved
         );
-        broken = true;
     }
-    let done = |drawn: ExitCode| if broken { ExitCode::FAILURE } else { drawn };
+    // drawn to a file, there is nothing on stdout for a program to read;
+    // drawn to stdout, the drawing is what is there
+    let done = |drawn: Result<(), ExitCode>| match drawn {
+        Err(refused) => refused,
+        Ok(()) if broken.is_empty() && stats.unresolved == 0 => ExitCode::SUCCESS,
+        Ok(()) if output.is_none() => ExitCode::FAILURE,
+        Ok(()) => fell_short(
+            "diagram",
+            format,
+            serde_json::json!({ "broken": broken, "unresolved": stats.unresolved }),
+        ),
+    };
     let roots: Vec<_> = (0..drawn)
         .flat_map(|file| ws.file_roots(file).to_vec())
         .collect();
@@ -1459,8 +1614,7 @@ fn diagram(
     if let View::Browser = view {
         let view = sysml_diagram::browser_view(ws.model(), &roots);
         if view.rows.is_empty() {
-            eprintln!("error: nothing to draw");
-            return ExitCode::FAILURE;
+            return refuse("diagram", format, "nothing to draw");
         }
         let svg = sysml_diagram::render_browser(
             &view,
@@ -1469,16 +1623,22 @@ fn diagram(
                 ..Default::default()
             },
         );
-        return done(emit(&svg, output, &format!("{} row(s)", view.rows.len())));
+        return done(emit(
+            "diagram",
+            format,
+            &svg,
+            output,
+            &format!("{} row(s)", view.rows.len()),
+        ));
     }
     if let View::Sequence(name) = view {
         let Some(target) = named(&ws, &own, name) else {
-            return ExitCode::FAILURE;
+            return no_such("diagram", format, name);
         };
         let view = sysml_diagram::sequence_view(ws.model(), target);
         if view.lifelines.is_empty() {
-            eprintln!("error: `{name}` declares no interaction to draw");
-            return ExitCode::FAILURE;
+            let why = format!("`{name}` declares no interaction to draw");
+            return refuse("diagram", format, &why);
         }
         let svg = sysml_diagram::render_sequence(
             &view,
@@ -1488,6 +1648,8 @@ fn diagram(
             },
         );
         return done(emit(
+            "diagram",
+            format,
             &svg,
             output,
             &format!(
@@ -1500,7 +1662,7 @@ fn diagram(
     let diagram = match view {
         View::Internal(name) => {
             let Some(target) = named(&ws, &own, name) else {
-                return ExitCode::FAILURE;
+                return no_such("diagram", format, name);
             };
             sysml_diagram::interconnection_diagram(ws.model(), target)
         }
@@ -1519,8 +1681,7 @@ fn diagram(
         }
     };
     if diagram.nodes.is_empty() {
-        eprintln!("error: nothing to draw");
-        return ExitCode::FAILURE;
+        return refuse("diagram", format, "nothing to draw");
     }
     let style = sysml_diagram::Style {
         skin,
@@ -1578,23 +1739,30 @@ fn diagram(
             + count(Relation::Annotation),
         count(Relation::Satisfy),
     );
-    done(emit(&svg, output, &summary))
+    done(emit("diagram", format, &svg, output, &summary))
 }
 
 /// Write a rendered view to `output`, or to stdout when there is none.
-fn rustgen(paths: &[PathBuf], library: &[PathBuf], output: Option<&Path>, bare: bool) -> ExitCode {
+fn rustgen(
+    paths: &[PathBuf],
+    library: &[PathBuf],
+    output: Option<&Path>,
+    bare: bool,
+    format: Format,
+) -> ExitCode {
+    if let Some(refused) = over_a_source("rustgen", format, output, &[paths, library]) {
+        return refused;
+    }
     let mut ws = sysml_semantics::Workspace::new();
     if let Err(unreadable) = load_paths(&mut ws, paths) {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("rustgen", format);
     }
     // generation covers what was named; the library only resolves
     let own = ws.file_count();
     if let Err(unreadable) =
         load_paths(&mut ws, library).and_then(|()| ensure_library(&mut ws, bare))
     {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("rustgen", format);
     }
     // what is generated is what was named, and what that reaches; the
     // rest of a library is loaded so names resolve, not to be worked
@@ -1609,25 +1777,34 @@ fn rustgen(paths: &[PathBuf], library: &[PathBuf], output: Option<&Path>, bare: 
         .filter(|&file| !ws.file_parse(file).ok())
         .collect();
     if !broken.is_empty() {
+        let mut names = Vec::new();
         for file in broken {
+            names.push(ws.file_name(file));
             eprintln!(
                 "error: {} does not parse; `sysml parse` says where",
                 ws.file_name(file)
             );
         }
-        return ExitCode::FAILURE;
+        let found = serde_json::json!({ "broken": names });
+        return fell_short("rustgen", format, found);
     }
     let stats = ws.resolve_reached(&files);
     if stats.unresolved > 0 {
         // generated code would silently miss whatever did not resolve
+        let mut names = Vec::new();
         for missing in ws.unresolved() {
+            names.push(serde_json::json!({
+                "name": missing.name,
+                "path": ws.file_name(missing.file),
+            }));
             eprintln!(
                 "error: unresolved `{}` in {}",
                 missing.name,
                 ws.file_name(missing.file)
             );
         }
-        return ExitCode::FAILURE;
+        let found = serde_json::json!({ "unresolved": names });
+        return fell_short("rustgen", format, found);
     }
     let roots: Vec<_> = (0..own)
         .flat_map(|file| ws.file_roots(file).to_vec())
@@ -1650,16 +1827,15 @@ fn rustgen(paths: &[PathBuf], library: &[PathBuf], output: Option<&Path>, bare: 
             // and a count of it belongs with the count of what was
             // written rather than only in comments inside the file.
             let open = generated.open.len();
-            emit(
+            emitted(
+                "rustgen",
+                format,
                 &rust,
                 output,
                 &format!("{structs} struct(s), {methods} method(s) and {open} thing(s) left open"),
             )
         }
-        Err(err) => {
-            eprintln!("error: {err}");
-            ExitCode::FAILURE
-        }
+        Err(err) => refuse("rustgen", format, &err.to_string()),
     }
 }
 
@@ -1693,6 +1869,15 @@ fn import(
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => return Unreadable::refuse(path, err, "import", format),
+    };
+    // a project archive is its model interchange files, read as the one
+    // document they are parts of
+    let bytes = match is_archive(path) {
+        false => bytes,
+        true => match sysml_cli::kpar::read(&bytes).and_then(|archive| archive.document()) {
+            Ok(document) => document,
+            Err(why) => return refuse_import(path, &why, format),
+        },
     };
     let mut library = sysml_semantics::Workspace::new();
     let read = match sysml_cli::exchange::read_document(&bytes, &library, None) {
@@ -1754,7 +1939,9 @@ fn import(
             ..Default::default()
         };
         let svg = sysml_diagram::render(&drawing, &style);
-        return emit(
+        return emitted(
+            "import",
+            format,
             &svg,
             Some(output),
             &format!(
@@ -1882,7 +2069,12 @@ fn import_rust(
     package: Option<&str>,
     surface: bool,
     output: Option<&Path>,
+    format: Format,
 ) -> ExitCode {
+    let source = [json.to_path_buf()];
+    if let Some(refused) = over_a_source("import-rust", format, output, &[&source]) {
+        return refused;
+    }
     let text = match std::fs::read_to_string(json) {
         Ok(text) => text,
         Err(err) => {
@@ -1902,7 +2094,9 @@ fn import_rust(
         // language writes, shown for a real crate
         let json = serde_json::to_string_pretty(&read).expect("a surface is JSON");
         let skipped = read.skipped.len();
-        return emit(
+        return emitted(
+            "import-rust",
+            format,
             &format!("{json}\n"),
             output,
             &format!(
@@ -1912,7 +2106,13 @@ fn import_rust(
         );
     }
     let imported = sysml_rust::surface::to_sysml(&read, package);
-    emit(&imported.sysml, output, &imported_summary(&imported))
+    emitted(
+        "import-rust",
+        format,
+        &imported.sysml,
+        output,
+        &imported_summary(&imported),
+    )
 }
 
 /// What a person checks an import by: how many definitions it wrote,
@@ -1949,13 +2149,11 @@ fn import_code(
     via: Option<&str>,
     package: Option<&str>,
     output: Option<&Path>,
-    schema: bool,
     bare: bool,
+    format: Format,
 ) -> ExitCode {
-    if schema {
-        let schema =
-            serde_json::to_string_pretty(&sysml_rust::surface::schema()).expect("a schema is JSON");
-        return emit(&format!("{schema}\n"), output, "the schema of a surface");
+    if let Some(refused) = over_a_source("import-code", format, output, &[inputs]) {
+        return refused;
     }
     let text = match surface_text(inputs, lang, via) {
         Ok(text) => text,
@@ -2019,7 +2217,13 @@ fn import_code(
     }
     // written out regardless, so that what is wrong can be looked at;
     // the exit code says it is wrong
-    let wrote = emit(&imported.sysml, output, &imported_summary(&imported));
+    let wrote = emitted(
+        "import-code",
+        format,
+        &imported.sysml,
+        output,
+        &imported_summary(&imported),
+    );
     if wrong > 0 {
         eprintln!("error: {wrong} finding(s) in what the importer wrote");
         return ExitCode::FAILURE;
@@ -2140,22 +2344,24 @@ fn codegen(
     via: Option<&str>,
     output: Option<&Path>,
     bare: bool,
+    format: Format,
 ) -> ExitCode {
     if lang == Some("rust") {
-        return rustgen(paths, library, output, bare);
+        return rustgen(paths, library, output, bare, format);
+    }
+    if let Some(refused) = over_a_source("codegen", format, output, &[paths, library]) {
+        return refused;
     }
     let mut ws = sysml_semantics::Workspace::new();
     if let Err(unreadable) = load_paths(&mut ws, paths) {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("codegen", format);
     }
     // generation covers what was named; the library only resolves
     let own = ws.file_count();
     if let Err(unreadable) =
         load_paths(&mut ws, library).and_then(|()| ensure_library(&mut ws, bare))
     {
-        unreadable.say();
-        return ExitCode::FAILURE;
+        return unreadable.stop("codegen", format);
     }
     ws.resolve_all();
     let roots: Vec<sysml_model::ElementId> = (0..own)
@@ -2173,7 +2379,11 @@ fn codegen(
             "error: the model does not resolve, so code generated from it would quietly leave \
              things out; `sysml check` says where"
         );
-        return ExitCode::FAILURE;
+        let found = serde_json::json!({
+            "broken": planned.checked.syntax,
+            "unresolved": planned.checked.unresolved,
+        });
+        return fell_short("codegen", format, found);
     }
     let plan = serde_json::to_string(&planned).expect("a built plan serializes");
     let command = match via {
@@ -2182,12 +2392,11 @@ fn codegen(
     };
     let code = match command.and_then(|command| run_tool(&command, &[], Some(plan))) {
         Ok(code) => code,
-        Err(why) => {
-            eprintln!("error: {why}");
-            return ExitCode::FAILURE;
-        }
+        Err(why) => return refuse("codegen", format, &why),
     };
-    emit(
+    emitted(
+        "codegen",
+        format,
         &code,
         output,
         &format!(
@@ -2198,17 +2407,45 @@ fn codegen(
     )
 }
 
-fn emit(svg: &str, output: Option<&Path>, summary: &str) -> ExitCode {
+/// Text to a file, with a word on stderr about it, or to stdout. What
+/// comes back where it could not be is the exit code, the reason said.
+fn emit(
+    command: &str,
+    format: Format,
+    text: &str,
+    output: Option<&Path>,
+    summary: &str,
+) -> Result<(), ExitCode> {
     let Some(path) = output else {
-        written(svg);
-        return ExitCode::SUCCESS;
+        written(text);
+        return Ok(());
     };
-    if let Err(err) = std::fs::write(path, svg) {
-        eprintln!("error: cannot write {}: {err}", path.display());
-        return ExitCode::FAILURE;
+    if let Err(err) = std::fs::write(path, text) {
+        let why = format!("cannot write {}: {err}", path.display());
+        return Err(refuse(command, format, &why));
     }
     eprintln!("wrote {summary} to {}", path.display());
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+/// [`emit`], as the last thing a command does.
+fn emitted(
+    command: &str,
+    format: Format,
+    text: &str,
+    output: Option<&Path>,
+    summary: &str,
+) -> ExitCode {
+    match emit(command, format, text, output, summary) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(refused) => refused,
+    }
+}
+
+/// That no element answers to `name`, which [`named`] has said.
+fn no_such(command: &str, format: Format, name: &str) -> ExitCode {
+    let found = serde_json::json!({ "error": format!("no element named `{name}`") });
+    fell_short(command, format, found)
 }
 
 fn check(paths: &[PathBuf], show: usize, format: Format, bare: bool) -> ExitCode {
@@ -2772,20 +3009,28 @@ fn parse_files(files: &[PathBuf], dump_tree: bool, format: Format) -> ExitCode {
     }
 }
 
-/// One JSON document per run, on stdout.
 /// Write `text` to stdout, saying whether the reader is still there.
 ///
 /// A reader that stops early -- `| head` -- closes the pipe, and what
 /// `print!` does then is panic. Stopping is what the reader asked for,
-/// and is no error of this command's.
+/// and is no error of this command's. Any other failure is one, and ends
+/// the run as it does in [`to_stdout`].
 fn written(text: &str) -> bool {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
-    out.write_all(text.as_bytes())
+    let failed = out
+        .write_all(text.as_bytes())
         .and_then(|()| out.flush())
-        .is_ok()
+        .err();
+    drop(out);
+    match failed {
+        None => true,
+        Some(err) if err.kind() == std::io::ErrorKind::BrokenPipe => false,
+        Some(err) => stdout_failed(&err),
+    }
 }
 
+/// One JSON document per run, on stdout.
 fn report(value: serde_json::Value) {
     outln!(
         "{}",
@@ -2905,9 +3150,10 @@ fn api_command(
             library,
             include_library,
         } => {
-            let Some((json, elements, borrowed)) = exported(paths, library, bare, *include_library)
-            else {
-                return ExitCode::FAILURE;
+            let sent = exported(paths, library, bare, *include_library, format);
+            let (json, elements, borrowed) = match sent {
+                Ok(sent) => sent,
+                Err(refused) => return refused,
             };
             let changes: Vec<serde_json::Value> = json.as_array().cloned().unwrap_or_default();
             client.create_commit(project, message, &changes).map(|c| {

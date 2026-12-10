@@ -403,3 +403,21 @@ fn what_is_redefined_is_named_even_where_it_borrows_its_name() {
     assert_eq!(redefines("C::Sub", "c").as_deref(), Some("C::Concrete::c"));
     assert_eq!(redefines("C::Sub2", "c2").as_deref(), Some("C::Sub::c"));
 }
+
+/// A file whose whole text the parser could make nothing of owns no
+/// element, so no root says which file it was: the plan beside it is not
+/// of the model that was written all the same.
+#[test]
+fn a_file_that_declares_nothing_for_not_parsing_is_said() {
+    let mut ws = Workspace::new();
+    let file = ws.add_file("ok.sysml", "package P { part def A; }");
+    let stray = ws.add_file("br.sysml", "}");
+    ws.add_file("empty.sysml", "");
+    ws.resolve_all();
+    assert!(ws.file_roots(stray).is_empty());
+    let roots = ws.file_roots(file).to_vec();
+    let plan = sysml_rust::plan::of(&mut ws, &roots);
+    assert!(!plan.checked.ok);
+    assert_eq!(plan.checked.syntax.len(), 1, "{:?}", plan.checked);
+    assert!(plan.checked.syntax[0].starts_with("br.sysml: "));
+}

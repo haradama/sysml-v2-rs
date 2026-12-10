@@ -571,7 +571,10 @@ pub fn of(ws: &mut Workspace, roots: &[ElementId]) -> Plan {
         .findings(&[])
         .syntax
         .iter()
-        .filter(|it| planned.contains(&it.file))
+        // a file with no root has nothing in the plan to find it by, and
+        // one that does not parse may be that because of it: its text is
+        // a stray `}` and no more, and what it was to declare is missing
+        .filter(|it| planned.contains(&it.file) || ws.file_roots(it.file).is_empty())
         .map(|it| format!("{}: {}", ws.file_name(it.file), it.what))
         .collect();
     Plan {

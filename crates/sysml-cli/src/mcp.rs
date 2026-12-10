@@ -398,6 +398,19 @@ impl Server {
             return Some(invalid("a request is a JSON object", Value::Null));
         };
         let id = fields.get("id").cloned();
+        // "It MUST be a String, Number, or NULL value if included" of
+        // JSON-RPC, and "the ID MUST NOT be null" of the protocol on it:
+        // an answer under any other id is one nobody can match up
+        if id
+            .as_ref()
+            .is_some_and(|id| !(id.is_string() || id.is_number()))
+        {
+            return Some(invalid("an `id` is a string or a number", Value::Null));
+        }
+        // "MUST be exactly "2.0""
+        if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return id.map(|id| invalid("a request says `\"jsonrpc\": \"2.0\"`", id));
+        }
         let Some(method) = fields.get("method").and_then(Value::as_str) else {
             // with no id and no method there is nobody waiting, and
             // nothing to answer about
@@ -466,6 +479,14 @@ impl Server {
             .and_then(Value::as_str)
             .ok_or_else(|| "a call needs the name of a tool".to_string())?;
         let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+        if let Some(why) = unfit(name, &arguments) {
+            let said = json!({ "error": why });
+            return Ok(json!({
+                "content": [text(&said)],
+                "structuredContent": said,
+                "isError": true,
+            }));
+        }
         // content beyond the answer's own text: only `diagram` adds any
         let mut pictured: Vec<Value> = Vec::new();
         let answered = match name {
@@ -3726,6 +3747,43 @@ fn number(arguments: &Value, key: &str) -> Result<usize, String> {
         .and_then(Value::as_u64)
         .map(|n| n as usize)
         .ok_or_else(|| format!("`{key}` must be a number"))
+}
+
+/// What is wrong with the arguments of a call to `tool`, by the types
+/// the schema it is listed with gives them -- where anything is.
+///
+/// An argument of the wrong type read as one not given answers a question
+/// other than the one that was asked and says nothing of it:
+/// `library_search` of the number 5 answered with whatever of the library
+/// came first.
+///
+/// What an argument has to be beyond a string, a flag or a count is each
+/// tool's own to say, as it says what a call has to have: which view, a
+/// list of what, where in a surface the fault is. An argument the tool
+/// has never heard of is let be, as a schema that does not close its
+/// list lets it.
+fn unfit(tool: &str, arguments: &Value) -> Option<String> {
+    let given = match arguments {
+        Value::Null => return None,
+        Value::Object(given) => given,
+        _ => return Some("`arguments` must be an object".to_string()),
+    };
+    let listed = tools();
+    let schema = listed
+        .as_array()?
+        .iter()
+        .find(|it| it["name"] == tool)?
+        .pointer("/inputSchema/properties")?;
+    given.iter().find_map(|(key, value)| {
+        let (fits, must) = match schema[key]["type"].as_str()? {
+            "string" => (value.is_string(), "a string"),
+            "boolean" => (value.is_boolean(), "true or false"),
+            // `format` says what its 0 means
+            "integer" if key != "width" => (value.is_u64(), "a whole number, 0 or more"),
+            _ => return None,
+        };
+        (!fits && !value.is_null()).then(|| format!("`{key}` must be {must}"))
+    })
 }
 
 /// A message JSON-RPC calls an invalid request: what came in was not
