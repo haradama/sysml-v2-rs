@@ -580,6 +580,46 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
         "package P {\n\tattribute def N;\n\tpart def Q {\n\t\tattribute n : N;\n\t\tref r : n;\n\t}\n}\n",
         &["Usage::definition"],
     ),
+    (
+        "a constraint with a result expression beside the one it inherits",
+        "package P {\n\tconstraint def C { in x; x == 1 }\n\tconstraint c : C { x == 2 }\n\tcalc def F { 1 }\n\tcalc def G :> F { 2 }\n}\n",
+        &["validateExpressionResultExpressionMembership", "validateFunctionResultExpressionMembership"],
+    ),
+    (
+        "a feature redefining one of the type that has it",
+        "package P {\n\tpart def A { part x; part y :>> A::x; }\n}\n",
+        &["validateRedefinitionFeaturingTypes"],
+    ),
+    (
+        "a feature redefining one of a type its own specializes",
+        "package P {\n\tpart def A { part x; }\n\tpart def B :> A { part y :>> x; }\n}\n",
+        &[],
+    ),
+    (
+        "a wait for no duration",
+        "package P {\n\taction def A { accept after true; }\n}\n",
+        &["validateTriggerInvocationExpressionAfterArgument"],
+    ),
+    (
+        "a wait for a duration",
+        "package P {\n\tprivate import SI::*;\n\taction def A { accept after 10 [s]; }\n}\n",
+        &[],
+    ),
+    (
+        "a filter by a function of the model's own",
+        "package P {\n\tcalc def F { return : ScalarValues::Boolean; }\n\tfilter F();\n}\n",
+        &["validateElementFilterMembershipConditionIsModelLevelEvaluable"],
+    ),
+    (
+        "a construction that gives one feature two values",
+        "package P {\n\tattribute def S { attribute a; attribute b; }\n\tattribute s = new S(a = 1, a = 2);\n\tattribute t = new S(a = 1, b = 2);\n}\n",
+        &["validateConstructorExpressionNoDuplicateFeatureRedefinition"],
+    ),
+    (
+        "an end crossing a chain of three",
+        "package P {\n\tpart def D;\n\tpart def C { part q : D { part r : D; } }\n\tconnection def A { end x : D crosses y.q.r; end y : C; }\n}\n",
+        &["validateCrossSubsettingCrossedFeature"],
+    ),
 ];
 
 #[test]

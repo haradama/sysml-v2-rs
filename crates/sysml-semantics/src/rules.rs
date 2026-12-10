@@ -99,10 +99,7 @@ fn constraints() -> &'static [Constraint] {
             .iter()
             .chain(TYPINGS)
             .map(|rule| {
-                let defect = MISWRITTEN
-                    .iter()
-                    .chain(UNANSWERED.iter())
-                    .find(|(name, _)| *name == rule.name);
+                let defect = MISWRITTEN.iter().find(|(name, _)| *name == rule.name);
                 // Every constraint the specification states can be read
                 // once `closed` has repaired the one it writes with a word
                 // that is no operator, and
@@ -439,7 +436,71 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// feature has a featuring type, and with `canAccess` recursing up through
 /// a featuring type that is itself a feature. `part e :> A::b::c;` beside
 /// `b` reaches nothing, and is reported; `part e :> b.c;` is not.
-const MISREAD: [(&str, &str, &str); 9] = [
+///
+/// `validateRedefinitionFeaturingTypes` says in words that the redefining
+/// feature "must have at least one featuringType that is not also a
+/// featuringType of the redefinedFeature", and in OCL that the two sets
+/// are unequal, reading a `featuringTypes` no metaclass has. Neither holds
+/// of `FeatureChains.kerml`, where `redefinition b.f redefines b.a;` has
+/// both featured by `B` alone: a dotted operand is an anonymous `Feature`
+/// the relationship owns. It is run as the pilot runs it, which asks that
+/// the two differ and skips a redefinition owning the feature it
+/// redefines, and only of what a model writes.
+///
+/// `validateFunctionResultExpressionMembership` and its twin for an
+/// expression count the `membership`s, of which `Type::
+/// inheritedMembership` is a subset: "Only one (owned or inherited)
+/// result expression is allowed", as the pilot has it. [`Scope`] answers
+/// `membership` with the owned and the imported, which is what every
+/// other rule asking for it is about, so the inherited are named here.
+///
+/// `validateConstructorExpressionNoDuplicateFeatureRedefinition` selects
+/// the features whose `visibility` is public, which a feature has none
+/// of; `checkConstructorExpressionResultFeatureRedefinition` writes
+/// `owningMembership.visibility` of the same features.
+///
+/// `validateCrossSubsettingCrossedFeature` -- "The crossedFeature of a
+/// CrossSubsetting must have exactly two chainingFeatures. If the
+/// crossingFeature of the CrossSubsetting is one of two end Features,
+/// then the first chainingFeature must be the other" -- writes the two
+/// sentences with one `and` and a second `implies`, so a chain that is
+/// not of two was held to nothing.
+const MISREAD: [(&str, &str, &str); 14] = [
+    (
+        "validateFunctionResultExpressionMembership",
+        "membership->selectByKind",
+        "membership->union(inheritedMembership)->selectByKind",
+    ),
+    (
+        "validateExpressionResultExpressionMembership",
+        "membership->selectByKind",
+        "membership->union(inheritedMembership)->selectByKind",
+    ),
+    (
+        "validateConstructorExpressionNoDuplicateFeatureRedefinition",
+        "select(visibility =",
+        "select(owningMembership.visibility =",
+    ),
+    (
+        "validateCrossSubsettingCrossedFeature",
+        "chainingFeatures->size() = 2 and\n    endFeatures->size() = 2 implies \n        \
+         chainingFeatures->at(1) = endFeatures->excluding(crossingFeature)->at(1)",
+        "chainingFeatures->size() = 2 and\n    (endFeatures->size() = 2 implies \n        \
+         chainingFeatures->at(1) = endFeatures->excluding(crossingFeature)->at(1))",
+    ),
+    (
+        "validateRedefinitionFeaturingTypes",
+        REDEFINITION_FEATURING_TYPES,
+        "not isImplied and redefinedFeature <> null and redefinedFeature.owner <> self implies\n\
+         let redefining: Set(Type) =\n\
+             if redefiningFeature.isVariable then Set{redefiningFeature.owningType}\n\
+             else redefiningFeature.featuringType->asSet() endif in\n\
+         let redefined: Set(Type) =\n\
+             if redefinedFeature.isVariable then Set{redefinedFeature.owningType}\n\
+             else redefinedFeature.featuringType->asSet() endif in\n\
+         not (redefining->forAll(t | redefined->includes(t)) and\n\
+              redefined->forAll(t | redefining->includes(t)))",
+    ),
     (
         "validateSubsettingFeaturingTypes",
         "subsettingFeature.canAccess(subsettedFeature)",
@@ -497,8 +558,23 @@ const MISREAD: [(&str, &str, &str); 9] = [
     ),
 ];
 
-/// A constraint asked of less than it is written of, because the
-/// specification's own models break the rest of it.
+/// What the specification writes of the featuring types of a redefinition.
+const REDEFINITION_FEATURING_TYPES: &str = "let anythingType: Type =
+    redefiningFeature.resolveGlobal('Base::Anything').modelElement.oclAsType(Type) in 
+-- Including \"Anything\" accounts for implicit featuringType of Features
+-- with no explicit featuringType.
+let redefiningFeaturingTypes: Set(Type) =
+    if redefiningFeature.isVariable then Set{redefiningFeature.owningType}
+    else redefiningFeature.featuringTypes->asSet()->including(anythingType) 
+    endif in
+let redefinedFeaturingTypes: Set(Type) =
+    if redefinedFeature.isVariable then Set{redefinedFeature.owningType}
+    else redefinedFeature.featuringTypes->asSet()->including(anythingType)
+    endif in
+redefiningFeaturingTypes <> redefinedFeaturingType";
+
+/// Constraints asked of less than they are written of, because the
+/// specification's own models break the rest of them.
 ///
 /// `validateFeatureEndMultiplicity` -- "if a Feature has isEnd = true,
 /// then it must have multiplicity 1..1" -- is `isEnd implies
@@ -529,11 +605,42 @@ const MISREAD: [(&str, &str, &str); 9] = [
 /// doubt: `end feature e : C [2];` is reported. An end that only
 /// inherits its count is left unasked. Taking the entry out asks the
 /// constraint as it is written.
-const NARROWED: [(&str, &str, &str); 1] = [(
-    "validateFeatureEndMultiplicity",
-    "isEnd implies",
-    "isEnd and multiplicity <> null implies",
-)];
+///
+/// `validateTriggerInvocationExpressionAfterArgument` holds `after
+/// 10[SI::s]` to coming to a scalar quantity measured in a duration unit.
+/// The operator table sends `[` to `BaseFunctions::'['`, which is abstract
+/// and returns `Anything`. The library does declare a `[` returning a
+/// `ScalarQuantityValue`, but nothing selects it: the table names the base
+/// function alone, and the pilot implementation looks in `BaseFunctions`,
+/// `DataFunctions` and `ControlFunctions` and nowhere else. All three of
+/// the corpus's trigger invocations come out typed by `Base::Anything`.
+/// Answering would take working out the quantity from the unit, which no
+/// part of the specification states. A literal has no unit, so `after 10`
+/// and `after true` are reported and the rest is not asked.
+const NARROWED: [(&str, &str, &str); 2] = [
+    (
+        "validateFeatureEndMultiplicity",
+        "isEnd implies",
+        "isEnd and multiplicity <> null implies",
+    ),
+    (
+        "validateTriggerInvocationExpressionAfterArgument",
+        AFTER_ARGUMENT,
+        "not argument->exists(oclIsKindOf(LiteralExpression))",
+    ),
+];
+
+/// What the specification asks of what an `after` waits for, beyond there
+/// being such a thing.
+const AFTER_ARGUMENT: &str =
+    "argument->at(1).result.specializesFromLibrary('Quantities::ScalarQuantityValue') and
+    let mRef : Element = 
+        resolveGlobal('Quantities::TensorQuantityValue::mRef').ownedMemberElement in
+    argument->at(1).result.feature->
+        select(ownedRedefinition.redefinedFeature->
+           closure(ownedRedefinition.redefinedFeature)->
+           includes(mRef))->
+        exists(specializesFromLibrary('ISQBase::DurationUnit'))";
 
 /// The specification's OCL for one of its rules, with what it leaves
 /// open closed and what it misreads read as its words say.
@@ -581,43 +688,25 @@ fn closed(name: &str, ocl: &'static str) -> std::borrow::Cow<'static, str> {
 /// one of them. The pilot implementation runs none of these four and
 /// records an issue of its own, SYSML21-306.
 ///
-/// `validateRedefinitionFeaturingTypes` says in words that the redefining
-/// feature "must have at least one featuringType that is not also a
-/// featuringType of the redefinedFeature", and in OCL that the two sets
-/// are unequal, which is not the same thing. Neither holds of
-/// `FeatureChains.kerml`, where `redefinition b.f redefines b.a;` has both
-/// featured by `B` alone. The pilot reads the OCL the same way and is
-/// saved by a guard the metamodel does not state -- it skips a
-/// redefinition owning the feature it redefines -- which is exactly this
-/// case: in the published abstract syntax a dotted operand is an anonymous
-/// `Feature` owned by the relationship, carrying the steps as
-/// `FeatureChaining`. This model stands the chain up the same way, so both
-/// ends are owned by the redefinition and featured by nothing. The OCL as
-/// written has no such guard, and reports this one of the corpus's.
-///
 /// `validateMultiplicityRangeBoundResultTypes` holds every bound to coming
 /// to a `ScalarValues::Integer`, and `[nCauses]` counts with an attribute
 /// the notation gives no type. Some of the corpus's ranges are
 /// written that way, the standard library's own among them. The pilot does
 /// not run the OCL at all: `checkMultiplicityRange` carries "TODO: Correct
 /// validateMultiplicityBoundResults OCL from KERML-199" and asks instead
-/// whether the bound evaluates to an integer.
+/// whether the bound evaluates to an integer. A literal
+/// would be in no doubt, and the builder makes none of `[1.5]`: it stands
+/// up a reference to something of that name.
 ///
 /// Running any of these would report a violation of a sound model, so what
 /// they are is said instead. The two the OCL subset cannot parse are
 /// pinned in `ocl.rs` alongside.
-const MISWRITTEN: [(&str, &str); 4] = [
+const MISWRITTEN: [(&str, &str); 3] = [
     (
         "validateMultiplicityRangeBoundResultTypes",
         "a bound written as a name comes to whatever that name is typed by, and the notation \
          types none of them; the pilot implementation does not run this OCL either, against \
          KERML-199",
-    ),
-    (
-        "validateRedefinitionFeaturingTypes",
-        "the OCL asks for two sets of featuring types to differ where the constraint asks for \
-         one the redefining feature has and the redefined one has not, and neither holds of a \
-         redefinition between two features of the same type",
     ),
     (
         "validateMergeNodeIncomingSuccessions",
@@ -634,28 +723,6 @@ const MISWRITTEN: [(&str, &str); 4] = [
          succession",
     ),
 ];
-
-/// The one constraint this model cannot answer, because answering it means
-/// working out what an expression comes to.
-///
-/// `validateTriggerInvocationExpressionAfterArgument` holds `after
-/// 10[SI::s]` to coming to a scalar quantity measured in a duration unit.
-/// The operator table sends `[` to `BaseFunctions::'['`, which is abstract
-/// and returns `Anything`. The library does declare a `[` returning a
-/// `ScalarQuantityValue`, but nothing selects it: the table names the base
-/// function alone, and the pilot implementation looks in `BaseFunctions`,
-/// `DataFunctions` and `ControlFunctions` and nowhere else. All three of
-/// the corpus's trigger invocations come out typed by `Base::Anything`.
-/// Answering would take working out the quantity from the unit, which no
-/// part of the specification states.
-///
-/// This is not the specification getting something wrong; it is this model
-/// not carrying what it would take to answer.
-const UNANSWERED: [(&str, &str); 1] = [(
-    "validateTriggerInvocationExpressionAfterArgument",
-    "what an `after` waits for must come to a scalar quantity measured in a duration unit, \
-         and this model does not work out what an expression comes to",
-)];
 
 /// A row of [`TYPINGS`]: every type a `$metaclass` is written with is a
 /// `$kind`, unless the element is one of the `$but`.
@@ -1903,6 +1970,11 @@ impl Scope<'_> {
                 crate::evaluable_at_model_level(&self.ws.qualified_name_of(elem))
             {
                 return Val::Bool(evaluable);
+            }
+            // The functions that are so are the Kernel Function Library's:
+            // one a model declares is not, whatever it comes to.
+            if !self.ws.in_library(elem) {
+                return Val::Bool(false);
             }
         }
         // A connector's ends are what its operands resolved to, and an
@@ -3515,12 +3587,11 @@ fn meant(written: &str) -> &str {
 /// A function has one result parameter, a requirement one subject, a
 /// case one objective, a view one rendering. A type may have any number
 /// of variants or state subactions, so those say nothing about what is
-/// replaced.
+/// replaced. A result expression redefines nothing, and one beside an
+/// inherited one is two.
 fn role_of_one(ws: &Workspace, member: ElementId) -> Option<Role> {
     match ws.model().member_role(member) {
-        Some(
-            role @ (Role::Return | Role::Result | Role::Subject | Role::Objective | Role::Render),
-        ) => Some(role),
+        Some(role @ (Role::Return | Role::Subject | Role::Objective | Role::Render)) => Some(role),
         _ => None,
     }
 }
@@ -4037,9 +4108,8 @@ mod tests {
     /// `Function::isModelLevelEvaluable` is derived and the metamodel
     /// gives no derivation for it, so it is read from the operator
     /// table the specification tabulates it in -- by qualified name,
-    /// which is what the library declares each symbol under. A
-    /// function the table does not name leaves the flag unanswered
-    /// rather than saying no: the model holds nothing either way.
+    /// which is what the library declares each symbol under. "For all
+    /// other Functions it is false", one a model declares among them.
     #[test]
     fn only_the_functions_the_operator_table_names_answer_whether_they_evaluate() {
         let (mut ws, plus) = about_kerml(
@@ -4054,7 +4124,7 @@ mod tests {
         assert_eq!(ws.judge("isModelLevelEvaluable", complement), Some(false));
 
         let (mut ws, own) = about_kerml("package K {\n\tfunction F;\n}\n", "F");
-        assert_eq!(ws.judge("isModelLevelEvaluable", own), None);
+        assert_eq!(ws.judge("isModelLevelEvaluable", own), Some(false));
     }
 
     /// The ends the metamodel gives to an association rather than to
@@ -5526,7 +5596,7 @@ mod tests {
         // carrying what they are rather than a model's answer
         let named: Vec<&str> = checked.unevaluated.iter().map(|(name, _)| *name).collect();
         assert!(
-            named.contains(&"validateRedefinitionFeaturingTypes"),
+            named.contains(&"validateMergeNodeIncomingSuccessions"),
             "{named:?}"
         );
         // and every reason says what could not be answered

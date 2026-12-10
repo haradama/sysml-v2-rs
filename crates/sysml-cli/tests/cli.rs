@@ -726,6 +726,21 @@ fn check_answers_for_the_constraints_the_specification_states() {
     );
     assert_eq!(json["violations"][0]["line"], 3);
     assert!(json["rules"]["held"].as_u64().unwrap() > 0, "{json}");
+    // and which were not asked, which the text counts
+    let unevaluated = json["rules"]["unevaluated_rules"].as_array().unwrap();
+    assert_eq!(json["rules"]["unevaluated"], unevaluated.len(), "{json}");
+    assert!(
+        unevaluated.iter().any(|it| {
+            it["rule"] == "validateMergeNodeIncomingSuccessions" && it["why"].is_string()
+        }),
+        "{json}"
+    );
+    let partly = json["rules"]["partly_rules"].as_array().unwrap();
+    assert_eq!(json["rules"]["partly"], partly.len(), "{json}");
+    assert!(
+        stdout.contains(&format!("{} not evaluated)", unevaluated.len())),
+        "{stdout}"
+    );
 
     // the same model, put where it belongs, holds
     let right = write(

@@ -2370,9 +2370,10 @@ fn check(paths: &[PathBuf], show: usize, format: Format, bare: bool) -> ExitCode
     // syntax, and they are written against the library besides -- is
     // `diagnose`'s to decide, so the three front ends cannot drift apart.
     //
-    // `unevaluated` counts the constraints this toolchain refuses to run,
-    // which says something about the toolchain and nothing about the model,
-    // so the text report leaves it out and the JSON carries it.
+    // `unevaluated` are the constraints this toolchain cannot run, which
+    // says something about the toolchain and nothing about the model --
+    // and what a reader of "0 violation(s)" has to know, so the text
+    // report counts them and the JSON names them.
     let checked = &diagnosed.rules;
     // A zero read out of a model nothing was asked of is a clean bill
     // the check never gave, so the text report leaves the sentence out
@@ -2504,6 +2505,18 @@ fn check(paths: &[PathBuf], show: usize, format: Format, bare: bool) -> ExitCode
                 "held": checked.held.len(),
                 "partly": checked.partly.len(),
                 "unevaluated": checked.unevaluated.len(),
+                "unevaluated_rules": checked
+                    .unevaluated
+                    .iter()
+                    .map(|(rule, why)| serde_json::json!({ "rule": rule, "why": why }))
+                    .collect::<Vec<_>>(),
+                "partly_rules": checked
+                    .partly
+                    .iter()
+                    .map(|(rule, elements, why)| {
+                        serde_json::json!({ "rule": rule, "elements": elements, "why": why })
+                    })
+                    .collect::<Vec<_>>(),
             },
         }));
         return if sound {
@@ -2523,9 +2536,11 @@ fn check(paths: &[PathBuf], show: usize, format: Format, bare: bool) -> ExitCode
     // A constraint some elements could not answer was not checked of
     // them, and saying "checked" of it would claim a check that was not
     // made: it is counted apart.
-    let partly = match checked.partly.len() {
-        0 => String::new(),
-        n => format!(" ({n} more only in part)"),
+    let partly = match (checked.partly.len(), checked.unevaluated.len()) {
+        (0, 0) => String::new(),
+        (n, 0) => format!(" ({n} more only in part)"),
+        (0, m) => format!(" ({m} not evaluated)"),
+        (n, m) => format!(" ({n} more only in part, {m} not evaluated)"),
     };
     match askable {
         true => outln!(
