@@ -440,7 +440,7 @@ impl<'a> Generator<'a> {
             // writes three, and none of them is the name of the state
             // definition itself
             let claims = match self.shapes[&def] {
-                Shape::StateMachine if self.model.flag(def, "isParallel") => Vec::new(),
+                Shape::StateMachine if self.parallel(def) => Vec::new(),
                 Shape::StateMachine => vec![
                     (true, format!("{name}State")),
                     (true, format!("{name}Event")),

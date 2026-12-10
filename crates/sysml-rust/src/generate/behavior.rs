@@ -38,39 +38,42 @@ impl<'a> Generator<'a> {
         let name = type_ident(model.name(def).expect("collected named"));
         // a state of `parallel` states is in all of them at once, which
         // an enum of them -- in one at a time -- says the opposite of
-        if model.flag(def, "isParallel") {
+        if self.parallel(def) {
             let why = "its states are parallel, and a machine here is in one state at a time";
             self.open(OpenKind::Skipped, name.clone(), None, why);
             writeln!(out, "\n// not generated: state def `{name}` -- {why}").unwrap();
             return;
         }
-        let states: Vec<(ElementId, &str)> = model
-            .owned(def)
-            .iter()
-            .filter_map(|&child| {
-                (model.kind(child) == ElementKind::StateUsage)
-                    .then(|| model.name(child).map(|n| (child, n)))
-                    .flatten()
-            })
-            .collect();
-        let mut transitions: Vec<Transition> = model
-            .owned(def)
-            .iter()
-            .filter_map(|&child| self.transition(child, &states, None))
-            .collect();
+        let states = self.machine_states(def);
+        let mut unsaid = self.unsaid_of_machine(def, &states);
+        let mut transitions: Vec<Transition> = Vec::new();
+        for child in self.members(def) {
+            if model.kind(child) != ElementKind::TransitionUsage {
+                continue;
+            }
+            match self.transition(child, &states, None) {
+                Some(transition) => transitions.push(transition),
+                // one to `done`, for one: the machine has no state to be
+                // in once it is finished
+                None => unsaid.push(format!(
+                    "{} -- an end of it is no state of this machine",
+                    self.transition_shown(child)
+                )),
+            }
+        }
         // a transition written inside a state -- `state a { accept go
         // then b; }` -- names only where it goes, and leaves from the
         // state it is written in: a row of the table like any other
         let mut unplaced: Vec<&str> = Vec::new();
         for &(state, state_name) in &states {
-            for &child in model.owned(state) {
+            for child in self.state_members(state) {
                 let kind = model.kind(child);
                 if kind == ElementKind::TransitionUsage {
                     match self.transition(child, &states, Some(state_name)) {
                         Some(transition) => transitions.push(transition),
                         None => unplaced.push(state_name),
                     }
-                } else if kind == ElementKind::SuccessionAsUsage {
+                } else if kind == ElementKind::SuccessionAsUsage && !self.leaves_entry(child) {
                     unplaced.push(state_name);
                 }
             }
@@ -93,6 +96,9 @@ impl<'a> Generator<'a> {
             }
             transition.event = type_ident(&camel(&name));
             transition.name = name;
+        }
+        for transition in &transitions {
+            unsaid.extend(self.unsaid_of_trigger(transition));
         }
 
         writeln!(out).unwrap();
@@ -117,6 +123,11 @@ impl<'a> Generator<'a> {
             )
             .unwrap();
         }
+        // and so is everything else it says that the table does not hold
+        for why in unsaid {
+            writeln!(out, "// not generated: {why}").unwrap();
+            self.open(OpenKind::Skipped, name.clone(), None, why);
+        }
         writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]").unwrap();
         // a state's name is written into an enum, so it goes through
         // the same mangling a type name does: `'red light'` is a state
@@ -135,12 +146,23 @@ impl<'a> Generator<'a> {
         // where the machine starts is what the model says it enters --
         // `entry; then b;` -- and only where it says nothing is it the
         // first state declared
-        let entered = initial_state(model, model.owned(def))
-            .and_then(|state| states.iter().find(|(id, _)| *id == state));
+        let entered = self
+            .machine_levels(def)
+            .into_iter()
+            .find_map(|level| initial_state(model, model.owned(level)))
+            .and_then(|state| states.iter().find(|(id, _)| redefines(model, *id, state)));
         if let Some((_, first)) = entered.or(states.first()) {
             writeln!(out, "\nimpl {name}State {{").unwrap();
             let said = if entered.is_some() {
-                format!("The state the definition enters first: `entry; then {first};`.")
+                let levels = self.machine_levels(def);
+                let written = levels.iter().any(|&level| {
+                    model
+                        .owned(level)
+                        .iter()
+                        .any(|&child| model.member_role(child) == Some(Role::Entry))
+                });
+                let from = if written { "entry;" } else { "first start" };
+                format!("The state the definition enters first: `{from} then {first};`.")
             } else {
                 "The first state the definition declares.".to_string()
             };
@@ -161,6 +183,9 @@ impl<'a> Generator<'a> {
             .collect();
         writeln!(out, "pub enum {name}Event {{").unwrap();
         for (transition, event) in transitions.iter().zip(&events) {
+            if let Some(accepted) = self.accepted_unnamed(transition) {
+                writeln!(out, "    /// SysML: `accept {accepted}`.").unwrap();
+            }
             match &transition.payload {
                 Some((_, ty)) => writeln!(out, "    {event}({ty}),").unwrap(),
                 None => writeln!(out, "    {event},").unwrap(),
@@ -251,9 +276,12 @@ impl<'a> Generator<'a> {
                 writeln!(out, "    fn effect_{hook}(&mut self{payload}) {{}}").unwrap();
             }
         }
-        for (_, state) in &states {
+        for (id, state) in &states {
             let hook = state_hook(state);
+            // what the model says is done there is the hook's to do
+            self.hook_doc(*id, Role::Entry, "entry", out);
             writeln!(out, "    fn on_entry_{hook}(&mut self) {{}}").unwrap();
+            self.hook_doc(*id, Role::Exit, "exit", out);
             writeln!(out, "    fn on_exit_{hook}(&mut self) {{}}").unwrap();
         }
         writeln!(out, "}}").unwrap();
@@ -331,6 +359,232 @@ impl<'a> Generator<'a> {
         writeln!(out, "    }}").unwrap();
         writeln!(out, "}}").unwrap();
     }
+    /// A state definition and the generals the model wrote for it, nearest
+    /// first: a machine is in the states it inherits as much as in those
+    /// it declares.
+    fn machine_levels(&self, def: ElementId) -> Vec<ElementId> {
+        let mut levels = vec![def];
+        let mut at = 0;
+        while at < levels.len() {
+            for general in self.model_generals(levels[at]) {
+                if !levels.contains(&general) {
+                    levels.push(general);
+                }
+            }
+            at += 1;
+        }
+        levels
+    }
+    /// Whether a state definition, or one it inherits its states from, has
+    /// it in all of them at once.
+    pub(crate) fn parallel(&self, def: ElementId) -> bool {
+        self.machine_levels(def)
+            .into_iter()
+            .any(|level| self.model.flag(level, "isParallel"))
+    }
+    /// The states of a machine, its own first and then those it inherits.
+    fn machine_states(&self, def: ElementId) -> Vec<(ElementId, &'a str)> {
+        let model: &'a Model = self.model;
+        self.members(def)
+            .into_iter()
+            .filter(|&child| model.kind(child) == ElementKind::StateUsage)
+            .filter_map(|child| Some((child, model.effective_name(child)?)))
+            .collect()
+    }
+    /// What is written inside a state, or inside one it redefines.
+    fn state_members(&self, state: ElementId) -> Vec<ElementId> {
+        lineage_of(self.model, state)
+            .into_iter()
+            .flat_map(|level| self.model.owned(level).iter().copied())
+            .collect()
+    }
+    /// Whether a succession is the one out of an `entry` -- `entry; then
+    /// idle;` -- or out of `start`, which says where a machine starts.
+    fn leaves_entry(&self, succession: ElementId) -> bool {
+        let model = self.model;
+        model
+            .owned(succession)
+            .iter()
+            .filter(|&&end| crate::connector_end(model, end))
+            .find_map(|&end| sysml_model::end_reaches(model, end).last().copied())
+            .is_some_and(|from| starts(model, from))
+    }
+    /// What an `entry`, a `do` or an `exit` does, for saying so -- nothing
+    /// where it does nothing, as `entry;` only marks a place.
+    fn done_by(&self, action: ElementId) -> Option<String> {
+        let model = self.model;
+        if let Some(name) = model.effective_name(action) {
+            return Some(format!("`{name}`"));
+        }
+        if let Some(name) = model.type_of(action).and_then(|ty| model.name(ty)) {
+            return Some(format!("`{name}`"));
+        }
+        let says = model
+            .owned(action)
+            .iter()
+            .any(|&child| !model.flag(child, "isImplied"));
+        (says || model.kind(action) != ElementKind::ActionUsage)
+            .then(|| "what the model writes there".to_string())
+    }
+    /// What the model says a state does on its way in or out, over the hook
+    /// that is to do it.
+    fn hook_doc(&self, state: ElementId, role: Role, word: &str, out: &mut String) {
+        for child in self.state_members(state) {
+            if self.model.member_role(child) == Some(role) {
+                if let Some(done) = self.done_by(child) {
+                    writeln!(out, "    /// SysML: `{word}` performs {done}.").unwrap();
+                }
+            }
+        }
+    }
+    /// A transition no row stands for, as it is referred to.
+    fn transition_shown(&self, usage: ElementId) -> String {
+        let model = self.model;
+        if let Some(name) = model.name(usage) {
+            return format!("transition `{name}`");
+        }
+        let relates = model
+            .owned(usage)
+            .iter()
+            .copied()
+            .find(|&child| model.kind(child).is_a(ElementKind::SuccessionAsUsage))
+            .unwrap_or(usage);
+        match self.ends_of(relates) {
+            Some(ends) => format!("the transition {ends}"),
+            None => "a transition".to_string(),
+        }
+    }
+    /// What a machine says besides its states and transitions, which its
+    /// table has no place for.
+    fn unsaid_of_machine(&self, def: ElementId, states: &[(ElementId, &str)]) -> Vec<String> {
+        let model = self.model;
+        let mut unsaid = Vec::new();
+        for level in self.machine_levels(def) {
+            for &child in model.owned(level) {
+                let role = match model.member_role(child) {
+                    Some(Role::Entry) => "entry",
+                    Some(Role::Do) => "do",
+                    Some(Role::Exit) => "exit",
+                    _ => {
+                        if model.kind(child).is_a(ElementKind::SuccessionAsUsage)
+                            && !self.leaves_entry(child)
+                        {
+                            unsaid.push(match self.ends_of(child) {
+                                Some(ends) => format!(
+                                    "the succession {ends} -- only a transition is a row of \
+                                     the table"
+                                ),
+                                None => "a succession -- only a transition is a row of the \
+                                         table"
+                                    .to_string(),
+                            });
+                        }
+                        continue;
+                    }
+                };
+                if let Some(done) = self.done_by(child) {
+                    unsaid.push(format!(
+                        "the machine's own `{role}`, {done} -- nothing runs it here"
+                    ));
+                }
+            }
+        }
+        for &(state, name) in states {
+            let mut nested = false;
+            for child in self.state_members(state) {
+                if model.member_role(child) == Some(Role::Do) {
+                    if let Some(done) = self.done_by(child) {
+                        unsaid.push(format!(
+                            "the `do` of state `{name}`, {done} -- nothing runs it here"
+                        ));
+                    }
+                }
+                nested |= model.kind(child) == ElementKind::StateUsage;
+            }
+            if nested {
+                unsaid.push(format!(
+                    "the states inside state `{name}` -- the machine is in `{name}`, and not \
+                     in which of them"
+                ));
+            }
+            let typed = lineage_of(model, state)
+                .into_iter()
+                .find_map(|it| model.type_of(it))
+                .and_then(|ty| model.name(ty));
+            if let Some(typed) = typed {
+                unsaid.push(format!(
+                    "the states of `{typed}`, which state `{name}` is one of -- the machine \
+                     is in `{name}`, and not in which of them"
+                ));
+            }
+        }
+        unsaid
+    }
+    /// The type of what a transition accepts and calls nothing: `accept
+    /// Msg` waits for a `Msg`, which no guard or effect can then read, and
+    /// its event is as bare as a signal.
+    fn accepted_unnamed(&self, transition: &Transition) -> Option<&str> {
+        let model = self.model;
+        let Some(Value::RefList(triggers)) = model.get(transition.usage, "triggerAction") else {
+            return None;
+        };
+        let waits = sysml_model::payload_parameter(model, *triggers.first()?)?;
+        model
+            .type_of(waits)
+            .filter(|_| model.name(waits).is_none())
+            .and_then(|ty| model.name(ty))
+    }
+    /// What the trigger of a transition says that its event does not: when
+    /// a time or a change happens is for whoever steps the machine.
+    fn unsaid_of_trigger(&self, transition: &Transition) -> Vec<String> {
+        let model = self.model;
+        let mut unsaid = Vec::new();
+        let Some(Value::RefList(triggers)) = model.get(transition.usage, "triggerAction") else {
+            return unsaid;
+        };
+        let shown = transition.shown();
+        for &accept in triggers {
+            let parameters: Vec<ElementId> = model
+                .owned(accept)
+                .iter()
+                .copied()
+                .filter(|&child| model.maybe(child, "direction").is_some())
+                .collect();
+            let Some(&waits) = parameters.first() else {
+                continue;
+            };
+            match crate::plan::event(model, waits) {
+                Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
+                    "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
+                     says when",
+                    on_one_line(&expression.unwrap_or_default())
+                )),
+                // what `accept Msg` waits for the model calls nothing, so
+                // nothing reads it, and the event says so where it is
+                _ if transition.payload.is_none() && model.name(waits).is_some() => {
+                    if let Some(ty) = model.type_of(waits).and_then(|ty| model.name(ty)) {
+                        unsaid.push(format!(
+                            "what {shown} accepts, a `{ty}` -- no Rust type for its SysML type"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            for &port in &parameters[1..] {
+                if let Some(via) = sysml_model::declared_value(model, port) {
+                    let via = match via {
+                        sysml_model::Declared::Text(text) => format!(", `{}`", on_one_line(&text)),
+                        sysml_model::Declared::Literal(_) => String::new(),
+                    };
+                    unsaid.push(format!(
+                        "what {shown} accepts through{via} -- the event says nothing of \
+                         where it came from"
+                    ));
+                }
+            }
+        }
+        unsaid
+    }
     /// One transition of a state machine, when both its ends are states
     /// of the machine.
     /// One row of the table; `inside` is the state whose body the
@@ -365,7 +619,7 @@ impl<'a> Generator<'a> {
         let state_name = |id: ElementId| {
             states
                 .iter()
-                .find(|(state, _)| *state == id)
+                .find(|(state, _)| redefines(model, *state, id))
                 .map(|(_, n)| (*n).to_string())
         };
         let (source, target) = match (ends.as_slice(), inside) {
@@ -718,19 +972,15 @@ impl<'a> Generator<'a> {
     /// Whether the machine a `state` usage names declares a state to
     /// start in.
     pub(crate) fn state_starts(&self, usage: ElementId) -> bool {
-        self.model.type_of(usage).is_some_and(|def| {
-            self.model.owned(def).iter().any(|&child| {
-                self.model.kind(child) == ElementKind::StateUsage
-                    && self.model.name(child).is_some()
-            })
-        })
+        self.model
+            .type_of(usage)
+            .is_some_and(|def| !self.machine_states(def).is_empty())
     }
     /// A `state` usage of a part: the state its machine is in, as the
     /// generated enum, under the name the model gave the usage.
     pub(crate) fn state_field(&self, usage: ElementId) -> Option<(String, String)> {
         let def = self.model.type_of(usage)?;
-        if self.shapes.get(&def) != Some(&Shape::StateMachine) || self.model.flag(def, "isParallel")
-        {
+        if self.shapes.get(&def) != Some(&Shape::StateMachine) || self.parallel(def) {
             return None;
         }
         let name = self.model.name(usage)?.to_string();

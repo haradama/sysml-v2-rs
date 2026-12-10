@@ -636,3 +636,25 @@ fn a_long_chain_of_generals_is_planned_once() {
         begun.elapsed()
     );
 }
+
+/// `first start then b;` says where a machine starts as `entry; then b;`
+/// does: `start` is what every action starts with.
+#[test]
+fn a_machine_starts_where_start_leads() {
+    let text = "package P { state def S { first start then b; state a; state b; } }";
+    let generated = rust_of(text);
+    assert!(
+        generated
+            .rust
+            .contains("enters first: `first start then b;`."),
+        "{}",
+        generated.rust
+    );
+    assert!(generated.rust.contains("SState::B\n"), "{}", generated.rust);
+    assert!(
+        !generated.rust.contains("not generated"),
+        "{}",
+        generated.rust
+    );
+    assert_eq!(plan_of(text).definitions[0].initial.as_deref(), Some("b"));
+}

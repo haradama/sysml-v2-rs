@@ -3077,6 +3077,107 @@ fn references_that_lead_back_to_each_other_are_no_field() {
     ));
 }
 
+/// A machine is in the states it inherits as much as in those it declares:
+/// they and their transitions were left out, the machine's own transition
+/// between an inherited state and one of its own with them.
+#[test]
+fn a_machine_has_the_states_it_inherits() {
+    let rust = generate(
+        "package S {\n\
+         \titem def Msg;\n\
+         \tstate def Base { entry; then idle; state idle { accept m : Msg then busy; }\n\
+         \t\tstate busy; transition back first busy then idle; }\n\
+         \tstate def Sub :> Base { state extra; state :>> busy { accept m : Msg then extra; }\n\
+         \t\ttransition on first idle accept m : Msg then extra; }\n\
+         \tstate def Own :> Base { entry; then last; state last; }\n\
+         \tstate def Both parallel { state a; }\n\
+         \tstate def Below :> Both;\n\
+         \tpart def P { state s : Sub; state b : Below; }\n\
+         }\n",
+    )
+    .unwrap();
+    for says in [
+        "pub enum SubState {\n    Extra,\n    Busy,\n    Idle,\n}",
+        "        SubState::Idle\n",
+        "(SubState::Busy, SubEvent::Back)",
+        "(SubState::Idle, SubEvent::IdleToBusy(_))",
+        "(SubState::Idle, SubEvent::On(_))",
+        "(SubState::Busy, SubEvent::BusyToExtra(_))",
+        "        OwnState::Last\n",
+        "// not generated: state def `Below` -- its states are parallel",
+        "// not generated: state `b`",
+        "s: SubState::initial(),",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    compiles(&rust);
+}
+
+/// What a state definition says and no row of the table holds: each was
+/// left out with nothing said.
+#[test]
+fn what_a_machine_s_table_cannot_hold_is_said() {
+    let generated = generated(
+        "package S {\n\
+         \titem def Msg; action def Act; abstract part def Any; part def Pd;\n\
+         \tstate def T { state z; }\n\
+         \tstate def M {\n\
+         \t\tentry action start : Act; then a; do action watch; exit;\n\
+         \t\tin part p : Pd;\n\
+         \t\tstate a { entry action go : Act; do action turn { } exit leave; }\n\
+         \t\taction leave : Act;\n\
+         \t\tstate b { entry; then in1; state in1; }\n\
+         \t\tstate c : T;\n\
+         \t\tstate d { entry assign x := 1; attribute x; }\n\
+         \t\ttransition t1 first a accept Msg via p then b;\n\
+         \t\ttransition t2 first b accept after 5 then a;\n\
+         \t\ttransition t3 first b accept when true then a;\n\
+         \t\ttransition t4 first b accept x : Any then a;\n\
+         \t\ttransition t5 first a then finish;\n\
+         \t\ttransition first b then finish;\n\
+         \t\tsuccession a then b;\n\
+         \t\taction finish;\n\
+         \t}\n\
+         }\n",
+    );
+    let rust = &generated.rust;
+    for says in [
+        "the machine's own `entry`, `start` -- nothing runs it here",
+        "the machine's own `do`, `watch` -- nothing runs it here",
+        "the succession `a` -> `b` -- only a transition is a row of the table",
+        "the `do` of state `a`, `turn` -- nothing runs it here",
+        "the states inside state `b` -- the machine is in `b`",
+        "the states of `T`, which state `c` is one of",
+        "what `t1` accepts through, `p`",
+        "what `t2` waits for, `accept after 5`",
+        "what `t3` waits for, `accept when true`",
+        "what `t4` accepts, a `Any` -- no Rust type for its SysML type",
+        "transition `t5` -- an end of it is no state of this machine",
+        "the transition `b` -> `finish` -- an end of it is no state of this machine",
+    ] {
+        assert!(
+            rust.contains(&format!("// not generated: {says}")),
+            "{says}\n---\n{rust}"
+        );
+        assert!(
+            generated.open.iter().any(|it| it.why.contains(says)),
+            "{says}"
+        );
+    }
+    for says in [
+        "        MState::A\n",
+        "    /// SysML: `entry` performs `go`.\n    fn on_entry_a(",
+        "    /// SysML: `exit` performs `leave`.\n    fn on_exit_a(",
+        "    /// SysML: `entry` performs what the model writes there.\n    fn on_entry_d(",
+        "    /// SysML: `accept Msg`.\n    T1,\n",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    // `entry;` and `exit;` say nothing to say
+    assert!(!rust.contains("own `exit`"), "{rust}");
+    compiles(rust);
+}
+
 /// `enum def Level :> Integer { low = 1; high = 10; }` became `{ Low, High
 /// }`, and what either is worth was nowhere.
 #[test]
