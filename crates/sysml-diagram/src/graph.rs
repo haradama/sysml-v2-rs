@@ -190,6 +190,25 @@ pub struct Node {
     /// A view holding the parts but not what wires them together is
     /// half of `interconnection-view`, and the half that says less.
     pub links: Vec<Edge>,
+    /// The body of an `if` or a loop this one is drawn in, where it is
+    /// drawn inside one: `then-body`, `else-body` and `loop-body` are
+    /// compartments of their own, each titled with the word, and a step
+    /// under none of them does not say which branch runs it.
+    pub heading: Option<&'static str>,
+    /// How many lines of the view run on past this box's border to a part
+    /// drawn inside it (see [`Edge::inside`]), each of which is given a
+    /// band of its own under the row of parts.
+    pub doors: usize,
+}
+
+/// Where a line that crosses a box's border ends inside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inside {
+    /// Index into the [`Node::children`] of the box the line ends in.
+    pub child: usize,
+    /// The feature of that part the line attaches to, where it is not the
+    /// whole of it.
+    pub port: Option<String>,
 }
 
 /// The `start` and `done` every action and state inherits, drawn as the
@@ -235,6 +254,8 @@ impl EndsOfFlow {
                     shape: Shape::Box,
                     children: Vec::new(),
                     links: Vec::new(),
+                    heading: None,
+                    doors: 0,
                 });
                 nodes.len() - 1
             }));
@@ -309,6 +330,8 @@ fn initial_node(element: ElementId) -> Node {
         shape: Shape::Initial,
         children: Vec::new(),
         links: Vec::new(),
+        heading: None,
+        doors: 0,
     }
 }
 
@@ -722,6 +745,11 @@ pub struct Edge {
     /// then a box inside that package, there for a reader that follows
     /// only boxes.
     pub frames: (Option<usize>, Option<usize>),
+    /// Where an end is a part drawn inside `from` or `to` rather than the
+    /// box itself: `transition first a then b.c;` ends at the `c` inside
+    /// `b`, and a transition `b` declares may leave one of its own states
+    /// for a state beside it. `ends` then names nothing at that end.
+    pub inside: (Option<Inside>, Option<Inside>),
     /// A name for the relationship itself, drawn beside the line. Only a
     /// transition carries one: `transition subscribing first ... then ...`.
     pub label: Option<String>,
@@ -830,6 +858,8 @@ pub fn definition_diagram_with_imports(
                 shape: Shape::Box,
                 children: Vec::new(),
                 links: Vec::new(),
+                heading: None,
+                doors: 0,
             });
         }
     }
@@ -871,6 +901,8 @@ pub fn definition_diagram_with_imports(
                 shape: shape_of(model.kind(id)),
                 children: Vec::new(),
                 links: Vec::new(),
+                heading: None,
+                doors: 0,
             });
         }
     }
@@ -912,6 +944,7 @@ pub fn definition_diagram_with_imports(
                     relation: feature_membership(model, node.id).unwrap_or(Relation::Composition),
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: None,
                 });
@@ -927,6 +960,7 @@ pub fn definition_diagram_with_imports(
                     relation: Relation::Definition,
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: None,
                 };
@@ -960,6 +994,7 @@ pub fn definition_diagram_with_imports(
                 relation: Relation::Specialization,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (None, None),
                 label: None,
             };
@@ -976,6 +1011,7 @@ pub fn definition_diagram_with_imports(
                 relation: Relation::Membership,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (None, None),
                 label: None,
             });
@@ -995,6 +1031,7 @@ pub fn definition_diagram_with_imports(
                     relation: Relation::Connection,
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: Some(format!("{}{}", end.role, end.adornment)),
                 });
@@ -1072,6 +1109,7 @@ pub fn definition_diagram_with_imports(
                     (end_role(first), end_role(second))
                 },
                 frames: (None, None),
+                inside: (None, None),
                 ends: if directed {
                     (None, None)
                 } else {
@@ -1101,6 +1139,7 @@ pub fn definition_diagram_with_imports(
                 relation: Relation::Verify,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (None, None),
                 label: Some(keyworded("verify", None)),
             });
@@ -1276,6 +1315,7 @@ fn imports_of(
             },
             roles: (None, None),
             frames: (from.1, to.1),
+            inside: (None, None),
             ends: (None, None),
             label: Some(label),
         };
@@ -1594,6 +1634,10 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         let children = nested_parts(model, child);
         let links = links_between(model, child, &children);
         let mut features = features_with_type(model, child);
+        // what an action written in place does is already its label
+        if in_place {
+            features.retain(|(label, _)| *label != EXPRESSION);
+        }
         // whatever became a box inside is not also a compartment line
         let nested: HashSet<&str> = children
             .iter()
@@ -1612,9 +1656,16 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             shape: shape_of(model.kind(child)),
             children,
             links,
+            heading: None,
+            doors: 0,
         });
     }
 
+    // which part drawn inside each box an end may run on to
+    let within: Vec<HashMap<ElementId, usize>> = nodes
+        .iter()
+        .map(|node| boxes_inside(model, node.id, &node.children))
+        .collect();
     let mut edges = Vec::new();
     specializations_of(model, &members, &index, &mut edges);
     // `action A1; then J;` continues from whatever came before it, so a
@@ -1663,6 +1714,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                             relation: flow_relation(model, child),
                             roles: (None, None),
                             frames: (None, None),
+                            inside: (None, None),
                             ends: (None, None),
                             label: None,
                         });
@@ -1722,9 +1774,25 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             // was never handled. Anything else joining a box to itself is
             // a box standing for two declarations that redefine one
             // another, which is no line to draw.
-            if from == to && !model.kind(child).is_a(ElementKind::TransitionUsage) {
+            let inside = (
+                part_inside(&within, from, first, directed),
+                part_inside(&within, to, second, directed),
+            );
+            if from == to
+                && inside == (None, None)
+                && !model.kind(child).is_a(ElementKind::TransitionUsage)
+            {
                 continue;
             }
+            // an end that runs on to the part itself names no feature of
+            // the box round it
+            let ends = match directed {
+                true => (None, None),
+                false => (
+                    rolename(model, first).filter(|_| inside.0.is_none()),
+                    rolename(model, second).filter(|_| inside.1.is_none()),
+                ),
+            };
             edges.push(Edge {
                 from,
                 to,
@@ -1737,16 +1805,23 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                     (end_role(first), end_role(second))
                 },
                 frames: (None, None),
-                ends: if directed {
-                    (None, None)
-                } else {
-                    (rolename(model, first), rolename(model, second))
-                },
+                inside,
+                ends,
                 // `off_to_on / send action`, after the UML convention of
                 // naming the step and then what it does
                 label: connector_label(model, child, relation),
             });
         }
+    }
+    edges.extend(across_borders(model, &nodes, &index, &within));
+    for (at, node) in nodes.iter_mut().enumerate() {
+        node.doors = edges
+            .iter()
+            .filter(|edge| {
+                (edge.from == at && edge.inside.0.is_some())
+                    || (edge.to == at && edge.inside.1.is_some())
+            })
+            .count();
     }
     // a `part big :> engine` whose `engine` is not one of the boxes says
     // it in words, the same way a definition does
@@ -1806,6 +1881,8 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                     shape: Shape::Box,
                     children: Vec::new(),
                     links: Vec::new(),
+                    heading: None,
+                    doors: 0,
                 });
             }
         }
@@ -1844,6 +1921,116 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         groups: Vec::new(),
         lanes,
     }
+}
+
+/// The part drawn inside the box `at` that an end runs on to: the `c` of
+/// `transition first a then b.c;`, and the `x` of `connect a.x to b;`,
+/// which is a box of its own and no port of `a`.
+///
+/// A chain that goes on past the part -- `connect a.x.p to b` -- names
+/// something deeper than is drawn. A connection stands a proxy in for that
+/// on the border; what is left or entered by a transition or a succession
+/// is a state or a step, and the nearest one drawn is the one that holds it.
+fn part_inside(
+    within: &[HashMap<ElementId, usize>],
+    at: usize,
+    end: &End,
+    directed: bool,
+) -> Option<Inside> {
+    let (next, deeper) = end.beyond.split_first()?;
+    if !deeper.is_empty() && !directed {
+        return None;
+    }
+    let child = *within.get(at)?.get(next)?;
+    Some(Inside { child, port: None })
+}
+
+/// The lines a box declares between a part drawn inside it and something
+/// that is not: a state beside it, the box itself, or a port on its border.
+///
+/// `transition first d then a;` inside a composite state leaves the state
+/// `d` for one its own view does not hold, and `bind o = x.p;` hands a
+/// port on to a part's. Both ends are on the canvas, so the line is too;
+/// `links_between` draws only what joins two parts of one box.
+fn across_borders(
+    model: &Model,
+    nodes: &[Node],
+    index: &HashMap<ElementId, usize>,
+    within: &[HashMap<ElementId, usize>],
+) -> Vec<Edge> {
+    let mut edges = Vec::new();
+    for (at, (node, parts)) in nodes.iter().zip(within).enumerate() {
+        if node.children.is_empty() {
+            continue;
+        }
+        let on_border = |target: ElementId| {
+            let name = model.effective_name(target)?;
+            node.compartments
+                .iter()
+                .filter(|held| matches!(held.label, "ports" | "parameters"))
+                .flat_map(|held| &held.lines)
+                .any(|line| line.name == name)
+                .then(|| name.to_string())
+        };
+        let owners = nesting_owners(model, node.id);
+        for child in owners.iter().flat_map(|&owner| model.owned(owner)) {
+            if model.flag(*child, "isImplied") {
+                continue;
+            }
+            let ends = connector_ends(model, *child);
+            let [first, second] = &ends[..] else { continue };
+            let relation = flow_relation(model, *child);
+            let directed = matches!(
+                relation,
+                Relation::Transition | Relation::Succession | Relation::StateSuccession
+            );
+            // which box an end is on, the part inside it, and what it is
+            // of that box
+            let resolve = |end: &End| -> Option<(usize, Option<Inside>, Option<String>)> {
+                let role = rolename(model, end).filter(|_| !directed);
+                if let Some(&part) = parts.get(&end.target) {
+                    let inside = Inside {
+                        child: part,
+                        port: role,
+                    };
+                    return Some((at, Some(inside), None));
+                }
+                let owned = model
+                    .owner(end.target)
+                    .is_some_and(|owner| owners.contains(&owner));
+                if let Some(name) = on_border(end.target).filter(|_| owned && end.beyond.is_empty())
+                {
+                    return Some((at, None, Some(name)));
+                }
+                let other = *index.get(&end.target)?;
+                let inside = part_inside(within, other, end, directed);
+                let role = role.filter(|_| inside.is_none());
+                Some((other, inside, role))
+            };
+            let (Some(one), Some(other)) = (resolve(first), resolve(second)) else {
+                continue;
+            };
+            let here =
+                |end: &(usize, Option<Inside>, Option<String>)| end.0 == at && end.1.is_some();
+            if here(&one) == here(&other) {
+                continue;
+            }
+            edges.push(Edge {
+                from: one.0,
+                to: other.0,
+                relation,
+                roles: match directed {
+                    true => (None, None),
+                    false => (end_role(first), end_role(second)),
+                },
+                frames: (None, None),
+                inside: (one.1, other.1),
+                ends: (one.2, other.2),
+                label: connector_label(model, *child, relation),
+            });
+        }
+    }
+    edges
 }
 
 /// Which line the standard draws for a two-ended statement.
@@ -1929,6 +2116,8 @@ fn push_n_ary(
         shape: Shape::ConnectionDot,
         children: Vec::new(),
         links: Vec::new(),
+        heading: None,
+        doors: 0,
     });
     for end in landed {
         edges.push(Edge {
@@ -1937,6 +2126,7 @@ fn push_n_ary(
             relation,
             roles: (None, end_role(end)),
             frames: (None, None),
+            inside: (None, None),
             ends: (None, rolename(model, end)),
             label: None,
         });
@@ -2285,6 +2475,7 @@ fn push_satisfaction(
             relation: Relation::Satisfy,
             roles: (None, None),
             frames: (None, None),
+            inside: (None, None),
             ends: (None, None),
             label: Some(keyworded("satisfy", None)),
         });
@@ -2456,6 +2647,10 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
             let (target, role) = chained_end(model, end).or_else(|| typed_end(model, end))?;
             Some(End {
                 target,
+                beyond: sysml_model::end_reaches(model, end)
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
                 role,
                 name: model.name(end).map(str::to_string),
                 adornment: end_adornment(model, end),
@@ -2468,6 +2663,8 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
 /// names it there, and what the standard writes after that name.
 struct End {
     target: ElementId,
+    /// The rest of the chain that reaches it, past `target`.
+    beyond: Vec<ElementId>,
     role: String,
     /// The name the end itself declares, where it declares one.
     name: Option<String>,
@@ -2494,7 +2691,11 @@ fn end_adornment(model: &Model, end: ElementId) -> String {
         out.push_str(&format!(" {range}"));
     }
     let written_on = crossing.unwrap_or(end);
-    if let Some(direction) = direction_of(model, written_on) {
+    // (the events a message runs between are handed to it as parameters,
+    // `MessageEventMember : ParameterMembership`, and `in` by being that;
+    // the `message` figure writes nothing at either end)
+    let of_a_message = model.kind(end) == ElementKind::EventOccurrenceUsage;
+    if let Some(direction) = direction_of(model, written_on).filter(|_| !of_a_message) {
         out.push_str(&format!(" {direction}"));
     }
     for (flag, written) in [
@@ -2610,6 +2811,8 @@ fn dependencies_of(
                 shape: Shape::ConnectionDot,
                 children: Vec::new(),
                 links: Vec::new(),
+                heading: None,
+                doors: 0,
             });
             for (at, relation) in clients
                 .into_iter()
@@ -2626,6 +2829,7 @@ fn dependencies_of(
                     relation,
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: None,
                 });
@@ -2641,6 +2845,7 @@ fn dependencies_of(
                         relation: Relation::Dependency,
                         roles: (None, None),
                         frames: (None, None),
+                        inside: (None, None),
                         ends: (None, None),
                         label: named.clone(),
                     });
@@ -2705,6 +2910,7 @@ fn annotations_of(
             relation,
             roles: (None, None),
             frames: (None, None),
+            inside: (None, None),
             ends: (None, None),
             label: Some(keyworded(annotation_keyword(relation), None)),
         });
@@ -2834,6 +3040,7 @@ fn specializations_of(
                 relation,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (None, None),
                 label: None,
             });
@@ -3150,8 +3357,17 @@ fn identified(model: &Model, element: ElementId, name: &str) -> String {
 fn declared_type(model: &Model, usage: ElementId) -> Option<String> {
     let declared: Vec<String> = model
         .types_of(usage)
-        .filter_map(|ty| called(model, ty))
-        .map(spelled)
+        .filter_map(|ty| {
+            // `ConjugatedPortTyping = '~' QualifiedName`: the tilde is the
+            // notation's and the name after it the port definition's, not
+            // one unusual name to be put in quotes
+            let conjugated = model.kind(ty) == ElementKind::ConjugatedPortDefinition;
+            let written = spelled(called(model, original_port(model, ty))?);
+            Some(match conjugated {
+                true => format!("~{written}"),
+                false => written,
+            })
+        })
         .collect();
     (!declared.is_empty()).then(|| declared.join(", "))
 }
@@ -3287,6 +3503,51 @@ pub(crate) fn keyword(kind: ElementKind) -> String {
 /// `Sub` replaces with a box of its own. Knowing only the boxes drawn, a
 /// `part s : Sub` held both ends and no line between them.
 fn links_between(model: &Model, usage: ElementId, children: &[Node]) -> Vec<Edge> {
+    let at = boxes_inside(model, usage, children);
+    let mut links = Vec::new();
+    for owner in nesting_owners(model, usage) {
+        for &child in model.owned(owner) {
+            let ends = connector_ends(model, child);
+            let [first, second] = &ends[..] else { continue };
+            let (Some(&from), Some(&to)) = (at.get(&first.target), at.get(&second.target)) else {
+                continue;
+            };
+            // a transition back to the state it leaves is drawn, as it is
+            // on the canvas itself
+            if from == to && !model.kind(child).is_a(ElementKind::TransitionUsage) {
+                continue;
+            }
+            let relation = flow_relation(model, child);
+            let directed = matches!(
+                relation,
+                Relation::Transition | Relation::Succession | Relation::StateSuccession
+            );
+            links.push(Edge {
+                from,
+                to,
+                relation,
+                roles: if directed {
+                    (None, None)
+                } else {
+                    (end_role(first), end_role(second))
+                },
+                frames: (None, None),
+                inside: (None, None),
+                ends: if directed {
+                    (None, None)
+                } else {
+                    (rolename(model, first), rolename(model, second))
+                },
+                label: connector_label(model, child, relation),
+            });
+        }
+    }
+    links
+}
+
+/// Which of the parts drawn inside a box each element is drawn as: the
+/// part itself, what it redefines, and what a nearer owner declared again.
+fn boxes_inside(model: &Model, usage: ElementId, children: &[Node]) -> HashMap<ElementId, usize> {
     let owners = nesting_owners(model, usage);
     let mut at: HashMap<ElementId, usize> = children
         .iter()
@@ -3322,42 +3583,7 @@ fn links_between(model: &Model, usage: ElementId, children: &[Node]) -> Vec<Edge
             }
         }
     }
-    let mut links = Vec::new();
-    for owner in owners {
-        for &child in model.owned(owner) {
-            let ends = connector_ends(model, child);
-            let [first, second] = &ends[..] else { continue };
-            let (Some(&from), Some(&to)) = (at.get(&first.target), at.get(&second.target)) else {
-                continue;
-            };
-            if from == to {
-                continue;
-            }
-            let relation = flow_relation(model, child);
-            let directed = matches!(
-                relation,
-                Relation::Transition | Relation::Succession | Relation::StateSuccession
-            );
-            links.push(Edge {
-                from,
-                to,
-                relation,
-                roles: if directed {
-                    (None, None)
-                } else {
-                    (end_role(first), end_role(second))
-                },
-                frames: (None, None),
-                ends: if directed {
-                    (None, None)
-                } else {
-                    (rolename(model, first), rolename(model, second))
-                },
-                label: connector_label(model, child, relation),
-            });
-        }
-    }
-    links
+    at
 }
 
 /// Where a view of one thing reads its members from: the thing itself and
@@ -3443,13 +3669,27 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
             // node it is, with the question it asks and what it runs.
             let otherwise = model.kind(part) == ElementKind::IfActionUsage
                 && model.kind(owner) == ElementKind::IfActionUsage;
-            let Some(name) = model.effective_name(part).or(otherwise.then_some("")) else {
+            // So is a step written without a name, `then send s to p;` or
+            // a loop in the body of another, as it is in a flow's own
+            // view: a body holding nothing else was an empty frame.
+            let structured = matches!(
+                model.kind(part),
+                ElementKind::IfActionUsage
+                    | ElementKind::WhileLoopActionUsage
+                    | ElementKind::ForLoopActionUsage
+            );
+            let step = !bodies.contains(&part)
+                && (owner == usage || bodies.contains(&owner))
+                && (unnamed_step_of_the_flow(model, owner, part)
+                    || (structured && model.member_role(part).is_none()));
+            let nameless = model.effective_name(part).is_none() && (otherwise || step);
+            let Some(name) = model.effective_name(part).or(nameless.then_some("")) else {
                 continue;
             };
             // what this one redefines is gone too, whether it is drawn or
             // was itself redefined by something nearer
             replaced.extend(redefined(model, part));
-            if replaced.contains(&part) || (!otherwise && !drawn.insert(name)) {
+            if replaced.contains(&part) || (!otherwise && !nameless && !drawn.insert(name)) {
                 continue;
             }
             // `usage-name-with-alias = '^'? UsageDeclaration ...`: a part
@@ -3460,14 +3700,38 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
             let own = owner == usage || name.is_empty() || bodies.contains(&owner);
             let inherited = if own { "" } else { "^" };
             let label = format!("{inherited}{}", box_label(model, part, name));
-            let (compartments, children) = if otherwise {
+            let (compartments, children) = if otherwise || (nameless && structured) {
                 (
                     into_compartments(&label, features_of(model, part)),
                     nested_parts(model, part),
                 )
             } else {
-                (Vec::new(), Vec::new())
+                let said = node_expression(model, part).into_iter();
+                let lines = said.map(|line| (EXPRESSION, Feature::prose(line)));
+                (into_compartments(&label, lines.collect()), Vec::new())
             };
+            // which of the bodies an `if` or a loop was handed it is in
+            let heading = match model.kind(usage) {
+                ElementKind::IfActionUsage => {
+                    let branch = if otherwise { part } else { owner };
+                    model
+                        .owned(usage)
+                        .iter()
+                        .filter(|&&it| {
+                            matches!(
+                                model.kind(it),
+                                ElementKind::ActionUsage | ElementKind::IfActionUsage
+                            )
+                        })
+                        .position(|&it| it == branch)
+                        .map(|nth| if nth == 0 { "then body" } else { "else body" })
+                }
+                ElementKind::WhileLoopActionUsage | ElementKind::ForLoopActionUsage => {
+                    bodies.contains(&owner).then_some("loop body")
+                }
+                _ => None,
+            };
+            let links = links_between(model, part, &children);
             let node = Node {
                 id: part,
                 name: label,
@@ -3477,8 +3741,10 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
                 rounded: model.kind(part).is_a(ElementKind::Usage),
                 dashed: written_ref(model, part),
                 shape: shape_of(model.kind(part)),
+                links,
                 children,
-                links: Vec::new(),
+                heading,
+                doors: 0,
             };
             // the branch taken otherwise is written after the one taken
             // first, and is read in that order
@@ -3557,6 +3823,11 @@ fn features_except(
     replaced: &HashSet<ElementId>,
 ) -> Vec<(&'static str, Feature)> {
     let mut out = Vec::new();
+    out.extend(
+        node_expression(model, definition)
+            .into_iter()
+            .map(|line| (EXPRESSION, Feature::prose(line))),
+    );
     for &child in model.owned(definition) {
         if replaced.contains(&child) {
             continue;
@@ -3576,6 +3847,25 @@ fn features_except(
         if model.kind(definition) == ElementKind::ForLoopActionUsage
             && model.kind(child) == ElementKind::ReferenceUsage
         {
+            continue;
+        }
+        // `result-compartment-contents = OwnedExpression`: what a
+        // calculation comes to is written as the expression it ends in. A
+        // constraint's is the condition itself, which the standard's
+        // figures write in the braces it is declared in.
+        if model.member_role(child) == Some(Role::Result)
+            && model.kind(child).is_a(ElementKind::Expression)
+        {
+            let kind = model.kind(definition);
+            let condition = kind.is_a(ElementKind::ConstraintDefinition)
+                || kind.is_a(ElementKind::ConstraintUsage);
+            if let Some(text) = sysml_model::expression_text(model, child) {
+                let (label, text) = match condition {
+                    true => ("constraints", format!("{{ {text} }}")),
+                    false => ("result", text),
+                };
+                out.extend(prose_lines(&text).map(|line| (label, line)));
+            }
             continue;
         }
         // A transition is a line and nothing else: the states clause has
@@ -3663,6 +3953,11 @@ fn features_except(
                 single_reference(model, child, "satisfiedRequirement")?,
             )
         }) else {
+            out.extend(
+                nameless_lines(model, child)
+                    .into_iter()
+                    .map(|line| (compartment, line)),
+            );
             continue;
         };
         let redefines = model.name(child).is_none() && redefined(model, child).next().is_some();
@@ -3693,7 +3988,16 @@ fn features_except(
                 ty: declared_type(model, child),
                 multiplicity: multiplicity_and_order(model, child),
                 specializes: declared_specializations(model, child),
-                value: value_of(model, child),
+                value: value_of(model, child).or_else(|| {
+                    // `require-constraint-element` and the constraints
+                    // compartments end in the body, which is what the
+                    // constraint says
+                    let condition = condition_of(model, child)?;
+                    Some(match columns(&condition) <= PROSE {
+                        true => format!(" {{ {condition} }}"),
+                        false => " { \u{2026} }".to_string(),
+                    })
+                }),
                 // `subject-compartment-element = MemberPrefix usage-cp`,
                 // and the same of an actor and a stakeholder: each is a
                 // parameter, `in` by being one, and the standard's
@@ -3706,6 +4010,81 @@ fn features_except(
         ));
     }
     out
+}
+
+/// What a member with no name is listed as: a constraint is its
+/// condition -- the standard's figures write `require {massActual <=
+/// massRequired}` and `assert {boolean_expression1}` -- and a result its
+/// type and the value it is bound to. Nothing else nameless says anything.
+fn nameless_lines(model: &Model, member: ElementId) -> Vec<Feature> {
+    if let Some(condition) = condition_of(model, member) {
+        let mut lines: Vec<Feature> = prose_lines(&format!("{{ {condition} }}")).collect();
+        lines[0].prefix = usage_prefix(model, member);
+        return lines;
+    }
+    if model.member_role(member) != Some(Role::Return) {
+        return Vec::new();
+    }
+    let mut said = match declared_type(model, member) {
+        Some(ty) => format!(": {ty}"),
+        None => String::new(),
+    };
+    said.push_str(&multiplicity_and_order(model, member).unwrap_or_default());
+    said.push_str(&value_of(model, member).unwrap_or_default());
+    prose_lines(&said).collect()
+}
+
+/// The condition a constraint declares in its own body, as it was written.
+fn condition_of(model: &Model, constraint: ElementId) -> Option<String> {
+    if !model.kind(constraint).is_a(ElementKind::ConstraintUsage) {
+        return None;
+    }
+    let result = model
+        .owned(constraint)
+        .iter()
+        .find(|&&child| model.member_role(child) == Some(Role::Result))?;
+    let text = sysml_model::expression_text(model, *result)?;
+    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// An expression as compartment lines, however it was broken in the
+/// source: no wider than a block of prose is let be.
+fn prose_lines(text: &str) -> impl Iterator<Item = Feature> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    wrapped(&line, PROSE).into_iter().map(Feature::prose)
+}
+
+/// The label of the compartment that holds what a send, an accept or an
+/// assignment says: none at all. `send-action-node`, `accept-action-node`
+/// and `assign-action-node` write their expression under the name with no
+/// title over it.
+const EXPRESSION: &str = "";
+
+/// What a send, an accept or an assignment says, as its node shows it:
+/// `send-action-expression`, `accept-action-expression` and the target and
+/// value of an assignment, under the keyword that names which it is.
+fn node_expression(model: &Model, node: ElementId) -> Vec<String> {
+    let kind = model.kind(node);
+    let said = if kind.is_a(ElementKind::AcceptActionUsage) {
+        trigger_label(model, node)
+    } else if kind.is_a(ElementKind::SendActionUsage)
+        || kind.is_a(ElementKind::AssignmentActionUsage)
+    {
+        // which begins with the keyword where it has anything to say, and
+        // is the action's own name where it does not
+        let written = effect_label(model, node);
+        ["send ", "assign "]
+            .iter()
+            .find_map(|word| written.strip_prefix(word))
+            .unwrap_or_default()
+            .to_string()
+    } else {
+        return Vec::new();
+    };
+    wrapped(
+        &said.split_whitespace().collect::<Vec<_>>().join(" "),
+        PROSE,
+    )
 }
 
 /// The prefix a compartment line keeps of its declaration, in the order
@@ -3851,6 +4230,7 @@ fn notes_of(
                 relation: Relation::Annotation,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 // the line of the box the link stops at, where it is
                 // about one
                 ends: (None, line),
@@ -3959,6 +4339,8 @@ fn note_of(model: &Model, element: ElementId) -> Option<Node> {
         shape: Shape::Note,
         children: Vec::new(),
         links: Vec::new(),
+        heading: None,
+        doors: 0,
     })
 }
 
@@ -4045,6 +4427,12 @@ fn unlisted_relationships(
 ) -> Vec<Feature> {
     let mut out = Vec::new();
     for &rel in model.owned(definition) {
+        // what the language implies the author did not say: `part y = new
+        // B();` has `B` specialize `Part` by implication, and a box that
+        // said so read differently from its sibling for nothing written
+        if model.flag(rel, "isImplied") {
+            continue;
+        }
         let (written, property) = match model.kind(rel) {
             ElementKind::Subclassification => ("specializes", "superclassifier"),
             ElementKind::Specialization => ("specializes", "general"),
@@ -5568,6 +5956,7 @@ mod tests {
                 relation: Relation::Annotation,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (None, None),
                 label: None,
             }
@@ -6150,6 +6539,7 @@ mod interconnection_tests {
                 relation: Relation::Connection,
                 roles: (None, None),
                 frames: (None, None),
+                inside: (None, None),
                 ends: (Some("hub".to_string()), Some("mount".to_string())),
                 label: None,
             }]
@@ -7381,6 +7771,7 @@ mod behaviour_tests {
                     relation: Relation::Transition,
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: None,
                 },
@@ -7390,6 +7781,7 @@ mod behaviour_tests {
                     relation: Relation::Transition,
                     roles: (None, None),
                     frames: (None, None),
+                    inside: (None, None),
                     ends: (None, None),
                     label: None,
                 },
@@ -9395,5 +9787,258 @@ mod notation_tests {
                 ("b", "a", Relation::Transition, Some("S")),
             ]
         );
+    }
+
+    /// The part drawn inside each end's box, by name, where the line runs
+    /// on to one.
+    fn reaching(diagram: &Diagram) -> Vec<(String, String)> {
+        let end = |at: usize, inside: &Option<Inside>| {
+            let node = &diagram.nodes[at];
+            match inside {
+                Some(inside) => format!("{}/{}", node.name, node.children[inside.child].name),
+                None => node.name.clone(),
+            }
+        };
+        diagram
+            .edges
+            .iter()
+            .map(|edge| (end(edge.from, &edge.inside.0), end(edge.to, &edge.inside.1)))
+            .collect()
+    }
+
+    #[test]
+    fn a_transition_into_or_out_of_a_composite_state_ends_on_the_state_it_names() {
+        let diagram = internal(
+            "state def S {\n\
+             \tstate a;\n\
+             \tstate b {\n\
+             \t\tstate c; state d;\n\
+             \t\ttransition first c accept after 1 then c;\n\
+             \t\ttransition first d then a;\n\
+             \t\ttransition first d then b;\n\
+             \t}\n\
+             \ttransition first a then b.c;\n\
+             }\n",
+            "S",
+        );
+        let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(one, other)| (one.to_string(), other.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            reaching(&diagram),
+            owned(&[("a", "b/c"), ("b/d", "a"), ("b/d", "b")])
+        );
+        // and the one that stays where it is is drawn inside
+        let b = diagram.nodes.iter().find(|node| node.name == "b").unwrap();
+        assert_eq!(
+            b.links
+                .iter()
+                .map(|link| (link.from, link.to))
+                .collect::<Vec<_>>(),
+            [(0, 0)]
+        );
+        assert_eq!(b.doors, 3);
+    }
+
+    #[test]
+    fn a_connection_to_a_part_drawn_inside_another_ends_on_that_part() {
+        let diagram = internal(
+            "port def P;\n\
+             part def V {\n\
+             \tpart a { port o : P; part x { port p : P; } bind o = x.p; }\n\
+             \tpart b;\n\
+             \tconnect a.x to b;\n\
+             \tconnect a.x.p to b;\n\
+             }\n",
+            "V",
+        );
+        let ends: Vec<_> = diagram
+            .edges
+            .iter()
+            .map(|edge| (edge.inside.0.clone(), edge.ends.0.as_deref()))
+            .collect();
+        let x = |port: Option<&str>| {
+            Some(Inside {
+                child: 0,
+                port: port.map(str::to_string),
+            })
+        };
+        // the part itself is no port; what is deeper than is drawn has a
+        // proxy on the border
+        assert_eq!(ends[0], (x(None), None));
+        assert_eq!(ends[1], (None, Some("x.p")));
+        // and the port a part delegates through is joined to what is
+        // inside it
+        let bound = &diagram.edges[2];
+        assert_eq!(bound.relation, Relation::Binding);
+        assert_eq!((bound.from, bound.to), (0, 0));
+        assert_eq!(bound.ends, (Some("o".to_string()), None));
+        assert_eq!(bound.inside, (None, x(Some("p"))));
+    }
+
+    /// The general view of a whole file.
+    fn general(source: &str) -> Diagram {
+        let ws = resolved(source);
+        definition_diagram(ws.model(), &[ws.root()])
+    }
+
+    /// Every line of the box called `name`, in its compartments.
+    fn said(diagram: &Diagram, name: &str) -> Vec<(&'static str, Vec<String>)> {
+        let node = diagram.nodes.iter().find(|node| node.name == name).unwrap();
+        node.compartments
+            .iter()
+            .map(|held| (held.label, held.lines.iter().map(Feature::label).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn a_constraint_and_a_calculation_say_what_they_come_to() {
+        // `require-constraints-compartment` holds `RequirementConstraintUsage`
+        // and `result-compartment-contents = OwnedExpression`
+        let diagram = general(
+            "requirement def R { attribute m;\n\
+             \trequire constraint { m < 1 }\n\
+             \tassume constraint {\n m > 0\n and m < 9 }\n\
+             \trequire constraint named { m > 2 }\n\
+             }\n\
+             calc def Q { in x; x*x }\n\
+             calc def Q2 { in x; return = x*x; }\n\
+             constraint def K { in x; x>0 }\n\
+             part def P { attribute x; assert not constraint { x > 3 } }\n",
+        );
+        let lines = |name: &str, label: &str| -> Vec<String> {
+            said(&diagram, name)
+                .into_iter()
+                .find(|(held, _)| *held == label)
+                .map(|(_, lines)| lines)
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            lines("R", "require constraints"),
+            ["{ m < 1 }", "named { m > 2 }"]
+        );
+        assert_eq!(lines("R", "assume constraints"), ["{ m > 0 and m < 9 }"]);
+        assert_eq!(lines("Q", "result"), ["x*x"]);
+        assert_eq!(lines("Q2", "result"), ["= x*x"]);
+        assert_eq!(lines("K", "constraints"), ["{ x>0 }"]);
+        assert_eq!(lines("P", "assert constraints"), ["not { x > 3 }"]);
+    }
+
+    #[test]
+    fn a_send_an_accept_and_an_assignment_say_what_they_do() {
+        let diagram = internal(
+            "item def Sig;\n\
+             action def M { port p; attribute n;\n\
+             \taction snd send new Sig() via p;\n\
+             \tthen action acc accept s : Sig via p;\n\
+             \tthen action tick accept after 5;\n\
+             \tthen action set assign n := n + 1;\n\
+             }\n",
+            "M",
+        );
+        let expression = |name: &str| said(&diagram, name).remove(0);
+        assert_eq!(expression("snd"), ("", vec!["new Sig() via p".to_string()]));
+        assert_eq!(expression("acc"), ("", vec!["s : Sig via p".to_string()]));
+        assert_eq!(expression("tick"), ("", vec!["after 5".to_string()]));
+        assert_eq!(expression("set"), ("", vec!["n := n + 1".to_string()]));
+    }
+
+    #[test]
+    fn the_bodies_of_an_if_and_a_loop_are_told_apart() {
+        // `then-body`, `else-body` and `loop-body` are compartments; and
+        // a step with no name is a step of the body all the same
+        let diagram = internal(
+            "action def M { attribute n;\n\
+             \taction i if n > 5 { action t; assign n := 1; } else { action e; }\n\
+             \taction w while n < 9 { action b; }\n\
+             }\n",
+            "M",
+        );
+        let bodies = |name: &str| -> Vec<(String, Option<&str>)> {
+            let node = diagram.nodes.iter().find(|node| node.name == name).unwrap();
+            node.children
+                .iter()
+                .map(|child| {
+                    let said = lines(child).map(Feature::label).collect::<String>();
+                    (format!("{}{said}", child.name), child.heading)
+                })
+                .collect()
+        };
+        assert_eq!(
+            bodies("i"),
+            [
+                ("t".to_string(), Some("then body")),
+                ("n := 1".to_string(), Some("then body")),
+                ("e".to_string(), Some("else body")),
+            ]
+        );
+        assert_eq!(bodies("w"), [("b".to_string(), Some("loop body"))]);
+    }
+
+    #[test]
+    fn a_message_is_not_labelled_with_the_direction_of_its_ends() {
+        // the `message` figure writes nothing at either end; `in` is what
+        // the events are by being handed to it as parameters
+        let diagram = internal(
+            "item def T;\n\
+             part def V {\n\
+             \tpart a { event occurrence e; } part b { event occurrence f; }\n\
+             \tmessage m of T from a.e to b.f;\n\
+             }\n",
+            "V",
+        );
+        assert_eq!(diagram.edges[0].relation, Relation::Message);
+        assert_eq!(diagram.edges[0].roles, (None, None));
+    }
+
+    #[test]
+    fn a_specialization_nobody_wrote_is_not_said_in_words() {
+        let ws = resolved("part def B;\npart def C { part x : B; }\n");
+        let mut model = ws.model().clone();
+        let b = ws
+            .named_elements()
+            .find(|(_, name)| *name == "B")
+            .map(|(id, _)| id)
+            .unwrap();
+        let root = ws.root();
+        let part = model.create(ElementKind::PartDefinition);
+        model.set(part, "declaredName", Value::String("Part".into()));
+        for implied in [true, false] {
+            let rel = model.create(ElementKind::Subclassification);
+            model.set(rel, "superclassifier", Value::Ref(part));
+            model.set(rel, "isImplied", Value::Bool(implied));
+            model.add_owned(b, rel);
+            let drawn = definition_diagram(&model, &[root]);
+            assert_eq!(
+                said(&drawn, "B").is_empty(),
+                implied,
+                "{:?}",
+                said(&drawn, "B")
+            );
+        }
+    }
+
+    #[test]
+    fn a_conjugated_port_is_typed_by_a_tilde_and_a_name() {
+        let ws = resolved(
+            "port def PwrPort;\nport def 'a b';\n\
+             part def D { port pIn : ~PwrPort; port q : ~'a b'; }\n",
+        );
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "D")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = definition_diagram(ws.model(), &[owner]);
+        let ports: Vec<String> = diagram
+            .nodes
+            .iter()
+            .find(|node| node.name == "D")
+            .map(|node| lines(node).map(Feature::label).collect())
+            .unwrap();
+        assert_eq!(ports, ["pIn : ~PwrPort", "q : ~'a b'"]);
     }
 }

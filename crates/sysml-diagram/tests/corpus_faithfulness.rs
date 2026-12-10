@@ -205,8 +205,18 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
         // thing really is typed by the thing -- and so may a transition:
         // `state Wait; accept rs then Wait;` handles the event and stays.
         // Nothing else may: a specialization of itself or a connection to
-        // itself is a model saying nothing.
-        if edge.from == edge.to {
+        // itself is a model saying nothing -- unless it runs from a part
+        // drawn inside the box to the box's own border, as `bind o = x.p;`
+        // does.
+        for (end, inside) in [(edge.from, &edge.inside.0), (edge.to, &edge.inside.1)] {
+            assert!(
+                inside
+                    .as_ref()
+                    .is_none_or(|it| it.child < diagram.nodes[end].children.len()),
+                "{where_}: an edge ends in a part that is not drawn"
+            );
+        }
+        if edge.from == edge.to && edge.inside == (None, None) {
             assert!(
                 matches!(
                     edge.relation,

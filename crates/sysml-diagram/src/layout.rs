@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::graph::{Node, Shape};
+use crate::graph::{Compartment, Node, Shape};
 use crate::{Diagram, Style};
 /// A box placed on the canvas, with its top-left corner at (`x`, `y`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -255,6 +255,12 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
     };
     for compartment in &node.compartments {
         width = width.max(style.text_width(compartment.label));
+        // (and one with no label has its lines set in the middle)
+        let indent = if compartment.label.is_empty() {
+            0.0
+        } else {
+            indent
+        };
         for line in &compartment.lines {
             width = width.max(indent + style.text_width(&line.label()));
         }
@@ -277,7 +283,7 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
     let mut height = 2.0 * style.padding + 2.0 * style.line_height;
     for compartment in &node.compartments {
         // the label, then a line each, and a gap before the next rule
-        height += style.padding + (1 + compartment.lines.len()) as f64 * style.line_height;
+        height += compartment_height(compartment, style);
     }
     if !node.children.is_empty() {
         let (nested_width, nested_height) = children_block(node, style);
@@ -287,6 +293,13 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
     (width + 2.0 * style.padding, height)
 }
 
+/// How tall one compartment is, with the gap over it: its label, where it
+/// has one, and a line for each thing it lists.
+pub(crate) fn compartment_height(compartment: &Compartment, style: &Style) -> f64 {
+    let label = usize::from(!compartment.label.is_empty());
+    style.padding + (label + compartment.lines.len()) as f64 * style.line_height
+}
+
 /// The block the nested parts occupy inside their parent: one row of boxes,
 /// held together by the padding rather than the gap that separates the
 /// top-level ones -- where nothing runs between two of them -- and under
@@ -294,17 +307,60 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
 pub(crate) fn children_block(node: &Node, style: &Style) -> (f64, f64) {
     let sizes = child_sizes(node, style);
     let width =
-        sizes.iter().map(|size| size.0).sum::<f64>() + gaps(node, style).iter().sum::<f64>();
+        slots(node, &sizes, style).iter().sum::<f64>() + gaps(node, style).iter().sum::<f64>();
     let height = sizes.iter().map(|size| size.1).fold(0.0f64, f64::max);
     let detours = node.links.iter().filter(|link| skips(link)).count();
-    (width, height + detours as f64 * band(style))
+    // and a band each for the lines that come in from outside, under those
+    let bands = detours + node.doors;
+    (
+        width,
+        heading(node, style) + height + bands as f64 * band(style),
+    )
 }
+
+/// The line over the row of nested parts that says which body of an `if`
+/// or a loop they are in, where they are in one.
+fn heading(node: &Node, style: &Style) -> f64 {
+    match node.children.iter().any(|child| child.heading.is_some()) {
+        true => style.line_height,
+        false => 0.0,
+    }
+}
+
+/// How wide the room each nested part is centred in is: its own width, or
+/// what is written of it alone where that is wider -- the title of the body
+/// it is in, or the label of a line from it to itself, which is set beside
+/// the loop.
+fn slots(node: &Node, sizes: &[(f64, f64)], style: &Style) -> Vec<f64> {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(at, &(width, _))| {
+            let title = node.children[at]
+                .heading
+                .map_or(0.0, |title| style.text_width(title));
+            let beside = node
+                .links
+                .iter()
+                .filter(|link| link.from == at && link.to == at)
+                .filter_map(|link| link.label.as_ref())
+                .map(|label| 2.0 * (SELF_REACH + 2.0 * style.padding + style.text_width(label)))
+                .fold(0.0f64, f64::max);
+            width.max(title).max(beside)
+        })
+        .collect()
+}
+
+/// How far either side of the middle of a part a line from it to itself
+/// leaves and comes back.
+pub(crate) const SELF_REACH: f64 = 10.0;
 
 /// Whether a line between two nested parts has parts between them, and
 /// so cannot run straight: drawn straight it ran behind them, and `a ->
 /// c` read as `a -> b -> c`.
 pub(crate) fn skips(link: &crate::Edge) -> bool {
-    link.from.abs_diff(link.to) > 1
+    // and one that comes back to the part it leaves has nowhere to run
+    link.from.abs_diff(link.to) != 1
 }
 
 /// How far below the row of nested parts each band a skipping line runs
@@ -333,7 +389,14 @@ fn gaps(node: &Node, style: &Style) -> Vec<f64> {
                     let said: f64 = words.iter().map(|word| style.text_width(word)).sum();
                     (said + (words.len() + 1) as f64 * style.padding).max(style.h_gap)
                 })
-                .fold(style.padding, f64::max)
+                .fold(
+                    // two bodies of an `if` have a rule between them
+                    match node.children[right - 1].heading == node.children[right].heading {
+                        true => style.padding,
+                        false => 2.0 * style.padding,
+                    },
+                    f64::max,
+                )
         })
         .collect()
 }
@@ -355,21 +418,22 @@ pub(crate) fn child_boxes(
     let (x, y, width, height) = parent;
     let (block_width, block_height) = children_block(node, style);
     let mut next = x + (width - block_width) / 2.0;
-    let top = y + height - style.padding - block_height;
+    let top = y + height - style.padding - block_height + heading(node, style);
     let sizes = child_sizes(node, style);
     let row = sizes.iter().map(|size| size.1).fold(0.0f64, f64::max);
     let gaps = gaps(node, style);
+    let slots = slots(node, &sizes, style);
     sizes
         .into_iter()
         .enumerate()
         .map(|(at, (child_width, child_height))| {
             let placed = (
-                next,
+                next + (slots[at] - child_width) / 2.0,
                 top + (row - child_height) / 2.0,
                 child_width,
                 child_height,
             );
-            next += child_width + gaps.get(at).copied().unwrap_or_default();
+            next += slots[at] + gaps.get(at).copied().unwrap_or_default();
             placed
         })
         .collect()
