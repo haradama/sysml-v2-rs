@@ -1769,7 +1769,7 @@ fn reify_accept_payload(
     // after the `accept` up to the next keyword is where either is
     // written; anything else the parser hands over there is not the
     // payload and says nothing about it.
-    let written = node
+    let slot: Vec<SyntaxNode> = node
         .children_with_tokens()
         .filter(|element| window.contains_range(element.text_range()))
         .filter(|element| {
@@ -1785,6 +1785,9 @@ fn reify_accept_payload(
         .skip(1)
         // any other keyword closes the slot the payload name sits in
         .map_while(|element| element.into_node())
+        .collect();
+    let written = slot
+        .iter()
         .find(|child| matches!(child.kind(), SyntaxKind::NAME | SyntaxKind::TYPING));
     let name = written.map(|child| match child.kind() {
         SyntaxKind::NAME => child.first_token().map(|t| unquote(t.text())),
@@ -1796,6 +1799,14 @@ fn reify_accept_payload(
     model.add_owned(owner, payload);
     if let Some(name) = name {
         model.set(payload, "declaredName", Value::String(name));
+    }
+    // `accept <s> sig : Sig;` -- `PayloadFeature = Identification? ...`
+    let short = slot
+        .iter()
+        .find(|child| child.kind() == SyntaxKind::SHORT_NAME)
+        .and_then(short_name_of);
+    if let Some(short) = short {
+        model.set(payload, "declaredShortName", Value::String(short));
     }
     // `accept s : S [1] = v` counts the payload and gives it its value:
     // `PayloadFeature = Identification? PayloadFeatureSpecializationPart
@@ -4791,6 +4802,85 @@ mod tests {
         let trigger = reference_list(&model, transition, "triggerAction")[0];
         let payload = crate::payload_parameter(&model, trigger).expect("a payload all the same");
         assert_eq!(model.name(payload), None);
+    }
+
+    /// `then snapshot part b;` is a part that is a snapshot, with a
+    /// succession into it: `PartUsage = OccurrenceUsagePrefix 'part'
+    /// Usage`. The portion and the part were two elements, the first with
+    /// no name and the second with no portion.
+    #[test]
+    fn a_portion_after_then_is_one_usage() {
+        let (model, roots) = build_model(&sysml_syntax::parse(
+            "part p { part a; then snapshot part b; then timeslice c; }",
+        ));
+        let made: Vec<_> = model.owned(roots[0]).to_vec();
+        let kinds: Vec<ElementKind> = made.iter().map(|&it| model.kind(it)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ElementKind::PartUsage,
+                ElementKind::SuccessionAsUsage,
+                ElementKind::PartUsage,
+                ElementKind::SuccessionAsUsage,
+                ElementKind::OccurrenceUsage,
+            ]
+        );
+        for (at, name, portion) in [(2, "b", "snapshot"), (4, "c", "timeslice")] {
+            assert_eq!(model.name(made[at]), Some(name));
+            assert_eq!(
+                model.maybe(made[at], "portionKind"),
+                Some(&Value::EnumLit(portion))
+            );
+            assert!(model.flag(made[at], "isPortion"));
+        }
+    }
+
+    /// What a transition with no source of its own, an exhibited parallel
+    /// state, a payload with a short name and a usage that is only a
+    /// keyword are built as.
+    #[test]
+    fn the_less_common_alternatives_are_the_elements_they_write() {
+        let (model, roots) = build_model(&sysml_syntax::parse(
+            "state def S { state a; transition accept T if g do h then a; transition then a; }",
+        ));
+        let made = model.owned(roots[0]);
+        assert_eq!(model.kind(made[1]), ElementKind::TransitionUsage);
+        assert_eq!(model.kind(made[2]), ElementKind::TransitionUsage);
+        for part in ["triggerAction", "guardExpression", "effectAction"] {
+            assert_eq!(reference_list(&model, made[1], part).len(), 1, "{part}");
+        }
+
+        let (model, roots) = build_model(&sysml_syntax::parse(
+            "part p { exhibit s parallel { } #m; }",
+        ));
+        let made = model.owned(roots[0]);
+        assert_eq!(model.kind(made[0]), ElementKind::ExhibitStateUsage);
+        assert!(model.flag(made[0], "isParallel"));
+        assert!(model.kind(made[1]).is_a(ElementKind::Usage));
+        assert!(model
+            .owned(made[1])
+            .iter()
+            .any(|&it| model.kind(it) == ElementKind::MetadataUsage));
+
+        let (model, roots) = build_model(&sysml_syntax::parse(
+            "flow f of <s> p : T from a.x to b.y; action a { accept <r> q : T; }",
+        ));
+        let carried = model
+            .owned(roots[0])
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == ElementKind::PayloadFeature)
+            .expect("what the flow carries");
+        let accept = model.owned(roots[1])[0];
+        let accepted = crate::payload_parameter(&model, accept).expect("what it waits for");
+        for (payload, name, short) in [(carried, "p", "s"), (accepted, "q", "r")] {
+            assert_eq!(model.name(payload), Some(name));
+            assert_eq!(
+                model.maybe(payload, "declaredShortName"),
+                Some(&Value::String(short.to_string()))
+            );
+        }
+        assert_eq!(model.maybe(accept, "declaredShortName"), None);
     }
 
     /// `StateActionUsage` is the action itself, not a wrapper around a

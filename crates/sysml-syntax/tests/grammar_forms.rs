@@ -834,12 +834,17 @@ fn a_state_acts_with_an_action_and_a_transition_leaves_a_state() {
             "state def S { state a; accept T do part p then a; }",
             "`do` is followed by the action it performs",
         ),
+        // first in its body, there is no state for it to be written after
         (
-            "state def S { state a; transition then a; }",
+            "state def S { transition then a; state a; }",
             "expected the state the transition leaves",
         ),
         (
-            "state def S { state a; transition accept T then a; }",
+            "state def S { transition accept T then a; state a; }",
+            "expected the state the transition leaves",
+        ),
+        (
+            "transition if g then a;",
             "expected the state the transition leaves",
         ),
         (
@@ -856,6 +861,13 @@ fn a_state_acts_with_an_action_and_a_transition_leaves_a_state() {
         "state def S { entry accept T; do send x to y; exit assign x := 1; }",
         "state def S { state a; accept T do then a; accept T do action D then a; }",
         "state def S { state a; accept T do b then a; accept T do send x to y then a; }",
+        // `TargetTransitionUsage = ... ( 'transition' ( ...
+        // TriggerActionMember )? ( GuardExpressionMember )? (
+        // EffectBehaviorMember )? | ... )? 'then' ...` leaves the state
+        // it is written after
+        "state def S { state a; transition then a; }",
+        "state def S { state a; transition accept T if g do h then a; }",
+        "state def S { state a; transition if g then a; transition do h then a; }",
         "state def S { state a; state b; transition a then b; }",
         "state def S { state a; state b; transition t first a then b; }",
         "state def S { state a; state b; transition first a accept T if g do x then b; }",
@@ -1112,4 +1124,115 @@ fn a_backslash_escapes_only_what_the_lexical_grammar_lists() {
                 .replace("part", "feature"),
         );
     }
+}
+
+/// `ExhibitStateUsage = OccurrenceUsagePrefix 'exhibit' (
+/// OwnedReferenceSubsetting FeatureSpecializationPart? | 'state'
+/// UsageDeclaration ) ValuePart? StateUsageBody`: the state it names has
+/// the body of a state, as the one it declares has.
+#[test]
+fn an_exhibited_state_may_be_parallel() {
+    reads("part p { exhibit s parallel { state a; } }");
+    reads("part p { exhibit a.s :> t parallel { } exhibit state u parallel { } }");
+    says(
+        "part p { perform s parallel { } }",
+        Dialect::SysML,
+        "`parallel` is said of a state",
+    );
+}
+
+/// `PartUsage = OccurrenceUsagePrefix 'part' Usage`, whose prefix may say
+/// which portion of an occurrence the part is.
+#[test]
+fn a_portion_after_then_is_the_prefix_of_the_usage_after_it() {
+    let parsed = reads("part p { then snapshot part b; }");
+    let usages = nodes(&parsed, SyntaxKind::USAGE);
+    let b = usages.last().expect("the part");
+    let words: Vec<SyntaxKind> = b
+        .children_with_tokens()
+        .map(|it| it.kind())
+        .filter(|it| !it.is_trivia())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            SyntaxKind::SNAPSHOT_KW,
+            SyntaxKind::PART_KW,
+            SyntaxKind::NAME,
+            SyntaxKind::BODY
+        ]
+    );
+    reads("part p { then timeslice #m action c; then snapshot e; then timeslice f[1]; }");
+}
+
+/// Every place an expression writes `[QualifiedName]` takes one rooted at
+/// `$`, and a step of a chain and a named argument take one that is
+/// qualified.
+#[test]
+fn an_expression_writes_a_qualified_name_wherever_the_grammar_does() {
+    for text in [
+        "attribute c = a.P::b;",
+        "attribute c = a.P::b.Q::R::c + 1;",
+        "bind a.P::b = d;",
+        "action z { assign a.P::b := 1; }",
+        "attribute c = F(F::x = 1);",
+        "attribute c = F($::P::F::x = 1, F::y = 2);",
+        "part c = new $::P::T();",
+        "attribute c = a->$::P::f();",
+        "attribute c = a->f $::P::g;",
+        "attribute c = a->f.g();",
+        "attribute c = all $::P::T;",
+        "attribute c = a istype $::P::T;",
+        "attribute c = a @ $::P::T and (@ $::P::T) and (as $::P::T) == 1;",
+    ] {
+        reads(text);
+        reads_kerml(
+            &text
+                .replace("attribute", "feature")
+                .replace("part", "feature")
+                .replace("bind a.P::b", "binding x of a.P::b")
+                .replace("action z { assign a.P::b := 1; }", "feature;"),
+        );
+    }
+    let parsed = reads("attribute c = a.P::b;");
+    assert!(nodes(&parsed, SyntaxKind::PATH_EXPR)[0]
+        .text()
+        .to_string()
+        .ends_with("P::b"));
+    says(
+        "attribute c = F(F::x = 1, 2);",
+        Dialect::SysML,
+        "all named or all positional",
+    );
+}
+
+/// `PayloadFeature = Identification? PayloadFeatureSpecializationPart
+/// ValuePart? | ...`, in a flow, a message and an `accept`.
+#[test]
+fn a_payload_is_identified_as_anything_else_is() {
+    for text in [
+        "flow of <s> p : T from a.x to b.y;",
+        "flow f of <s> : T from a.x to b.y;",
+        "flow f of : T from a.x to b.y;",
+        "message of <s> p : T;",
+        "action a { accept <s> p : T; }",
+    ] {
+        let parsed = reads(text);
+        assert_eq!(
+            nodes(&parsed, SyntaxKind::SHORT_NAME).len(),
+            usize::from(text.contains('<')),
+            "{text}"
+        );
+    }
+}
+
+/// `ExtendedUsage = UnextendedUsagePrefix UsageExtensionKeyword+ Usage`,
+/// and a `Usage` may say nothing.
+#[test]
+fn a_user_defined_keyword_may_be_all_a_usage_says() {
+    let parsed = reads("part q { #m; #m { part x; } private #m #n; }");
+    assert_eq!(nodes(&parsed, SyntaxKind::PREFIX_METADATA).len(), 4);
+    assert_eq!(nodes(&parsed, SyntaxKind::USAGE).len(), 5);
+    // with nothing after it, it is still being written
+    says("part q { #m }", Dialect::SysML, "expected a member");
 }

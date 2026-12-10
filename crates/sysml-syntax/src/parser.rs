@@ -757,6 +757,12 @@ impl Parser<'_> {
                 | AT_KW
                 | AFTER_KW
         ) || (self.nth(1) == L_BRACKET && self.counted_name_is_declared());
+        // `accept <s> sig : Sig;` -- an `Identification` has both names
+        if self.at(LT) {
+            self.opt_short_name();
+            self.opt_name();
+            return;
+        }
         // `accept [1] S;` counts the payload before it types it:
         // `PayloadFeature = ... | ownedRelationship += OwnedMultiplicity
         // ownedRelationship += OwnedFeatureTyping`
@@ -1002,7 +1008,7 @@ impl Parser<'_> {
             FIRST_KW | THEN_KW | ELSE_KW | WHILE_KW | UNTIL_KW | FOR_KW | LOOP_KW | MERGE_KW
             | DECIDE_KW | FORK_KW | JOIN_KW | SEND_KW | ACCEPT_KW | ASSIGN_KW | TERMINATE_KW
             | DO_KW | ENTRY_KW | EXIT_KW => self.lead_stmt(cp, CONTROL_STMT),
-            TRANSITION_KW => self.transition(cp),
+            TRANSITION_KW => self.transition(cp, follows),
             SPECIALIZATION_KW | SUBCLASSIFIER_KW | SUBTYPE_KW | SUBSET_KW | REDEFINITION_KW
             | CONJUGATION_KW | DISJOINING_KW | DISJOINT_KW | INVERTING_KW | INVERSE_KW
             | FEATURING_KW | TYPING_KW => self.lead_stmt(cp, RELATION_STMT),
@@ -1034,6 +1040,10 @@ impl Parser<'_> {
             }
             // `#service def X { ... }` — definition with only user keywords
             DEF_KW => self.definition_or_usage(cp),
+            // `#m;`: the keyword may be all a usage says of itself --
+            // `ExtendedUsage = UnextendedUsagePrefix UsageExtensionKeyword+
+            // Usage`, and nothing in `Usage` has to be written
+            SEMICOLON | L_BRACE if self.tagged_member => self.definition_or_usage(cp),
             // bare `locale "en_US" /* ... */` comment element
             LOCALE_KW => {
                 self.start_node_at(cp, COMMENT_ELEM);
@@ -1561,19 +1571,29 @@ impl Parser<'_> {
     /// puts the declaration before `first`, so a transition that reads its
     /// own name as a reference is a transition nothing can name -- the same
     /// trap `connection k connect a to b` sets.
-    fn transition(&mut self, cp: Checkpoint) {
+    ///
+    /// `follows` is what the member before it ended with, or the `{` of
+    /// the body it is first in.
+    fn transition(&mut self, cp: Checkpoint, follows: SyntaxKind) {
         self.start_node_at(cp, CONTROL_STMT);
         self.bump();
         // `TransitionUsage = 'transition' ( UsageDeclaration 'first' )?
         // ownedRelationship += FeatureChainMember ...  'then'
-        // ownedRelationship += TransitionSuccessionMember ActionBody`: the
-        // state it leaves is named before anything is said of how --
-        // `transition then a;` left none, and it is the `then a;` after a
-        // state that leaves the one before it
-        if matches!(
-            self.current(),
-            THEN_KW | ACCEPT_KW | IF_KW | DO_KW | SEMICOLON | L_BRACE
-        ) {
+        // ownedRelationship += TransitionSuccessionMember ActionBody`
+        // names the state it leaves before it says how. `transition if g
+        // then a;` names none and is `TargetTransitionUsage = ... (
+        // 'transition' ( 'accept' ... )? ( 'if' ... )? ( 'do' ... )? | ...
+        // )? 'then' ...`, which leaves the state it is written after:
+        // `StateBodyItem = ... ownedRelationship += BehaviorUsageMember (
+        // ownedRelationship += TargetTransitionUsageMember )*`. First in a
+        // body, or in a package, there is none to leave.
+        let unnamed = match self.current() {
+            THEN_KW | ACCEPT_KW | IF_KW | DO_KW => {
+                self.within == BodyOf::Package || matches!(follows, L_BRACE | EOF)
+            }
+            kind => matches!(kind, SEMICOLON | L_BRACE),
+        };
+        if unnamed {
             self.error("expected the state the transition leaves: `transition` is followed by its source, or by its name and `first`");
         }
         self.opt_short_name();
@@ -1645,6 +1665,11 @@ impl Parser<'_> {
             self.expression();
             self.plain_target = false;
             self.named = true;
+            // `ExhibitStateUsage = OccurrenceUsagePrefix 'exhibit' (
+            // OwnedReferenceSubsetting FeatureSpecializationPart? |
+            // 'state' UsageDeclaration ) ValuePart? StateUsageBody`: the
+            // state it names has the body of one it declares
+            self.is_state = led == EXHIBIT_KW;
         } else {
             // `perform;` performs nothing: every one of these words
             // leads either the usage it names -- `ownedRelationship +=
@@ -2513,7 +2538,9 @@ impl Parser<'_> {
                 // relate the feature after `of`, and carry no payload
                 OF_KW
                     if (self.nth_is_name(1)
-                        || (self.carries_payload && self.nth(1) == L_BRACKET))
+                        || (self.carries_payload
+                            && (matches!(self.nth(1), L_BRACKET | LT)
+                                || self.nth(1).specializes_a_feature())))
                         && !matches!(led, INVERTING_KW | INVERSE_KW | FEATURING_KW) =>
                 {
                     self.payload_part();
@@ -2605,6 +2632,18 @@ impl Parser<'_> {
                 // flow runs into, and the name after the portion kind is
                 // its own, as it is when no `then` leads
                 TIMESLICE_KW | SNAPSHOT_KW if after_flow => {
+                    // `then snapshot part b;`: a kind after the portion
+                    // keyword makes that the prefix of a usage of its own,
+                    // `PartUsage = OccurrenceUsagePrefix 'part' Usage` with
+                    // `OccurrenceUsagePrefix = ... ( portionKind =
+                    // PortionKind )? UsageExtensionKeyword*`. Read as the
+                    // portion itself, it was one with no name beside a
+                    // `part b` that was no snapshot.
+                    if self.nth(1).is_def_kind_kw() || self.nth(1) == HASH {
+                        let nested = self.checkpoint();
+                        self.definition_or_usage(nested);
+                        return;
+                    }
                     self.bump();
                     let before = self.pos;
                     self.opt_decl_name();
@@ -2934,7 +2973,12 @@ impl Parser<'_> {
                      // it, not a payload named `CallGiveItems`: a declaration must say
                      // what the payload specializes -- or, in a flow, give it a value,
                      // which is `PayloadFeature = Identification ValuePart`.
-        let declared = self.nth(1).specializes_a_feature()
+                     // `of <s> p : T` and `of : T`: `PayloadFeature = Identification?
+                     // PayloadFeatureSpecializationPart ValuePart? | ...`
+        let short = self.at(LT);
+        let declared = short
+            || self.current().specializes_a_feature()
+            || self.nth(1).specializes_a_feature()
             || (self.carries_payload && matches!(self.nth(1), EQ | COLON_EQ | DEFAULT_KW));
         if self.at(L_BRACKET) {
             // `flow f of [1] Fuel from a to b` counts the payload before
@@ -2947,6 +2991,7 @@ impl Parser<'_> {
                 self.finish_node();
             }
         } else if declared {
+            self.opt_short_name();
             self.opt_name();
             loop {
                 match self.current() {
@@ -3499,7 +3544,7 @@ impl Parser<'_> {
                 self.start_node(UNARY_EXPR);
                 self.bump();
                 // `ExtentExpression = 'all' TypeResultMember`: a type
-                if all && !self.at_name() {
+                if all && !self.nth_starts_qualified(0) {
                     self.error(format!(
                         "expected the type `all` gives the extent of, found {:?}",
                         self.current()
@@ -3511,7 +3556,7 @@ impl Parser<'_> {
             AT | AT_AT => {
                 self.start_node(UNARY_EXPR);
                 self.bump();
-                if self.at_name() {
+                if self.nth_starts_qualified(0) {
                     self.qualified_name_chain();
                 } else {
                     self.error("expected the type it tests for");
@@ -3529,7 +3574,7 @@ impl Parser<'_> {
             NEW_KW => {
                 self.start_node(UNARY_EXPR);
                 self.bump();
-                if self.at_name() {
+                if self.nth_starts_qualified(0) {
                     self.qualified_name_chain();
                     // `ConstructorExpression = 'new' ownedRelationship +=
                     // InstantiatedTypeMember ownedRelationship +=
@@ -3626,8 +3671,16 @@ impl Parser<'_> {
             match self.current() {
                 DOT | DOT_QUESTION if self.nth_is_name(1) => {
                     self.start_node_at(cp, PATH_EXPR);
+                    // each step is a qualified name, `a.P::b`:
+                    // `FeatureChainMember = FeatureReferenceMember | ...`
+                    // with `memberElement = [QualifiedName]`
+                    let qualifies = self.at(DOT);
                     self.bump();
                     self.bump();
+                    while qualifies && self.at(COLON_COLON) && self.nth_is_name(1) {
+                        self.bump();
+                        self.bump();
+                    }
                     self.finish_node();
                     continue;
                 }
@@ -3654,10 +3707,12 @@ impl Parser<'_> {
                     self.bump();
                     // `xs->P::F(1)`: `InstantiatedTypeMember : Membership =
                     // memberElement = [QualifiedName]`
-                    let invoked = self.at_name();
-                    if self.at_name() {
-                        self.bump();
-                        while self.at(COLON_COLON) && self.nth_is_name(1) {
+                    // and `xs->q.f(1)`: `InstantiatedTypeMember = ... |
+                    // OwnedFeatureChainMember`
+                    let invoked = self.nth_starts_qualified(0);
+                    if invoked {
+                        self.root_or_name();
+                        while matches!(self.current(), COLON_COLON | DOT) && self.nth_is_name(1) {
                             self.bump();
                             self.bump();
                         }
@@ -3670,7 +3725,10 @@ impl Parser<'_> {
                     // ownedRelationship += FunctionReferenceArgumentMember |
                     // ArgumentList ) ...`: one of the three is always
                     // there, and `xs->size` alone invokes nothing
-                    if invoked && !matches!(self.current(), L_PAREN | L_BRACE) && !self.at_name() {
+                    if invoked
+                        && !matches!(self.current(), L_PAREN | L_BRACE)
+                        && !self.nth_starts_qualified(0)
+                    {
                         self.error("expected what the function after `->` is handed: its arguments, a body or a function");
                     }
                     match self.current() {
@@ -3681,9 +3739,9 @@ impl Parser<'_> {
                         // FunctionReferenceMember`, a reference like any
                         // other. Left outside the expression, `max` was
                         // looked up by nothing.
-                        IDENT | UNRESTRICTED_NAME => {
+                        _ if invoked && self.nth_starts_qualified(0) => {
                             self.start_node(NAME_REF);
-                            self.bump();
+                            self.root_or_name();
                             while self.at(COLON_COLON) && self.nth_is_name(1) {
                                 self.bump();
                                 self.bump();
@@ -3739,7 +3797,7 @@ impl Parser<'_> {
             self.start_node_at(cp, BINARY_EXPR);
             self.bump();
             if type_rhs {
-                if self.at_name() || self.at(TILDE) {
+                if self.nth_starts_qualified(0) || self.at(TILDE) {
                     self.type_ref();
                 } else if matches!(
                     self.current(),
@@ -3774,13 +3832,16 @@ impl Parser<'_> {
         // parameter that can be told, and it was dropped without a word.
         let mut named = None;
         while !matches!(self.current(), R_PAREN | EOF) {
-            let names = (self.at_name() && self.nth(1) == EQ) || self.at(REDEFINES_KW);
+            let parameter = self.names_a_parameter();
+            let names = parameter || self.at(REDEFINES_KW);
             if *named.get_or_insert(names) != names && self.at_expr_start() | names {
                 self.error("the arguments of an invocation are all named or all positional");
             }
-            if self.at_name() && self.nth(1) == EQ {
+            if parameter {
                 self.start_node(NAME_REF);
-                self.bump();
+                while !self.at(EQ) {
+                    self.bump();
+                }
                 self.finish_node();
                 self.bump();
                 self.expr_bp(0);
@@ -3806,6 +3867,20 @@ impl Parser<'_> {
         }
         self.expect(R_PAREN);
         self.finish_node();
+    }
+
+    /// Whether an argument names the parameter it is for: `x = 1`, and `F::x
+    /// = 1`, since `ParameterRedefinition : Redefinition = redefinedFeature =
+    /// [QualifiedName]`.
+    fn names_a_parameter(&self) -> bool {
+        if !self.nth_starts_qualified(0) {
+            return false;
+        }
+        let mut at = if self.at(DOLLAR) { 3 } else { 1 };
+        while self.nth(at) == COLON_COLON && self.nth_is_name(at + 1) {
+            at += 2;
+        }
+        self.nth(at) == EQ
     }
 
     /// `{ ... }` used as an expression body (after `->collect` etc.)
