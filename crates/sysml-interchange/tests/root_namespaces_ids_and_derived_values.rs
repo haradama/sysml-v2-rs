@@ -789,3 +789,152 @@ fn a_connector_is_featured_by_default_by_the_nearest_type_featuring_all_it_relat
         id(named(&objects, "inner"))
     );
 }
+
+/// `member = membership.memberElement` and `ownedMember =
+/// ownedMembership->selectByKind(OwningMembership).ownedMemberElement`:
+/// what an alias is for is a member and not owned, and a value is a
+/// member through the feature value that owns it, as a filter's condition
+/// is through the membership it is written in.
+#[test]
+fn a_member_is_what_any_membership_holds() {
+    let objects = exported(
+        "package P {\n\
+         \tpackage Q { part def A; }\n\
+         \talias B for Q::A;\n\
+         \tattribute x = 3;\n\
+         \tattribute y = x;\n\
+         \tfilter true;\n\
+         }\n",
+    );
+    let holds = |of: &Json, what: &Json| of.as_array().unwrap().contains(&id(what));
+    let p = named(&objects, "P");
+    let a = named(&objects, "A");
+    assert!(holds(&p["member"], a), "{}", p["member"]);
+    assert!(!holds(&p["ownedMember"], a));
+    let condition = of_type(&objects, "LiteralBoolean");
+    assert!(holds(&p["ownedMember"], condition));
+    assert!(holds(&p["member"], condition));
+    let value = of_type(&objects, "LiteralInteger");
+    assert!(holds(&named(&objects, "x")["ownedMember"], value));
+    // and what an expression refers to is a member of the expression
+    let refers = of_type(&objects, "FeatureReferenceExpression");
+    assert!(holds(&refers["member"], named(&objects, "x")));
+    // each of them once
+    let members = p["member"].as_array().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    assert!(members.iter().all(|it| seen.insert(it.to_string())));
+}
+
+/// `nestedUsage = ownedFeature->selectByKind(Usage)`: a variant, a literal
+/// of an enumeration and a metadata annotation are usages a type owns and
+/// no features of it.
+#[test]
+fn a_usage_that_is_no_feature_is_no_owned_usage() {
+    let objects = exported(
+        "package P {\n\
+         \tmetadata def M;\n\
+         \tenum def E { enum red; }\n\
+         \tvariation part def V { variant part v1; part w; }\n\
+         \tpart p { @M; part sub; }\n\
+         }\n",
+    );
+    assert_eq!(named(&objects, "E")["ownedUsage"], json!([]));
+    assert_eq!(
+        named(&objects, "V")["ownedUsage"],
+        json!([id(named(&objects, "w"))])
+    );
+    assert_eq!(
+        named(&objects, "p")["nestedUsage"],
+        json!([id(named(&objects, "sub"))])
+    );
+}
+
+/// `reqId` redefines `declaredShortName`, and a document that says only
+/// the one says the other.
+#[test]
+fn a_requirement_is_identified_by_its_short_name() {
+    let objects = exported(
+        "package P { requirement def <'R1'> RD; requirement <'R2'> rq : RD; requirement none; }\n",
+    );
+    assert_eq!(named(&objects, "RD")["reqId"], "R1");
+    assert_eq!(named(&objects, "rq")["reqId"], "R2");
+    assert_eq!(named(&objects, "none")["reqId"], Json::Null);
+    let (model, roots) =
+        from_json(&json!([{ "@type": "RequirementDefinition", "@id": "r", "reqId": "R9" }]))
+            .unwrap();
+    assert_eq!(
+        model
+            .maybe(roots[0], "declaredShortName")
+            .and_then(|it| it.as_str()),
+        Some("R9")
+    );
+}
+
+/// `AliasMember : Membership = MemberPrefix 'alias' ( '<' memberShortName
+/// = NAME '>' )? ( memberName = NAME )? 'for' ...`: the names are what the
+/// membership calls what it is for, it has none of its own, and it is as
+/// visible as it was written -- here, and through a document and back.
+#[test]
+fn an_alias_is_a_membership_with_the_visibility_and_the_names_it_was_written_with() {
+    let ws = workspace(&[(
+        "m.sysml",
+        "package P { part def A; private alias <a> B for A; alias <c> for A; }\n",
+    )]);
+    let first = to_json(ws.model());
+    let (model, _) = from_json(&first).unwrap();
+    for document in [first, to_json(&model)] {
+        let said: Vec<[Json; 5]> = document
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|it| it["@type"] == "Membership")
+            .map(|it| {
+                [
+                    "visibility",
+                    "memberShortName",
+                    "memberName",
+                    "declaredShortName",
+                    "declaredName",
+                ]
+                .map(|of| it[of].clone())
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                [
+                    json!("private"),
+                    json!("a"),
+                    json!("B"),
+                    Json::Null,
+                    Json::Null
+                ],
+                [
+                    json!("public"),
+                    json!("c"),
+                    Json::Null,
+                    Json::Null,
+                    Json::Null
+                ],
+            ]
+        );
+    }
+}
+
+/// What an alias is for is never the comment in its body, where the name
+/// it gives finds nothing.
+#[test]
+fn an_alias_of_nothing_is_not_for_its_own_documentation() {
+    let mut ws = sysml_semantics::Workspace::new();
+    ws.add_file(
+        "m.sysml",
+        "package P { alias B for Nope { doc /* d */ } }\n",
+    );
+    ws.resolve_all();
+    let objects = to_json(ws.model()).as_array().unwrap().clone();
+    let alias = of_type(&objects, "Membership");
+    assert_eq!(alias["memberElement"], Json::Null);
+    let doc = of_type(&objects, "Documentation");
+    assert_eq!(alias["ownedRelatedElement"], json!([id(doc)]));
+    assert_eq!(alias["relatedElement"].as_array().unwrap().len(), 2);
+}

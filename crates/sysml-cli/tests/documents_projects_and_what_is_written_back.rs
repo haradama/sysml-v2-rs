@@ -551,3 +551,74 @@ fn a_project_archive_whose_model_was_replaced_is_refused() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `deriveInvocationExpressionArgument`: "in an order corresponding to the
+/// order of the input parameters of the instantiatedType that the
+/// ownedFeatures redefine", and of a constructor, of its features --
+/// whatever order the text names them in. And the function an operator
+/// stands for is the library's of that name, evaluable or not.
+#[test]
+fn an_invocation_is_of_what_it_invokes_in_the_order_that_takes_it() {
+    let dir = scratch("invoked");
+    let file = written(
+        &dir,
+        "m.sysml",
+        "package M {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tcalc def Sub { in a : Real; in b : Real; a - b }\n\
+         \tattribute def AD { attribute u : Real; attribute w : Real; }\n\
+         \tattribute x = Sub(b = 1.5, a = 2.5);\n\
+         \tattribute y = new AD(w = 1.5, u = 2.5);\n\
+         \tattribute z = 3 [SI::kg];\n\
+         \tattribute t = all AD;\n\
+         \tattribute n = ~x;\n\
+         }\n",
+    );
+    let objects = exported(&file);
+    let by_id = |it: &Value| {
+        objects
+            .iter()
+            .find(|object| object["@id"] == it["@id"])
+            .unwrap_or_else(|| panic!("{it} is written"))
+    };
+    for kind in ["InvocationExpression", "ConstructorExpression"] {
+        let of = objects.iter().find(|it| it["@type"] == kind).unwrap();
+        let values: Vec<f64> = of["argument"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| by_id(it)["value"].as_f64().unwrap())
+            .collect();
+        assert_eq!(values, [2.5, 1.5], "{kind}");
+    }
+    for operator in ["[", "all", "~"] {
+        let of = objects
+            .iter()
+            .find(|it| it["operator"] == operator)
+            .unwrap();
+        assert!(of["instantiatedType"]["@id"].is_string(), "`{operator}`");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A connection of two things has two ends, whatever says so: what the
+/// library's `binaryConnections` brings in of its own is what the two
+/// stand in the place of.
+#[test]
+fn a_connection_of_two_things_has_two_ends() {
+    let dir = scratch("ends");
+    let file = written(
+        &dir,
+        "m.sysml",
+        "package M { part a; part b; connection c connect a to b; connect a to b; }\n",
+    );
+    let connections: Vec<Value> = exported(&file)
+        .into_iter()
+        .filter(|it| it["@type"] == "ConnectionUsage")
+        .collect();
+    assert_eq!(connections.len(), 2);
+    for it in connections {
+        assert_eq!(it["connectorEnd"].as_array().unwrap().len(), 2, "{it}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

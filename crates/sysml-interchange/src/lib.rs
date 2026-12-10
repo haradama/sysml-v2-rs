@@ -1322,7 +1322,11 @@ impl<'a> Closures<'a> {
             }
         }
         // `removeRedefinedFeatures`: one another of them redefines, and
-        // one whose redefined features a feature owned here redefines
+        // one whose redefined features a feature owned here redefines --
+        // through what it redefines as well: the ends of `connect a to b`
+        // redefine `BinaryConnection::source`, which the library's
+        // `binaryConnections : Connection` does not inherit, and stood
+        // beside the `BinaryLink::source` that redefines and it does
         let redefined: Vec<std::collections::HashSet<ElementId>> = candidates
             .iter()
             .map(|&membership| self.all_redefined(membership))
@@ -1335,7 +1339,11 @@ impl<'a> Closures<'a> {
         let redefined_here: std::collections::HashSet<ElementId> = self
             .owned_features(id)
             .into_iter()
-            .flat_map(|feature| self.redefined_by(feature).collect::<Vec<_>>())
+            .flat_map(|feature| {
+                let mut all = self.all_redefined(feature);
+                all.remove(&feature);
+                all
+            })
             .collect();
         let out: Vec<ElementId> = candidates
             .iter()
@@ -1806,16 +1814,21 @@ impl Writing<'_> {
         }
     }
 
-    /// What such a membership brings in: the member a bridge holds, or
-    /// what an alias stands for, where that is known.
+    /// What such a membership brings in: the member a bridge holds, the
+    /// element a membership owns, or what an alias stands for, where that
+    /// is known -- and nothing for what is no membership.
     fn member_held(&self, membership: ElementId) -> Option<ElementId> {
-        match bridged(self.model, membership) {
-            true => Some(membership),
-            false => self
-                .model
-                .get(membership, "memberElement")
-                .and_then(Value::as_id),
+        if bridged(self.model, membership) {
+            return Some(membership);
         }
+        let kind = self.model.kind(membership);
+        if kind.is_a(ElementKind::OwningMembership) {
+            return related_to(self.model, membership).first().copied();
+        }
+        kind.is_a(ElementKind::Membership)
+            .then(|| self.model.get(membership, "memberElement"))
+            .flatten()
+            .and_then(Value::as_id)
     }
 
     fn membership_of(&self, id: ElementId) -> Option<Json> {
@@ -1915,6 +1928,18 @@ impl Writing<'_> {
                         object.insert(meta.name.into(), value);
                         continue;
                     }
+                    // an alias gives what it is for a name, and has none:
+                    // `AliasMember : Membership = 'alias' ( '<'
+                    // memberShortName = NAME '>' )? ( memberName = NAME )?`
+                    if self.model.kind(id) == ElementKind::Membership
+                        && matches!(
+                            meta.name,
+                            "declaredName" | "declaredShortName" | "name" | "shortName"
+                        )
+                    {
+                        object.insert(meta.name.into(), Json::Null);
+                        continue;
+                    }
                     if let Some(value) = self.derive_over_stored(id, meta) {
                         object.insert(meta.name.into(), value);
                         continue;
@@ -1954,8 +1979,11 @@ impl Writing<'_> {
                     // the filter package `import A::*[@Safety]` is written
                     // as. `expose Nope::*;` owns the text it was written as
                     // too, and with nothing resolved that text stood in for
-                    // the namespace exposed.
-                    let import = self.model.kind(id).is_a(ElementKind::Import);
+                    // the namespace exposed. An alias that resolved to
+                    // nothing is for the `doc` in its body no more than
+                    // that.
+                    let import = self.model.kind(id).is_a(ElementKind::Import)
+                        || self.model.kind(id) == ElementKind::Membership;
                     let owned: Vec<ElementId> = related_to(self.model, id);
                     let related: Vec<Json> = owned
                         .iter()
@@ -2217,28 +2245,28 @@ impl Writing<'_> {
                 }
                 Some(Json::Array(all))
             }
-            "ownedMember" => Some(
-                self.references(
-                    &self
-                        .owned(id)
-                        .iter()
-                        .filter(|&&child| bridged(self.model, child))
-                        .copied()
-                        .collect::<Vec<_>>(),
-                ),
-            ),
-            "member" => {
-                let mut members: Vec<ElementId> = self
+            // `ownedMembership->selectByKind(OwningMembership).
+            // ownedMemberElement`: a value and a filter's condition are
+            // held through memberships of their own
+            "ownedMember" => {
+                let members: Vec<ElementId> = self
                     .owned(id)
                     .iter()
-                    .copied()
-                    .filter(|&child| bridged(self.model, child))
+                    .filter(|&&child| self.model.kind(child) != ElementKind::Membership)
+                    .filter_map(|&child| self.member_held(child))
                     .collect();
-                let mut seen: std::collections::HashSet<ElementId> =
-                    members.iter().copied().collect();
-                for &imported in self.extras.imported.get(&id).into_iter().flatten() {
-                    if seen.insert(imported) {
-                        members.push(imported);
+                Some(self.references(&members))
+            }
+            // `membership.memberElement`: of every membership beside it
+            "member" => {
+                let mut members: Vec<ElementId> = Vec::new();
+                let mut seen: std::collections::HashSet<ElementId> = Default::default();
+                let owned = self.owned(id).iter();
+                for &held in owned.chain(self.extras.imported.get(&id).into_iter().flatten()) {
+                    if let Some(member) = self.member_held(held) {
+                        if seen.insert(member) {
+                            members.push(member);
+                        }
                     }
                 }
                 if is_type {
@@ -2279,6 +2307,15 @@ impl Writing<'_> {
                 self.model
                     .member_visibility(id)
                     .unwrap_or(Vis::Private)
+                    .keyword()
+                    .into(),
+            ),
+            // and a membership held as itself -- `private alias A for B;`
+            // -- is as visible as it was declared
+            "visibility" if kind.is_a(ElementKind::Membership) => Some(
+                self.model
+                    .member_visibility(id)
+                    .unwrap_or(Vis::Public)
                     .keyword()
                     .into(),
             ),
@@ -2414,12 +2451,6 @@ impl Writing<'_> {
                     all.insert(0, self.reference(&owning));
                 }
                 Some(Json::Array(all))
-            }
-            "nestedUsage" if kind.is_a(ElementKind::Usage) => {
-                Some(self.owned_of_kind(id, ElementKind::Usage))
-            }
-            "ownedUsage" if kind.is_a(ElementKind::Definition) => {
-                Some(self.owned_of_kind(id, ElementKind::Usage))
             }
             // `isReference = not isComposite`: a `ref part`, a port and a
             // part at package level are referential, and written at its
@@ -3339,6 +3370,33 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
                         }
                     }
                 }
+                // the names an alias gives what it is for are kept where
+                // the notation's reader keeps them, and are what finds it
+                // again: `import P::Ali;` names the membership
+                "memberName" | "memberShortName" if kind == ElementKind::Membership => {
+                    if let Some(name) = value.as_str() {
+                        let kept = match key.as_str() {
+                            "memberName" => "declaredName",
+                            _ => "declaredShortName",
+                        };
+                        model.set(*id, kept, Value::String(name.to_string()));
+                    }
+                }
+                "declaredName" if kind == ElementKind::Membership
+                    && object.get("memberName").is_some_and(Json::is_string) => {}
+                "declaredShortName" if kind == ElementKind::Membership
+                    && object.get("memberShortName").is_some_and(Json::is_string) => {}
+                // `reqId` redefines `declaredShortName`
+                "reqId" => {
+                    let unsaid = !object.get("declaredShortName").is_some_and(Json::is_string);
+                    if let Some(id_text) = value.as_str().filter(|_| unsaid) {
+                        model.set(
+                            *id,
+                            "declaredShortName",
+                            Value::String(id_text.to_string()),
+                        );
+                    }
+                }
                 _ => {
                     let Some(meta) = kind.feature(key) else {
                         continue; // tolerate foreign properties
@@ -3386,7 +3444,8 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
                         // which is where the exporter reads it from.
                         match (key.as_str(), &converted) {
                             ("visibility", Value::EnumLit(written))
-                                if kind.is_a(ElementKind::Import) =>
+                                if kind.is_a(ElementKind::Import)
+                                    || kind.is_a(ElementKind::Membership) =>
                             {
                                 if let Some(visibility) = Vis::written(written) {
                                     model.set_member_visibility(*id, visibility);
@@ -5023,7 +5082,9 @@ mod tests {
             .iter()
             .find(|object| object["@type"] == "Membership")
             .expect("the alias was reified");
-        assert_eq!(alias["declaredName"], "Q");
+        // `AliasMember : Membership = ... memberName = NAME`: the name is of
+        // what it is for, and the membership has none of its own
+        assert_eq!(alias["declaredName"], Json::Null);
         assert_eq!(alias["memberName"], "Q");
         assert_eq!(alias["memberShortName"], Json::Null);
     }
