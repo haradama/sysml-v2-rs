@@ -134,6 +134,15 @@ pub struct Definition {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<Variant>,
+    /// What each member of an enumeration that has a value is worth:
+    /// `enum def Level :> Integer { low = 1; high = 10; }`, by the name
+    /// in [`values`](Self::values).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub value_of: std::collections::BTreeMap<String, Given>,
+    /// Whether a state definition is in all of its
+    /// [`states`](Self::states) at once rather than in one at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_parallel: bool,
     /// The states of a state definition, in declaration order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
@@ -253,6 +262,11 @@ pub struct Feature {
     /// What the model says it is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documentation: Option<String>,
+    /// What this one says in a body of its own, beyond its type: `part eng
+    /// : Engine { attribute :>> power = 99.0; }` is an `Engine` whose power
+    /// is 99, and not the one `Engine` says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<Feature>,
 }
 
 /// How many of it there are.
@@ -588,13 +602,14 @@ fn declared_by_a_package(ws: &Workspace, id: ElementId) -> bool {
 /// definition at all.
 fn shape_of(ws: &mut Workspace, id: ElementId) -> Option<&'static str> {
     // asked before the walk over supertypes below, which wants the
-    // workspace to itself
+    // workspace to itself -- and which only what is a type of value needs,
+    // of everything there is in the model
     let bare = !ws
         .model()
         .owned(id)
         .iter()
         .any(|&child| is_feature_kind(ws.model().kind(child)));
-    let under = primitive_of(ws, id).is_some();
+    let under = ws.model().kind(id).is_a(ElementKind::DataType) && primitive_of(ws, id).is_some();
     let model = ws.model();
     Some(match model.kind(id) {
         // A metadata definition is the vocabulary an annotation is
@@ -693,6 +708,12 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
             .filter(|&&child| ws.model().kind(child) == ElementKind::EnumerationUsage)
             .filter_map(|&child| ws.model().name(child).map(str::to_string))
             .collect(),
+        value_of: owned
+            .iter()
+            .filter(|&&child| ws.model().kind(child) == ElementKind::EnumerationUsage)
+            .filter_map(|&child| Some((ws.model().name(child)?.to_string(), given(ws, child)?)))
+            .collect(),
+        is_parallel: ws.model().flag(id, "isParallel"),
         subject: {
             let asked = owned
                 .iter()
@@ -829,6 +850,14 @@ fn is_feature_kind(kind: ElementKind) -> bool {
 }
 
 fn feature(ws: &mut Workspace, child: ElementId) -> Feature {
+    let body: Vec<ElementId> = ws
+        .model()
+        .owned(child)
+        .iter()
+        .copied()
+        .filter(|&it| is_feature(ws, it))
+        .collect();
+    let features = body.into_iter().map(|it| feature(ws, it)).collect();
     let typed = crate::generate::held_type(ws.model(), child);
     let (lower, upper) = bounds(ws, child);
     let borrowed = sysml_model::redefined(ws.model(), child).and_then(|it| ws.model().name(it));
@@ -862,6 +891,7 @@ fn feature(ws: &mut Workspace, child: ElementId) -> Feature {
         default: given(ws, child),
         redefines: redefines(ws, child),
         documentation: ws.documentation_of(child),
+        features,
     }
 }
 
@@ -898,13 +928,32 @@ fn primitive_of(ws: &mut Workspace, ty: ElementId) -> Option<&'static str> {
         return Some("Real");
     }
     let mut seen = std::collections::HashSet::new();
+    let mut asked = std::collections::HashSet::new();
     let mut queue = vec![ty];
     while let Some(next) = queue.pop() {
         if !seen.insert(next) {
             continue;
         }
-        if let Some(found) = sysml_model::library_primitive(ws.model(), next) {
-            return Some(found);
+        // which looks at everything `next` is declared to specialize, and
+        // is asked once for all of those: asked of each in turn, a chain
+        // of `n` definitions was walked `n` times for each of them
+        if !asked.contains(&next) {
+            if let Some(found) = sysml_model::library_primitive(ws.model(), next) {
+                return Some(found);
+            }
+            let mut under = vec![next];
+            while let Some(at) = under.pop() {
+                if asked.insert(at) {
+                    let model = ws.model();
+                    under.extend(
+                        model
+                            .owned(at)
+                            .iter()
+                            .filter(|&&it| model.kind(it) == ElementKind::Subclassification)
+                            .filter_map(|&it| model.superclassifier(it)),
+                    );
+                }
+            }
         }
         queue.extend(ws.supertypes(next));
     }
@@ -1199,13 +1248,28 @@ fn trigger(ws: &mut Workspace, accept: ElementId) -> Option<Trigger> {
     let waits = sysml_model::payload_parameter(model, accept)?;
     let typed = model.type_of(waits);
     let name = model.name(waits).unwrap_or_default().to_string();
+    let (kind, expression) = event(model, waits)?;
+    Some(Trigger {
+        kind,
+        name,
+        typed_by: typed.map(|ty| ws.qualified_name_of(ty)),
+        expression,
+    })
+}
+
+/// What kind of event the payload parameter of an `accept` waits for, and
+/// the expression of a `when`, an `after` or an `at`.
+pub(crate) fn event(
+    model: &sysml_model::Model,
+    waits: ElementId,
+) -> Option<(String, Option<String>)> {
     let invoked = model
         .owned(waits)
         .iter()
         .filter(|&&child| model.kind(child) == ElementKind::FeatureValue)
         .filter_map(|&value| model.maybe(value, "value").and_then(Value::as_id))
         .find(|&value| model.kind(value) == ElementKind::TriggerInvocationExpression);
-    let (kind, expression) = match invoked {
+    Some(match invoked {
         Some(invocation) => {
             let kind = model
                 .maybe(invocation, "kind")
@@ -1227,12 +1291,6 @@ fn trigger(ws: &mut Workspace, accept: ElementId) -> Option<Trigger> {
             (kind, written)
         }
         None => (signal(), None),
-    };
-    Some(Trigger {
-        kind,
-        name,
-        typed_by: typed.map(|ty| ws.qualified_name_of(ty)),
-        expression,
     })
 }
 
