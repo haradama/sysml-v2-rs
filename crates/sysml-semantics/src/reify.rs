@@ -627,8 +627,7 @@ impl Workspace {
                 }
             };
             if let Some((_, name)) = named_at.as_ref().filter(|(named, _)| *named == at) {
-                self.model
-                    .set(end, "declaredName", Value::String(name.clone()));
+                self.name_element(end, name.clone());
             }
             ends.push((at, end));
         }

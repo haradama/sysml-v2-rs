@@ -35,6 +35,35 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 - `attribute a = D;`, where `D` is a definition, and `part x-y;` are
   errors. Neither was reported.
 
+### Reading and checking a model does less work for the same answers
+
+`sysmlv2-model`, `sysmlv2-semantics`
+
+From Rubiaceae65/sysml-v2-rs. Seven changes to what a read and a check
+do per call; none changes what is built, resolved or reported.
+
+- `ElementKind::is_a` and `ElementKind::feature` read tables, and no
+  longer walk a metaclass's ancestors.
+- `Model::maybe` reads the property off the element without asking the
+  metaclass first.
+- The builder looks for a keyword among a declaration's tokens where
+  they are, and no longer gathers them for every question.
+- `check_rules` reads the OCL of the constraints once per process, and
+  works out which metaclasses a model builds once per check.
+- `named_globally` takes its candidates from an index of the elements by
+  name. The ends of a connector, which are named after they are made,
+  are entered in it too.
+
+### `sysml mcp` takes several project roots
+
+`sysmlv2-cli`
+
+From MichaelD-42/sysml-v2-rs. `--project` may be given more than once,
+and `SYSML_PROJECT_PATH` may hold a list of paths, as `PATH` does: the
+roots are one project, and a file reached twice is read once. `project`
+in an answer is a list where there are several roots, and the one root
+as before where there is one.
+
 ### What forks of this repository had found
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`

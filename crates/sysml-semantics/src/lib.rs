@@ -2342,7 +2342,10 @@ mod tests {
         holds(&mut ws);
         // a copy starts from what was entered, and enters what it makes
         let mut copy = ws.clone();
-        ws.add_file("late.sysml", "package Late { part def Wheel; part w : Wheel; }");
+        ws.add_file(
+            "late.sysml",
+            "package Late { part def Wheel; part w : Wheel; }",
+        );
         ws.resolve_all();
         assert_eq!(holds(&mut ws), 9);
         let late = ws.named_globally("Late::Wheel").expect("declared since");
@@ -2350,5 +2353,32 @@ mod tests {
         assert_eq!(ws.declaring("Wheel").len(), 3);
         assert_eq!(copy.declaring("Wheel").len(), 2);
         assert!(copy.named_globally("Late::Wheel").is_none());
+    }
+
+    /// The end of a connector is made by resolution and named after, so
+    /// the index may have passed it over by then.
+    #[test]
+    fn an_end_named_after_it_is_made_is_found_by_its_name() {
+        let mut ws = Workspace::new();
+        ws.add_file(
+            "m.sysml",
+            "package M { part def X { port p; } part a : X; part b : X; \
+             connection c connect left ::> a.p to right ::> b.p; }",
+        );
+        ws.resolve_all();
+        for name in ["left", "right"] {
+            let scanned: Vec<ElementId> = ws
+                .named_elements()
+                .filter(|&(_, it)| it == name)
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(scanned.len(), 1, "{name}");
+            assert_eq!(ws.declaring(name), scanned, "{name}");
+        }
+        // named before the index is asked, and after it has gone past
+        let made = ws.model.create(ElementKind::Feature);
+        ws.declaring("late");
+        ws.name_element(made, "late".into());
+        assert_eq!(ws.declaring("late"), [made]);
     }
 }

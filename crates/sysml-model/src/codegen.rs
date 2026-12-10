@@ -711,7 +711,11 @@ fn generate(
         writeln!(w, "            [{}],", row.join(", ")).unwrap();
     }
     writeln!(w, "        ];").unwrap();
-    writeln!(w, "        let (kind, of) = (self as usize, ancestor as usize);").unwrap();
+    writeln!(
+        w,
+        "        let (kind, of) = (self as usize, ancestor as usize);"
+    )
+    .unwrap();
     writeln!(w, "        KINDS_OF[kind][of / 64] & (1 << (of % 64)) != 0").unwrap();
     writeln!(w, "    }}").unwrap();
     writeln!(w).unwrap();

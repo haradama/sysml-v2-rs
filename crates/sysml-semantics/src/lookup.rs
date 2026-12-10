@@ -111,11 +111,11 @@ impl Workspace {
     /// them: what [`named_elements`](Self::named_elements) filtered by the
     /// name gives.
     ///
-    /// An index, entered as the model grows. A declared name is written
-    /// where the element is built from its text and nowhere afterwards --
-    /// resolution makes elements and relates them, and names none -- so
-    /// what was entered stands, and only the elements made since the last
-    /// question are read.
+    /// An index, entered as the model grows, so only the elements made
+    /// since the last question are read. An element is named as it is
+    /// made, except the end of a connector, which resolution makes and
+    /// then names: that goes through
+    /// [`name_element`](Self::name_element), which enters it.
     pub(crate) fn declaring(&mut self, name: &str) -> Vec<ElementId> {
         let (entered, by_name) = &mut self.declared;
         for id in self.model.ids().skip(*entered) {
@@ -125,6 +125,17 @@ impl Workspace {
         }
         *entered = self.model.len();
         by_name.get(name).cloned().unwrap_or_default()
+    }
+    /// Name an element that was made without one, and enter it among what
+    /// declares the name where it has been passed over already.
+    pub(crate) fn name_element(&mut self, id: ElementId, name: String) {
+        let (entered, by_name) = &mut self.declared;
+        if id.index() < *entered {
+            let declaring = by_name.entry(name.clone()).or_default();
+            let at = declaring.partition_point(|it| it.index() < id.index());
+            declaring.insert(at, id);
+        }
+        self.model.set(id, "declaredName", Value::String(name));
     }
     /// Resolve a qualified name starting from the scope that contains
     /// `elem`. `elem` itself is excluded from name matches: a feature's own
