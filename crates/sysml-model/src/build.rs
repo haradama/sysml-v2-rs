@@ -715,12 +715,22 @@ fn reify_multiplicity(model: &mut Model, node: &SyntaxNode, owner: ElementId, bu
         .find(|it| !it.kind().is_trivia())
         .is_some_and(|it| it.kind() == THEN_KW)
     };
+    // and nor the `[3]` of `then [3] merge m;`, which the statement that
+    // declares the node writes of the end its succession runs from
+    let after_then = |clause: &SyntaxNode| {
+        node.kind() == CONTROL_STMT
+            && std::iter::successors(clause.prev_sibling_or_token(), |it| {
+                it.prev_sibling_or_token()
+            })
+            .find(|it| !it.kind().is_trivia())
+            .is_some_and(|it| it.kind() == THEN_KW)
+    };
     let own_clause = node
         .children_with_tokens()
         .take_while(|part| !(connector && introduces_connector_end(part.kind())))
         .filter_map(|part| part.into_node())
         .filter(|child| !(counted && counts_an_end(child)))
-        .filter(|child| !of_payload.contains(child) && !before_then(child))
+        .filter(|child| !of_payload.contains(child) && !before_then(child) && !after_then(child))
         .find(|child| child.kind() == MULTIPLICITY);
     let written: Vec<sysml_syntax::SyntaxElement> = match own_clause {
         Some(clause) => clause.children_with_tokens().collect(),
@@ -2283,10 +2293,14 @@ fn reify_effect(model: &mut Model, node: &SyntaxNode, transition: ElementId, bui
     } else if accepts {
         ElementKind::AcceptActionUsage
     } else {
-        ElementKind::ActionUsage
+        // `TransitionPerformActionUsage : PerformActionUsage`
+        ElementKind::PerformActionUsage
     };
     let effect = model.create(kind);
     model.add_owned(transition, effect);
+    // a name nobody wrote, and the one the published examples reach it by
+    // (`delivering.effect.sentMessage`): it redefines the library's
+    // `effect`, which the transition then does not inherit beside it
     model.set(effect, "declaredName", Value::String("effect".to_string()));
     model.set(transition, "effectAction", Value::RefList(vec![effect]));
     // `do send 1 to p` is a send action like any other, and

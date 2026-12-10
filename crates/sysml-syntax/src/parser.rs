@@ -2678,6 +2678,7 @@ impl Parser<'_> {
             let after_flow = matches!(previous, THEN_KW | ELSE_KW | FIRST_KW);
             let after_connect = matches!(previous, CONNECT_KW | ALLOCATE_KW);
             let after_do = previous == DO_KW;
+            let acts = matches!(previous, ENTRY_KW | DO_KW | EXIT_KW);
             // whether an operand read now is the name of something this
             // statement relates, and no value
             let refers = match previous {
@@ -2971,7 +2972,15 @@ impl Parser<'_> {
                 // the action the succession runs into
                 k if may_declare
                     && k.is_def_kind_kw()
-                    && (self.nth_is_name(1) || (after_flow && self.nth(1) == L_BRACE)) =>
+                    && (self.nth_is_name(1)
+                        || (after_flow && self.nth(1) == L_BRACE)
+                        // `entry action : Act;`: `'action' UsageDeclaration`,
+                        // whose name is as optional as any usage's. Read as
+                        // clauses of the statement, its type was dropped.
+                        || (acts
+                            && k == ACTION_KW
+                            && (matches!(self.nth(1), COLON | TYPED_KW | DEFINED_KW | L_BRACKET)
+                                || self.nth(1).specializes_a_feature()))) =>
                 {
                     let nested = self.checkpoint();
                     self.declaring_effect = after_do;

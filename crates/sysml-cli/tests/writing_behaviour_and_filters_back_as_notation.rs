@@ -943,3 +943,25 @@ fn a_connection_through_a_path_is_written_with_the_path() {
     let src = "package P { port def V; part def X { port r : V; } part p : X; part q : X; connection c connect p.r to q.r; }";
     said(&written(src, false), "connect p.r to q.r;");
 }
+
+#[test]
+fn how_many_run_on_is_said_of_the_flow_and_not_of_the_step() {
+    let src = "package P { action def M { action q; first q; then [2] action d; then [3] merge m; [4] then q; } }";
+    let w = written_after(src, false, |doc| {
+        let merge = all(doc, "MergeNode")[0];
+        assert!(doc[merge]["multiplicity"].is_null(), "{}", doc[merge]);
+    });
+    said(&w, "then [2] action d;");
+    said(&w, "then [3] merge m;");
+    said(&w, "[4] then q;");
+}
+
+#[test]
+fn an_action_a_state_does_keeps_its_type_where_it_has_no_name() {
+    let src = "package P { action def Act; action h; state def S { entry action : Act; state a; transition t first a do h then a; } }";
+    let w = written_after(src, false, |doc| {
+        assert_eq!(all(doc, "PerformActionUsage").len(), 2);
+    });
+    said(&w, "entry action : Act;");
+    said(&w, "do h");
+}

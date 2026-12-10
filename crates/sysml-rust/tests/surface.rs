@@ -977,3 +977,20 @@ fn a_parameter_does_not_take_an_output_s_name() {
         assert_eq!(names.len(), all, "{sysml}");
     }
 }
+
+/// A note a reader of another language left is a comment however many
+/// lines it came on: past a line break it would be the model's own text.
+#[test]
+fn a_note_of_many_lines_stays_in_its_comment() {
+    let json = r#"{
+        "language": "python",
+        "module": "m",
+        "tool": "t\npart def FromTool;",
+        "skipped": [ "Pair\npart def FromSkipped;" ]
+    }"#;
+    let surface: Surface = serde_json::from_str(json).unwrap();
+    let sysml = sysml_rust::surface::to_sysml(&surface, None).sysml;
+    for line in sysml.lines().filter(|it| it.contains("From")) {
+        assert!(line.trim_start().starts_with("//"), "{sysml}");
+    }
+}

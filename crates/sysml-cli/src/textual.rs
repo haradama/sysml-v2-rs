@@ -1720,6 +1720,16 @@ impl Writer<'_> {
         }
         let indent = "    ".repeat(depth);
         let prefix = self.prefix(elem);
+        // `SourceEnd = ( ownedRelationship += OwnedMultiplicity )?`: how
+        // many of the step before it run on, where that is not the one an
+        // end is of anyway
+        let counted = model
+            .owned(ends[0])
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == K::MultiplicityRange && !model.flag(it, "isImplied"))
+            .and_then(|range| self.multiplicity(range))
+            .filter(|written| written != "[1]");
         // what it runs to, declared next, is declared in it
         let next = model.owner(elem).and_then(|owner| {
             let members = model.owned(owner);
@@ -1744,13 +1754,19 @@ impl Writer<'_> {
             let saved = std::mem::take(&mut self.out);
             self.member(target, depth);
             let written = std::mem::replace(&mut self.out, saved);
-            let _ = write!(self.out, "{indent}{prefix}then {}", written.trim_start());
+            let counted = counted.map_or(String::new(), |it| format!("{it} "));
+            let written = written.trim_start();
+            // `then [2] action b;`: after the word, as `SourceSuccession`
+            let _ = write!(self.out, "{indent}{prefix}then {counted}{written}");
             return true;
         }
         let Some(named) = self.feature_ref(target) else {
             return false;
         };
-        let _ = writeln!(self.out, "{indent}{prefix}then {named};");
+        // `[2] then b;`: before it, as `TargetSuccession` has it, where
+        // what follows the word counts the end it runs to
+        let counted = counted.map_or(String::new(), |it| format!("{it} "));
+        let _ = writeln!(self.out, "{indent}{prefix}{counted}then {named};");
         true
     }
 

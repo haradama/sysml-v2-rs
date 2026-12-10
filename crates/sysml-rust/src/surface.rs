@@ -480,9 +480,9 @@ pub fn to_sysml(surface: &Surface, package: Option<&str>) -> Imported {
     writeln!(
         out,
         "// generated from {} `{}` by `{}` -- DO NOT EDIT",
-        surface.unit.as_deref().unwrap_or("module"),
-        surface.module,
-        surface.tool.as_deref().unwrap_or("sysml import-code")
+        one_line(surface.unit.as_deref().unwrap_or("module")),
+        one_line(&surface.module),
+        one_line(surface.tool.as_deref().unwrap_or("sysml import-code"))
     )
     .expect("writing to a String cannot fail");
     writeln!(out, "package {} {{", quoted(&package_name)).unwrap();
@@ -569,7 +569,7 @@ pub fn to_sysml(surface: &Surface, package: Option<&str>) -> Imported {
     if !skipped.is_empty() {
         writeln!(out, "\n\t// not imported (no monomorphic SysML shape):").unwrap();
         for line in &skipped {
-            writeln!(out, "\t//   {line}").unwrap();
+            writeln!(out, "\t//   {}", one_line(line)).unwrap();
         }
     }
     writeln!(out, "}}").unwrap();
@@ -1008,4 +1008,9 @@ fn camel(name: &str) -> String {
         }
     }
     out
+}
+/// Text as a `//` note holds it: on one line, since what follows a line
+/// break would be read as the model's own.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
