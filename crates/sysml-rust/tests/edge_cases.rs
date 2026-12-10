@@ -38,6 +38,15 @@ const API: &str = "package Api {\n\
     \tport def Plain;\n}\n";
 
 fn generate(system: &str) -> Result<String, sysml_rust::RustgenError> {
+    written(system).map(|generated| generated.rust)
+}
+
+/// The same, with what was left open beside it.
+fn generated(system: &str) -> sysml_rust::Generated {
+    written(system).unwrap()
+}
+
+fn written(system: &str) -> Result<sysml_rust::Generated, sysml_rust::RustgenError> {
     let mut ws = sysml_semantics::Workspace::new();
     ws.add_file("scalars.kerml", SCALARS);
     ws.add_file("api.sysml", API);
@@ -45,7 +54,7 @@ fn generate(system: &str) -> Result<String, sysml_rust::RustgenError> {
     let stats = ws.resolve_all();
     assert_eq!(stats.unresolved, 0, "the test model must resolve");
     let roots = ws.file_roots(file).to_vec();
-    sysml_rust::generate(ws.model(), &roots).map(|generated| generated.rust)
+    sysml_rust::generate(ws.model(), &roots)
 }
 
 /// Generated Rust, put to the only test that counts: `rustc` on it.
@@ -1527,9 +1536,8 @@ fn a_formula_over_two_numeric_types_says_so_where_the_error_will_be() {
          }\n",
     )
     .unwrap();
-    // the literals were kept as written rather than coerced, so this one
-    // will not compile -- and the reason belongs where the reader of the
-    // error will be looking
+    // Rust takes no quotient of these two as the model writes it, and the
+    // reason the formula says more belongs where its reader is looking
     assert!(
         rust.contains("/// Mixed numeric parameters (`sum` is f64, `count` is u64)."),
         "{rust}"
@@ -2820,5 +2828,324 @@ fn a_value_of_another_type_is_no_start_for_a_field() {
     assert!(
         rust.contains("// left open: `lvl` starts at its type's default: `= Color::green`"),
         "{rust}"
+    );
+}
+
+/// A formula's numbers are of two Rust types wherever the model's are of
+/// two, and each was written as it came: a `Natural` negated or added to
+/// an `Integer`, and an argument written for the caller's numbers rather
+/// than for the parameter it is handed to, did not compile.
+#[test]
+fn numbers_of_two_kinds_agree_or_are_left_to_write() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tcalc def Neg { in n : Natural; return : Integer = -n; }\n\
+         \tcalc def Sum { in n : Natural; in i : Integer; return : Integer = n + i; }\n\
+         \tcalc def Less { in n : Natural; in m : Natural; return : Integer = n - m; }\n\
+         \tcalc def Still { in n : Natural; in m : Natural; return : Natural = n - m; }\n\
+         \tcalc def Guess { in n : Natural; in m : Natural; n - m }\n\
+         \tcalc def Short { in n : Natural; in i : Integer; return : Natural = n + i; }\n\
+         \tcalc def Twice { in n : Natural; return : Natural = n * 2; }\n\
+         \tcalc def Mix { in a : Integer; in b : Real; return : Real = a * b - 2; }\n\
+         \tcalc def Call { in x : Real; in k : Natural;\n\
+         \t\treturn : Real = Mix(2, x) + Mix(b = 3, a = k) + Twice(k); }\n\
+         \tcalc def Round { in x : Integer; return : Integer = Mix(x, 2); }\n\
+         \tcalc def Few { in x : Real; return : Real = Mix(2); }\n\
+         \tcalc def Maybe { in a : Real[0..1]; return : Real = a; }\n\
+         \tcalc def More { in a : Real[*]; return : Real = -a + 1; }\n\
+         \tcalc def All { in a : Real[*]; return : Real[*] = a; }\n\
+         \tcalc def Same { in a : Real[*]; in b : Real[*]; return : Boolean = a == b; }\n\
+         \tcalc def Pick { in b : Boolean; in a : Real[*]; return : Real = if b ? a else 1; }\n\
+         \tcalc def Power { in n : Natural; return : Real = n ** 2 + 2 ** n; }\n\
+         \tconstraint def Above { in n : Natural; n > -1 and 3 - 5 < n }\n\
+         \tconstraint def Both { in k : Natural; Above(k) and Above(1) }\n\
+         \tcalc def Told { in s : String; return : String = s; }\n\
+         \tcalc def Wrong { return : String = Told(3); }\n\
+         \tpart def P { attribute n : Natural = -2; }\n\
+         }\n",
+    )
+    .unwrap();
+    for says in [
+        "-(n as i64)",
+        "    (n as i64) + i\n",
+        "(n: u64, m: u64) -> i64 {\n    (n as i64) - (m as i64)\n",
+        "(n: u64, m: u64) -> u64 {\n    n - m\n",
+        "(mix(2, x) + mix(k as i64, 3.0)) + (twice(k) as f64)",
+        "todo!(\"{}\", \"n + i\")",
+        "todo!(\"{}\", \"Mix(x, 2)\")",
+        "todo!(\"{}\", \"Mix(2)\")",
+        "todo!(\"{}\", \"a\")",
+        "todo!(\"{}\", \"-a + 1\")",
+        "todo!(\"{}\", \"if b ? a else 1\")",
+        "todo!(\"{}\", \"Told(3)\")",
+        "(a: Vec<f64>, b: Vec<f64>) -> bool {\n    a == b\n",
+        "f64::powf(n as f64, 2.0) + f64::powf(2.0, n as f64)",
+        "((n as i64) > (-1)) && ((3 - 5) < (n as i64))",
+        "above(k) && above(1)",
+        "`n` starts at its type's default: `= -2` is beyond",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    compiles(&rust);
+}
+
+/// What a body says of a part -- `part eng : Engine { attribute :>> power
+/// = 99.0; }` -- was dropped, and the part started as its type does.
+#[test]
+fn what_a_part_s_own_body_says_is_what_it_starts_as() {
+    let generated = generated(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tpart def Wheel { attribute r : Real = 1.0; attribute load : Real; }\n\
+         \tpart def Engine {\n\
+         \t\tattribute power : Real default 10.0; attribute twin : Real = power;\n\
+         \t\tattribute three : Integer = 3; part w : Wheel { :>> load = power; }\n\
+         \t}\n\
+         \tpart def Car {\n\
+         \t\tattribute base : Real default 3.0;\n\
+         \t\tpart eng : Engine { attribute :>> power = 99.0; part :>> w { :>> r = base; }\n\
+         \t\t\tattribute extra : Real; doc /* quick */ }\n\
+         \t\tpart full : Wheel { :>> r = 1.5; :>> load = 2.5; }\n\
+         \t\tpart ws : Wheel[4] { :>> r = 2.0; }\n\
+         \t\tpart spare : Wheel[0..1] { :>> r = 3.0; }\n\
+         \t\tpart odd : Engine { :>> power = base * 2; attribute :>> three : Natural; }\n\
+         \t\tpart again : Engine { :>> power = base; }\n\
+         \t\tpart told : Engine = eng { :>> power = 1.0; }\n\
+         \t}\n\
+         \tpart def Fast :> Car { attribute :>> base = 7.0; part :>> eng { :>> power = 5.0; } }\n\
+         \tpart def Tree { part kids : Tree[0..1] { part :>> kids; } }\n\
+         }\n",
+    );
+    let rust = &generated.rust;
+    for says in [
+        // and whatever follows what is restated follows it here
+        "            eng: Engine {\n                power: 99.0,\n                twin: 99.0,\n\
+         \x20               w: Wheel {\n                    r: 3.0,\n                    \
+         load: 99.0,\n                },\n                ..Default::default()\n            },\n",
+        "            eng: Engine {\n                power: 5.0,\n                twin: 5.0,\n\
+         \x20               w: Wheel {\n                    r: 7.0,\n                    \
+         load: 5.0,\n                },\n                ..Default::default()\n            },\n",
+        // every field of it, so nothing is left for `Default` to fill
+        "            full: Wheel {\n                r: 1.5,\n                load: 2.5,\n\
+         \x20           },\n",
+        "            ws: std::array::from_fn(|_| Wheel {\n                r: 2.0,\n",
+        "            w: Wheel {\n                load: 10.0,\n                ..Default",
+        "`eng` says `extra` of its own, which its type has no field for",
+        "`spare` says `r` of its own, and its type's default is all it starts from",
+        "`odd.power` starts as its type says: `= base * 2` is beyond",
+        "`odd.twin` starts as its type says, and not from what is restated here",
+        "`odd` says `three` of its own, of another type than its type's",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    assert!(
+        generated.open.iter().any(|it| it.why.contains("`extra`")),
+        "{:?}",
+        generated.open
+    );
+    compiles(rust);
+}
+
+/// A field bound to another -- `copy = base` -- started from what that one
+/// was where it was declared, whatever a specialization made of it.
+#[test]
+fn a_value_that_names_a_feature_follows_what_redefines_it() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tattribute k : Real = 4.0;\n\
+         \tpart def Engine { attribute power : Real default 10.0; }\n\
+         \tpart def Wheel { attribute r : Real = 1.0; }\n\
+         \tpart def Axle { part left : Wheel { :>> r = 8.0; } }\n\
+         \tpart def Car {\n\
+         \t\tattribute base : Integer default 3; attribute copy : Integer = base;\n\
+         \t\tattribute out : Real = k; part eng : Engine; attribute deep : Real = eng.power;\n\
+         \t\tpart ax : Axle; attribute far : Real = ax.left.r;\n\
+         \t}\n\
+         \tpart def Fast :> Car { attribute :>> base = 7; part :>> eng { :>> power = 5.0; } }\n\
+         \tpart def Slow :> Car { attribute :>> base; attribute :>> copy; }\n\
+         \tpart def A { attribute x : Integer = 1; }\n\
+         \tpart def B { attribute y : Integer = 2; }\n\
+         \tpart def Torn :> A, B { attribute z :>> x, y; }\n\
+         }\n",
+    )
+    .unwrap();
+    assert!(
+        rust.contains(
+            "            base: 7,\n            eng: Engine {\n                power: 5.0,\n\
+             \x20           },\n            copy: 7,\n            out: 4.0,\n            \
+             deep: 5.0,\n            ax: Default::default(),\n            far: 8.0,\n"
+        ),
+        "{rust}"
+    );
+    // what is redefined without a value is worth what it was; two things
+    // redefined at once, worth two, are worth neither
+    assert!(
+        rust.contains("            base: 3,\n            copy: 3,\n"),
+        "{rust}"
+    );
+    assert!(
+        rust.contains("pub struct Torn {\n    pub z: i64,"),
+        "{rust}"
+    );
+    assert!(!rust.contains("            z: "), "{rust}");
+    compiles(&rust);
+}
+
+/// A general reached before the one that redefines its feature handed the
+/// feature down all the same: `x` as it was first declared, or beside the
+/// `y` that stands in its place. What is redefined is not inherited.
+#[test]
+fn what_a_general_redefines_is_not_inherited_by_another_way() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tpart def A { attribute x : Integer default 1; port p : Api::Plain; }\n\
+         \tpart def B :> A { attribute :>> x default 2; port q :>> p; }\n\
+         \tpart def C :> A { attribute y :>> x default 3; }\n\
+         \tpart def D :> A, B;\n\
+         \tpart def E :> A, C;\n\
+         \tpart def B2 :> A { attribute :>> x default 9; }\n\
+         \tpart def F :> B, B2;\n\
+         }\n",
+    )
+    .unwrap();
+    let of = |name: &str| {
+        let at = rust.find(&format!("/// SysML: `part def {name}`")).unwrap();
+        let rest = &rust[at + 1..];
+        &rest[..rest.find("/// SysML").unwrap_or(rest.len())]
+    };
+    assert!(of("D").contains("x: 2,"), "{rust}");
+    assert!(!of("D").contains("not generated: `x`"), "{rust}");
+    assert_eq!(rust.matches("port `p`").count(), 4, "{rust}");
+    assert!(!of("D").contains("port `p`"), "{rust}");
+    assert!(
+        of("E").contains("y: 3,") && !of("E").contains("x:"),
+        "{rust}"
+    );
+    // two that do clash still do
+    assert!(of("F").contains("// not generated: `x`"), "{rust}");
+}
+
+/// A `ref part` refers to a thing it does not own, and a field owns what
+/// it holds: two that refer to each other were a struct around a `Box` of
+/// the other, which compiled and could never be built.
+#[test]
+fn references_that_lead_back_to_each_other_are_no_field() {
+    let generated = generated(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tpart def Node { ref part peer : Peer; attribute n : Integer = 1; }\n\
+         \tpart def Peer { ref part node : Node; }\n\
+         \tpart def Low :> Node;\n\
+         \tpart def Own { part kid : Kid; }\n\
+         \tpart def Kid { ref part dad : Own; }\n\
+         \tpart def Ring { ref part next : Ring; ref part maybe : Ring[0..1];\n\
+         \t\tref part every : Ring[*]; ref part two : Ring[2]; ref part none : Ring[0]; }\n\
+         \tpart def Uses { ref part node : Node; }\n\
+         }\n",
+    );
+    let rust = &generated.rust;
+    for says in [
+        "// not generated: `peer` -- it refers to a `Peer`, which leads back here",
+        "pub struct Node {\n    pub n: i64,\n}",
+        "pub struct Low {\n    pub n: i64,\n}",
+        "pub struct Own {\n    pub kid: Kid,\n}",
+        "pub struct Kid {\n}",
+        "// not generated: `dad`",
+        "    pub maybe: Option<Box<Ring>>,\n    pub every: Vec<Ring>,\n    pub none: [Box<Ring>; 0],\n}",
+        "// not generated: `two`",
+        // one that does not is the field it was
+        "pub struct Uses {\n    pub node: Node,\n}",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    // said of the definition and of whatever inherits it
+    assert_eq!(
+        rust.matches("// not generated: `peer`").count(),
+        2,
+        "{rust}"
+    );
+    assert!(
+        generated.open.iter().any(|it| it.why.contains("`peer`")),
+        "{:?}",
+        generated.open
+    );
+    compiles(&format!(
+        "{rust}\npub fn built() -> (Node, Peer, Own) {{ Default::default() }}\n"
+    ));
+}
+
+/// `enum def Level :> Integer { low = 1; high = 10; }` became `{ Low, High
+/// }`, and what either is worth was nowhere.
+#[test]
+fn the_values_of_an_enumeration_are_what_its_members_are_worth() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tenum def Level :> Integer { low = 1; high = 10; }\n\
+         \tenum def Word :> String { enum yes = \"y\"; enum no = \"n\"; }\n\
+         \tenum def Part :> Integer { enum some = 1; enum none; }\n\
+         \tenum def Loose { a = 1; b = 2; }\n\
+         \tenum def Plain { red; green; }\n\
+         }\n",
+    )
+    .unwrap();
+    for says in [
+        "pub fn value(self) -> i64 {\n        match self {\n            Level::Low => 1,\n            \
+         Level::High => 10,\n",
+        "Word::Yes => \"y\".to_string(),",
+        "// not generated: the value of `some` -- `value()` is written only where",
+        "// not generated: the value of `a` --",
+        "// not generated: the value of `b` --",
+    ] {
+        assert!(rust.contains(says), "{says}\n---\n{rust}");
+    }
+    assert_eq!(rust.matches("pub fn value(").count(), 2, "{rust}");
+    assert_eq!(rust.matches("not generated").count(), 3, "{rust}");
+    compiles(&rust);
+}
+
+/// `perform action :>> w` performs what the `w` it redefines performs; it
+/// was said to perform an action that did not resolve.
+#[test]
+fn a_redefined_perform_performs_what_it_redefines_does() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \taction def Do { in a : Real; }\n\
+         \taction def Rest;\n\
+         \tpart def Q { perform action w : Do { in a = 1.0; } action r : Rest; perform r; }\n\
+         \tpart def Q2 :> Q { perform action :>> w { in a = 3.0; } }\n\
+         }\n",
+    )
+    .unwrap();
+    assert!(rust.contains("with.r#do(3.0)"), "{rust}");
+    assert!(!rust.contains("did not resolve"), "{rust}");
+    compiles(&rust);
+}
+
+/// Whether a definition specializes itself was asked of everything above
+/// it, for everything above it, for every definition: a chain of twice as
+/// many took ten times as long, and this one over a minute.
+#[test]
+fn a_long_chain_of_generals_is_read_once() {
+    let mut text = "package S { part def D0 { attribute x; }\n".to_string();
+    for at in 1..500 {
+        text += &format!("part def D{at} :> D{};\n", at - 1);
+    }
+    text += "part def C0 :> C499;\n";
+    for at in 1..500 {
+        text += &format!("part def C{at} :> C{};\n", at - 1);
+    }
+    let begun = std::time::Instant::now();
+    let rust = generate(&(text + "}\n")).unwrap();
+    assert!(rust.contains("pub struct D499"), "{rust}");
+    assert!(rust.contains("`C250` -- its specializations form a circle"));
+    assert!(
+        begun.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        begun.elapsed()
     );
 }

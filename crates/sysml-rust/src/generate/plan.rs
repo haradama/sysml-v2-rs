@@ -93,10 +93,13 @@ impl<'a> Generator<'a> {
             defaultable: HashSet::new(),
             derivable: HashSet::new(),
             boxed: HashSet::new(),
+            circling: HashSet::new(),
+            circular: RefCell::new(HashMap::new()),
             plans: HashMap::new(),
             fields: HashMap::new(),
             open: RefCell::new(Vec::new()),
         };
+        generator.settle_references();
         generator.break_cycles();
         generator.settle_unbuildable();
         generator.settle_collisions();
@@ -105,6 +108,55 @@ impl<'a> Generator<'a> {
         generator.settle_defaults();
         generator.settle_derives();
         generator
+    }
+    /// Which references would have a struct hold what holds it. `ref part
+    /// peer : Peer;` says a `Node` refers to a `Peer` it does not own, and
+    /// a field owns what it holds: where the `Peer` refers back, neither
+    /// can be built before the other -- a `Box` around one gives it a size
+    /// and still no first value. An `Option` or a `Vec` starts empty, and
+    /// what is owned in a circle the model itself says has no end.
+    fn settle_references(&mut self) {
+        let model = self.model;
+        let mut edges: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
+        let mut references = Vec::new();
+        for &def in &self.order {
+            if self.shapes[&def] != Shape::Struct {
+                continue;
+            }
+            for field in self.fields(def).unwrap_or_default() {
+                let needed = match field.container {
+                    Container::One => true,
+                    Container::Array(n) => n > 0,
+                    Container::Optional | Container::Many => false,
+                };
+                let FieldType::Generated(target) = field.ty else {
+                    continue;
+                };
+                if !needed || self.shapes.get(&target) != Some(&Shape::Struct) {
+                    continue;
+                }
+                edges.entry(def).or_default().push(target);
+                // an attribute is a value, and a part or an item the
+                // whole is made of is owned
+                if model.kind(field.usage) != ElementKind::AttributeUsage
+                    && !model.declared_flag(field.usage, "isComposite")
+                {
+                    references.push((def, field.usage, target));
+                }
+            }
+        }
+        for (def, usage, target) in references {
+            let mut seen = HashSet::new();
+            let mut waiting = vec![target];
+            while let Some(at) = waiting.pop() {
+                if seen.insert(at) {
+                    waiting.extend(edges.get(&at).into_iter().flatten());
+                }
+            }
+            if seen.contains(&def) {
+                self.circling.insert(usage);
+            }
+        }
     }
     /// Depth-first over the composition graph; the edge that would close a
     /// cycle is remembered and later held behind a `Box`.

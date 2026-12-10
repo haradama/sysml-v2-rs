@@ -213,6 +213,12 @@ struct Generator<'a> {
     derivable: HashSet<ElementId>,
     /// Composition edges broken with a `Box` to keep structs finite.
     boxed: HashSet<(ElementId, ElementId)>,
+    /// References to what leads back to them, which are no field.
+    circling: HashSet<ElementId>,
+    /// Which definitions specialize their way into a circle, as far as it
+    /// has been asked: a chain of `n` of them asks it of each of them, for
+    /// each of them.
+    circular: RefCell<HashMap<ElementId, bool>>,
     /// Per struct: its generic parameters and what each composed field
     /// passes along, so parts with API ports compose.
     plans: HashMap<ElementId, Plan>,
@@ -339,6 +345,18 @@ struct Field {
     default: Option<String>,
 }
 
+/// What a definition's members flatten into.
+#[derive(Default)]
+struct Flattened {
+    fields: Vec<Field>,
+    /// The names two generals of it both hand down, neither of them
+    /// redefining the other's.
+    clashes: Vec<String>,
+    /// The references among its members that are no field, since what they
+    /// refer to leads back to them.
+    circling: Vec<(String, ElementId)>,
+}
+
 /// The names taken in one Rust namespace. What SysML keeps apart Rust
 /// may not -- `fuelTank`, `fuel_tank` and `'fuel tank'` are three names
 /// in a model and one in Rust -- so the second one to want a spelling
@@ -420,13 +438,10 @@ struct Body {
 }
 
 /// The state a machine starts in. Written `entry; then dark;` -- an
-/// entry action with a succession out of it -- so it is neither the
+/// entry action with a succession out of it -- or `first start then
+/// dark;`, out of the `start` every action has, so it is neither the
 /// first state declared nor anything a state says of itself.
 pub(crate) fn initial_state(model: &Model, owned: &[ElementId]) -> Option<ElementId> {
-    let entry = owned
-        .iter()
-        .copied()
-        .find(|&child| model.member_role(child) == Some(Role::Entry))?;
     owned.iter().copied().find_map(|other| {
         if !model.kind(other).is_a(ElementKind::SuccessionAsUsage) {
             return None;
@@ -438,8 +453,25 @@ pub(crate) fn initial_state(model: &Model, owned: &[ElementId]) -> Option<Elemen
             .filter_map(|&end| sysml_model::end_reaches(model, end).last().copied())
             .collect();
         let (from, to) = (*ends.first()?, *ends.get(1)?);
-        (from == entry).then_some(to)
+        starts(model, from).then_some(to)
     })
+}
+
+/// Whether what leaves `from` says where a machine starts: its `entry`, or
+/// the `start` the library gives a state and every action --
+/// `States::StateAction::start`, `Actions::Action::start`.
+pub(crate) fn starts(model: &Model, from: ElementId) -> bool {
+    let of_the_library = || {
+        let declared_in = model.owner(from)?;
+        let package = model.name(model.owner(declared_in)?)?;
+        matches!(
+            (package, model.name(declared_in)?),
+            ("States", "StateAction") | ("Actions", "Action")
+        )
+        .then_some(())
+    };
+    model.member_role(from) == Some(Role::Entry)
+        || (model.name(from) == Some("start") && of_the_library().is_some())
 }
 
 /// The subactions in an order the successions allow, or nothing where
@@ -563,18 +595,30 @@ fn multiplicity(model: &Model, usage: ElementId) -> Container {
 /// any other expression over other features has no place in
 /// `Default::default()`.
 fn default_of(model: &Model, usage: ElementId) -> Option<String> {
+    default_within(model, usage, &|path| path.last().copied())
+}
+
+/// [`default_of`], for a usage standing where other features may have been
+/// redefined: `within` says which feature a path of them -- `eng.power` --
+/// leads to there.
+fn default_within(
+    model: &Model,
+    usage: ElementId,
+    within: &dyn Fn(&[ElementId]) -> Option<ElementId>,
+) -> Option<String> {
     // A number, a truth value or a text is a value of a scalar, and a
     // field the generator gives a type of its own -- a struct, an
     // enumeration -- holds none of them: `attribute x : String = "a";`
     // where the package declares a `part def 'String'` of its own.
     let scalar = held_type(model, usage).is_none_or(|ty| scalar_type(model, ty).is_some());
-    match value_clause(model, usage)? {
+    let valued = valued(model, usage)?;
+    match value_clause_as(model, valued, usage)? {
         ValueClause::Literal(_) if !scalar => None,
         ValueClause::Literal(rust) => Some(rust),
         ValueClause::Text(text) => match translate_as(
             &text,
             numbers_for(model, usage),
-            &crate::quantity::units_under(model, usage),
+            &crate::quantity::units_under(model, valued),
             &|_| None,
             &|_| None,
         ) {
@@ -596,11 +640,11 @@ fn default_of(model: &Model, usage: ElementId) -> Option<String> {
             // from has to be a value in itself, or there is nothing here
             // to write.
             None => {
-                let referent = referent_of(model, usage)?;
+                let referent = within(&referents_of(model, valued)?)?;
                 if let Some(variant) = enum_variant(model, referent, usage) {
                     return Some(variant);
                 }
-                match value_clause_as(model, referent, usage)? {
+                match value_clause_as(model, self::valued(model, referent)?, usage)? {
                     ValueClause::Literal(rust) => Some(rust),
                     ValueClause::Text(_) => None,
                 }
@@ -652,17 +696,104 @@ fn enum_variant(model: &Model, value: ElementId, usage: ElementId) -> Option<Str
     Some(format!("{}::{variant}", type_ident(model.name(def)?)))
 }
 
-/// The feature a usage's value refers to, where the whole value is a
-/// name -- `attribute pin : PinNumber = ledPinNumber;`.
-fn referent_of(model: &Model, usage: ElementId) -> Option<ElementId> {
+/// The features a usage's value goes through, where the whole value is a
+/// name -- `attribute pin : PinNumber = ledPinNumber;` -- or a chain of
+/// them: `= eng.power` is `[eng, power]`.
+fn referents_of(model: &Model, usage: ElementId) -> Option<Vec<ElementId>> {
     let membership = model
         .owned(usage)
         .iter()
         .copied()
         .find(|&child| model.kind(child) == ElementKind::FeatureValue)?;
     let expression = model.maybe(membership, "value")?.as_id()?;
-    // `= a.b` is a chain to `b`, and `= b` a reference to it
-    sysml_model::referent_of(model, expression)
+    path_of(model, expression)
+}
+
+/// The features a reference -- `b` -- or a chain of them -- `a.b` -- goes
+/// through, the one it comes to last.
+fn path_of(model: &Model, expression: ElementId) -> Option<Vec<ElementId>> {
+    let referent = sysml_model::referent_of(model, expression)?;
+    if model.kind(expression) != ElementKind::FeatureChainExpression {
+        return Some(vec![referent]);
+    }
+    let owned = model.owned(expression);
+    // a chain's first operand is what leads to the rest of it
+    let operand = owned.iter().find_map(|&operand| {
+        model
+            .owned(operand)
+            .iter()
+            .find(|&&value| model.kind(value) == ElementKind::FeatureValue)
+            .and_then(|&value| model.maybe(value, "value")?.as_id())
+    })?;
+    let mut path = path_of(model, operand)?;
+    match owned
+        .iter()
+        .map(|&member| model.chaining_feature(member))
+        .find(|chain| !chain.is_empty())
+    {
+        Some(chain) => path.extend(chain),
+        None => path.push(referent),
+    }
+    Some(path)
+}
+
+/// Whether `low` is `high`, or redefines it, directly or through what it
+/// redefines.
+pub(crate) fn redefines(model: &Model, low: ElementId, high: ElementId) -> bool {
+    lineage_of(model, low).contains(&high)
+}
+
+/// A feature and all it redefines, nearest first.
+pub(crate) fn lineage_of(model: &Model, feature: ElementId) -> Vec<ElementId> {
+    let mut found = vec![feature];
+    let mut at = 0;
+    while at < found.len() {
+        for &child in model.owned(found[at]) {
+            if model.kind(child) != ElementKind::Redefinition {
+                continue;
+            }
+            if let Some(redefined) = model.redefined_feature(child) {
+                if !found.contains(&redefined) {
+                    found.push(redefined);
+                }
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
+/// The feature whose `= value` a usage starts from: itself, where it
+/// writes one, or what it redefines -- `attribute :>> x;` says nothing of
+/// what `x` is, which is therefore what it was. KerML: "If the Feature does
+/// not have an owned FeatureValue, but the set of effective default values
+/// of the Features it redefines has a single unique member, then this is
+/// the effective default value of the original Feature."
+fn valued(model: &Model, usage: ElementId) -> Option<ElementId> {
+    let says = |feature: ElementId| sysml_model::declared_value(model, feature).is_some();
+    let mut answer = None;
+    let mut seen = HashSet::new();
+    let mut waiting = vec![usage];
+    while let Some(at) = waiting.pop() {
+        if !seen.insert(at) {
+            continue;
+        }
+        if says(at) {
+            // two answers are none
+            if answer.replace(at).is_some() {
+                return None;
+            }
+            continue;
+        }
+        waiting.extend(
+            model
+                .owned(at)
+                .iter()
+                .filter(|&&child| model.kind(child) == ElementKind::Redefinition)
+                .filter_map(|&child| model.redefined_feature(child)),
+        );
+    }
+    answer
 }
 
 /// The trailing result expression of a calculation body, where one was
@@ -759,7 +890,7 @@ fn numbers_for(model: &Model, usage: ElementId) -> Numbers {
 
 /// The `= value` clause of a usage, ready for translation.
 fn value_clause(model: &Model, usage: ElementId) -> Option<ValueClause> {
-    value_clause_as(model, usage, usage)
+    value_clause_as(model, valued(model, usage)?, usage)
 }
 
 /// The `= value` clause of `from`, written for a field like `usage`:
