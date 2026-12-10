@@ -503,7 +503,7 @@ impl<'a> Generator<'a> {
                 let units = crate::quantity::units_under(model, def);
                 translate_as(
                     text,
-                    numbers_of(declared.as_deref()),
+                    expr::Numbers::of(declared.as_deref()),
                     &units,
                     &resolve,
                     &|name| self.callable(def, name),
@@ -526,9 +526,17 @@ impl<'a> Generator<'a> {
                     .map(|(_, ty)| ty.clone())
             });
             let first = types.next()??;
-            types
-                .all(|ty| ty.as_deref() == Some(first.as_str()))
-                .then_some(first)
+            if !types.all(|ty| ty.as_deref() == Some(first.as_str())) {
+                return None;
+            }
+            // unless what is done to them makes another kind of number
+            // of it: the quotient of two `Integer`s is no `Integer`
+            Some(match translated.number {
+                expr::Number::Real => "f64".to_string(),
+                expr::Number::Whole => "i64".to_string(),
+                expr::Number::Natural => "u64".to_string(),
+                _ => first,
+            })
         });
         let Some(returns) = returns else {
             self.open(
@@ -669,7 +677,7 @@ impl<'a> Generator<'a> {
                 let units = crate::quantity::units_under(model, usage);
                 translate_as(
                     text,
-                    numbers_of(Some(&returns)),
+                    expr::Numbers::of(Some(&returns)),
                     &units,
                     &resolve,
                     &|name| self.callable(usage, name),

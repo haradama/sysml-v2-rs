@@ -324,16 +324,32 @@ impl<'a> Generator<'a> {
         // in declaration order, which is the order the generated function
         // takes them in, so a call that named its arguments can be put
         // back into it
-        let parameters = self
-            .model
+        let parameters = model
             .owned(target)
             .iter()
-            .filter(|&&child| super::behavior::passed_in(self.model, child))
-            .filter_map(|&child| self.model.name(child).map(str::to_string))
+            .filter(|&&child| super::behavior::passed_in(model, child))
+            .filter_map(|&child| {
+                Some(expr::Parameter {
+                    name: model.name(child)?.to_string(),
+                    ty: self.parameter_type(child),
+                })
+            })
             .collect();
+        // a constraint comes to a boolean, and a calculation to what it
+        // says it returns; what one that does not say comes to is read
+        // off its formula, and nobody reads it here
+        let returns = match model.kind(target) {
+            ElementKind::ConstraintDefinition => Some("bool".to_string()),
+            _ => model
+                .owned(target)
+                .iter()
+                .find(|&&child| model.member_role(child) == Some(Role::Return))
+                .and_then(|&child| self.parameter_type(child)),
+        };
         Some(expr::Callee {
             function: ident(name),
             parameters,
+            returns,
         })
     }
     /// The Rust type of a parameter and the container its multiplicity

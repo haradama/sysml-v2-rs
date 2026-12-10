@@ -463,8 +463,8 @@ fn ordered(
 }
 
 /// Which numeric types a calculation's parameters disagree over, if they
-/// do. Rust combines none of them without a cast, and this generator
-/// writes no cast, so a formula over two of them will not compile.
+/// do. Rust combines none of them without a cast, so the formula says
+/// more than the model's does, and this is why.
 fn mixed_numerics(params: &[(String, String)]) -> Option<String> {
     let numeric: Vec<&(String, String)> = params
         .iter()
@@ -481,9 +481,8 @@ fn mixed_numerics(params: &[(String, String)]) -> Option<String> {
         .map(|(name, ty)| format!("`{name}` is {ty}"))
         .collect();
     Some(format!(
-        "Mixed numeric parameters ({}). Rust combines none of these without a cast \
-         and none is written, so a formula over more than one of them will not \
-         compile: say them in one type in the model.",
+        "Mixed numeric parameters ({}). Rust combines none of these without a cast, \
+         so a formula over more than one of them casts the narrower to the wider.",
         named.join(", ")
     ))
 }
@@ -750,21 +749,12 @@ pub(crate) fn real_literal(real: f64) -> String {
     }
 }
 
-/// How a Rust type of `spelled` wants its whole numbers written.
-fn numbers_of(spelled: Option<&str>) -> Numbers {
-    match spelled {
-        Some("f32" | "f64") => Numbers::Reals,
-        Some("i64" | "u64" | "i32" | "u32") => Numbers::Integers,
-        _ => Numbers::Written,
-    }
-}
-
 /// How the value of `usage` wants its numbers written, by what it holds.
 fn numbers_for(model: &Model, usage: ElementId) -> Numbers {
     if wants_float(model, usage) {
         return Numbers::Reals;
     }
-    numbers_of(held_type(model, usage).and_then(|ty| scalar_type(model, ty)))
+    Numbers::of(held_type(model, usage).and_then(|ty| scalar_type(model, ty)))
 }
 
 /// The `= value` clause of a usage, ready for translation.
@@ -783,9 +773,18 @@ fn value_clause_as(model: &Model, from: ElementId, usage: ElementId) -> Option<V
         // does not compile; what is left over goes where a value Rust
         // cannot start from goes
         Declared::Literal(Literal::Real(real))
-            if numbers_for(model, usage) == Numbers::Integers =>
+            if matches!(
+                numbers_for(model, usage),
+                Numbers::Integers | Numbers::Naturals
+            ) =>
         {
             return Some(ValueClause::Text(real_literal(real)))
+        }
+        // nor does a `Natural` hold a `-2`
+        Declared::Literal(Literal::Int(int))
+            if int < 0 && numbers_for(model, usage) == Numbers::Naturals =>
+        {
+            return Some(ValueClause::Text(int.to_string()))
         }
         Declared::Literal(Literal::Real(real)) => real_literal(real),
         Declared::Literal(Literal::Int(int)) if wants_float(model, usage) => format!("{int}.0"),
