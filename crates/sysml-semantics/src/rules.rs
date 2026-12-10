@@ -1452,6 +1452,19 @@ impl Workspace {
         }
     }
 
+    /// `Usage::mayTimeVary`, where this model can say.
+    pub(crate) fn time_varies(&mut self, usage: ElementId) -> bool {
+        let mut scope = Scope {
+            ws: self,
+            bound: HashMap::new(),
+            self_: Val::Elem(usage),
+            implicit: None,
+            depth: 0,
+            present: &HashSet::new(),
+        };
+        scope.may_time_vary(usage) == Val::Bool(true)
+    }
+
     /// Evaluate one constraint of one element: whether it holds, or why
     /// this model cannot say.
     fn holds(

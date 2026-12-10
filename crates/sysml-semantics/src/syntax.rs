@@ -11,7 +11,7 @@
 //! two told apart only by whether the first argument was a `SyntaxNode`.
 
 use sysml_model::ElementKind;
-use sysml_syntax::{is_name_chain, SyntaxKind, SyntaxNode, TextRange};
+use sysml_syntax::{is_name_chain, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 /// The `TYPING`/`SUBSETTING`/`REDEFINITION`/`REFERENCES` parts of a
 /// definition or usage node, with the name segments and range of each target.
@@ -319,24 +319,25 @@ pub(crate) fn evaluable_at_model_level(qualified: &str) -> Option<bool> {
         .map(|(.., evaluable)| *evaluable)
 }
 
-/// The name an invocation writes after an arrow.
+/// The name an invocation writes after an arrow, one token a segment.
 ///
 /// `xs->minimize{ ... }` invokes `minimize` and hands it what stands in
-/// front of the arrow, so the name is a token of the expression rather
-/// than a node under it.
-pub(crate) fn invoked_through_arrow(node: &SyntaxNode) -> Option<String> {
+/// front of the arrow, so the name is written in tokens of the expression
+/// rather than in a node under it: `InstantiatedTypeReference =
+/// [QualifiedName]`, so `xs->ControlFunctions::reduce max` writes two.
+pub(crate) fn invoked_through_arrow(node: &SyntaxNode) -> Vec<SyntaxToken> {
     if node.kind() != SyntaxKind::ARROW_EXPR {
-        return None;
+        return Vec::new();
     }
     node.children_with_tokens()
         .filter_map(|it| it.into_token())
-        .find(|token| {
+        .filter(|token| {
             matches!(
                 token.kind(),
                 SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME
             )
         })
-        .map(|token| token.text().to_string())
+        .collect()
 }
 
 /// What a control node asks, or hands over, written as expressions.

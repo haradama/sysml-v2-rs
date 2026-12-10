@@ -624,6 +624,7 @@ const INVOKED: &str = "package N {
     }
     state def S { state s1; state s2; transition t first s1 then s2; }
     action def Act;
+    part def V { part x; attribute y; snapshot part z; }
     attribute fx = F(3);
     attribute qn = q.n;
     attribute lf = q.metadata;
@@ -750,6 +751,25 @@ fn what_is_invoked_chained_and_stood_for_is_written_as_the_standard_states_it() 
         })
         .expect("the loop has a variable");
     assert!(implied(ws, variable).contains(&redefines("Actions::ForLoopAction::var")));
+
+    // `checkFeatureFeatureMembershipTypeFeaturing`: what may vary over
+    // time -- `mayTimeVary`, which no keyword says -- is a feature of the
+    // snapshots of what owns it
+    let featured = |path: &str| -> Vec<ElementId> {
+        model
+            .owned(at(ws, path))
+            .iter()
+            .filter(|&&it| model.kind(it) == ElementKind::TypeFeaturing)
+            .flat_map(|&it| model.featuring_type(it).to_vec())
+            .collect()
+    };
+    for path in ["N::V::x", "N::V::y"] {
+        let [snapshots] = featured(path)[..] else {
+            panic!("featured by one thing");
+        };
+        assert_eq!(model.name(snapshots), Some("V_snapshots"));
+    }
+    assert_eq!(featured("N::V::z"), [at(ws, "N::V")]);
 
     // `checkTransitionUsageSuccessionBindingConnector` and `...Source
     // BindingConnector`, and the parameter of one in an action stands

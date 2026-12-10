@@ -226,8 +226,25 @@ fn multiplicity_clause(ws: &Workspace, declared: ElementId) -> Option<u32> {
 }
 
 /// The element a relationship relates its owner to, under the name its
-/// metaclass gives that end.
+/// metaclass gives that end, or that the end of a connector reaches.
 fn related_to(model: &sysml_model::Model, relationship: ElementId) -> Option<ElementId> {
+    // the end of a connector that only names what it reaches: in `connect
+    // x ::> a to b` the second is where `b` is, and not behind whatever
+    // the model holds before it
+    if model.flag(relationship, "isEnd") {
+        let reached = model
+            .owned(relationship)
+            .iter()
+            .find(|&&it| model.kind(it) == ElementKind::ReferenceSubsetting)
+            .and_then(|&it| model.maybe(it, "referencedFeature")?.as_id())?;
+        return Some(
+            model
+                .chaining_feature(reached)
+                .last()
+                .copied()
+                .unwrap_or(reached),
+        );
+    }
     if !model.kind(relationship).is_a(ElementKind::Relationship) {
         return None;
     }

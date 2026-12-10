@@ -1028,7 +1028,11 @@ impl Workspace {
         if model.kind(owner).is_a(ElementKind::Type)
             && sysml_model::membership_kind(model, elem).is_a(ElementKind::FeatureMembership)
         {
-            if !model.flag(elem, "isVariable") {
+            // of a usage the flag is derived, and no keyword says it:
+            // "isVariable redefined by mayTimeVary"
+            let variable = model.flag(elem, "isVariable")
+                || kind.is_a(ElementKind::Usage) && self.time_varies(elem);
+            if !variable {
                 return vec![Featuring::By(owner)];
             }
             // `Occurrence`'s own variable features are features of its

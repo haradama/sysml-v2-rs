@@ -379,3 +379,29 @@ fn a_value_is_not_read_in_what_its_feature_is_typed_by() {
         .collect();
     assert_eq!(referents, ["P"]);
 }
+
+/// `InstantiatedTypeReference = [QualifiedName]`: what an arrow invokes
+/// may be named by a path, and is what the path ends in.
+#[test]
+fn what_an_arrow_invokes_is_named_by_a_path() {
+    let text = "package P {
+    feature s;
+    package N { function 'a G' { in x; return z; } }
+    feature f = s->N::'a G'();
+    feature g = s->N::Missing();
+}";
+    let mut ws = Workspace::default();
+    ws.add_file("m.kerml", text);
+    ws.resolve_all();
+    let missing: Vec<&str> = ws.unresolved().iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(missing, ["N::Missing"]);
+    let model = ws.model();
+    let invoked: Vec<&str> = model
+        .ids()
+        .filter(|&it| model.kind(it) == sysml_model::ElementKind::InvocationExpression)
+        .filter_map(|it| model.owned(it).first().copied())
+        .filter_map(|it| model.maybe(it, "memberElement")?.as_id())
+        .filter_map(|it| model.name(it))
+        .collect();
+    assert_eq!(invoked, ["a G"]);
+}
