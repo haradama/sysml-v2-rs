@@ -656,3 +656,26 @@ fn a_satisfaction_that_declares_its_requirement_satisfies_itself() {
         );
     }
 }
+
+/// `deriveFeatureFeaturingType`: the featuring types of a chain are those
+/// it is given and those of its first step. What `fn.samples.value` chains
+/// to is no feature of the expression's own owner for being written inside
+/// it, so `validateFeatureChainExpressionConformance` -- the target "must
+/// be featured within the result parameter of the argument" -- holds.
+#[test]
+fn a_chain_is_featured_where_its_first_step_is() {
+    let (mut ws, file) = over_the_library(
+        "m.sysml",
+        "package P {
+            attribute def Pair { attribute value; }
+            attribute def Sampled { attribute samples : Pair[0..*]; }
+            calc def Values {
+                in fn : Sampled;
+                return : Base::Anything[0..*] = fn.samples.value;
+            }
+        }",
+    );
+    ws.materialize_implied();
+    let checked = ws.check_rules(&[file]);
+    assert!(checked.violations.is_empty(), "{:?}", checked.violations);
+}

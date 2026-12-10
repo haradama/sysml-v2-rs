@@ -1647,7 +1647,9 @@ impl Scope<'_> {
     ///
     /// A chain is featured where its first step is. Both walks end: the first
     /// climbs the ownership tree, the second reads a `chainingFeature`, which
-    /// only a connector end carries.
+    /// a connector end carries and the `u.v` of an expression `x.u.v`.
+    /// `deriveFeatureFeaturingType` gives a chain the featurings it owns and
+    /// those of its first step, so what it is written inside adds nothing.
     fn collect_featuring_types(&mut self, elem: ElementId, into: &mut Vec<ElementId>) {
         let model = self.ws.model();
         let written: Vec<ElementId> = model
@@ -1670,8 +1672,13 @@ impl Scope<'_> {
         match (written.is_empty(), owns_it_as_a_feature, inside) {
             (false, _, _) => into.extend(written),
             (true, true, _) => into.extend(owner),
-            (true, false, Some(inside)) => self.collect_featuring_types(inside, into),
-            (true, false, None) => {}
+            // a chain is found where its first step is and nowhere else:
+            // the `u.v` of `x.u.v` is no feature of what the expression
+            // holding it is a feature of
+            (true, false, Some(inside)) if first_step.is_none() => {
+                self.collect_featuring_types(inside, into);
+            }
+            (true, false, _) => {}
         }
         if let Some(step) = first_step {
             self.collect_featuring_types(step, into);
