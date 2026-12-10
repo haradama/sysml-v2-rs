@@ -258,7 +258,13 @@ impl Workspace {
             }
             from = owner;
         }
-        from
+        // The value of a feature is written beside the feature and not
+        // in it: `attribute col : Color = red;` does not name the `red`
+        // of a `Color`, here as where the name is counted.
+        match self.model.kind(from) {
+            ElementKind::FeatureValue => self.model.owner(from).unwrap_or(from),
+            _ => from,
+        }
     }
     /// What an index expression comes to.
     ///

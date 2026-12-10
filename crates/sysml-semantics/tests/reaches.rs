@@ -208,6 +208,9 @@ package TakesOnlyWhatIsInside {
         // with no name of its own cannot answer for the name it
         // redefines. That is about where the walk ends: a name may
         // still pass through the declaration on its way somewhere else.
+        // Nor is it about a name the declaration does have: the pilot's
+        // `ParsingTests_CircularReferences` writes `classifier B :> B;`
+        // and expects no error.
         "a name may be reached through the very declaration it is written in",
         "package Through {
     classifier Outer specializes Outer::Inner {
@@ -216,7 +219,7 @@ package TakesOnlyWhatIsInside {
     classifier Itself specializes Itself;
 }
 ",
-        &["Itself"],
+        &[],
     ),
     (
         // KerML 8.2.3.5.1: "the metaclass of the memberElement must

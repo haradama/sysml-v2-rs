@@ -348,6 +348,9 @@ impl Workspace {
                 }
             }
         }
+        for target in self.ends_stood_for(elem) {
+            push_supertype(&mut supers, elem, target);
+        }
         for path in self.implied_bases_of(elem) {
             // In the library: these are the standard library's own
             // names, and a model is free to declare a package called
@@ -377,6 +380,39 @@ impl Workspace {
         }
         self.supertypes.insert(elem, supers.clone());
         supers
+    }
+    /// What an end, or the cross feature an end owns, specializes for
+    /// where it stands: the end at the same position of each type its
+    /// owner specializes -- `checkFeatureEndRedefinition` -- and the
+    /// cross feature of that one, `checkFeatureOwnedCrossFeature
+    /// RedefinitionSpecialization`. `end feature source { feature
+    /// redefines sourceOutput; }` of a transfer reaches `Transfer::
+    /// source` so.
+    fn ends_stood_for(&mut self, elem: ElementId) -> Vec<ElementId> {
+        let Some(owner) = self.model.owner(elem) else {
+            return Vec::new();
+        };
+        let an_end = self.model.flag(elem, "isEnd");
+        if !an_end && self.owned_cross_feature(owner) != Some(elem) {
+            return Vec::new();
+        }
+        if self.in_progress.contains(&owner) {
+            self.blocked += 1;
+        }
+        let above = self.supertypes_of(owner);
+        if !an_end {
+            return above
+                .into_iter()
+                .filter_map(|end| self.owned_cross_feature(end))
+                .collect();
+        }
+        let Some(at) = self.own_ends(owner).iter().position(|&it| it == elem) else {
+            return Vec::new();
+        };
+        above
+            .into_iter()
+            .filter_map(|up| self.ends_of(up).get(at).copied())
+            .collect()
     }
     /// What a parameter of `owner` redefines by where it stands.
     ///

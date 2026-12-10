@@ -734,11 +734,10 @@ pub(crate) fn expected_kind(
 ///
 /// `part p4 :> p4;` says the feature is the one its type already
 /// declares, and the language reads it that way even where the type
-/// declares no such thing. Nothing else that specializes can mean
-/// that: `part v : v;` would make a feature its own type and `part def C
-/// :> C;` a definition its own supertype -- loops that say nothing, that
-/// every reader of the model would have to know to stop at, and that
-/// the pilot implementation does not resolve either.
+/// declares no such thing. `part def C :> C;` says as little, and is as
+/// allowed: "Circularity is allowed for Imports and Specializations"
+/// (KerML 8.2.3.5.1), of one step as of two. `part v : v;` would make a
+/// feature its own type, and is not read so.
 ///
 /// Four clauses are not specializations, and of those the
 /// specification says outright that naming oneself is a mistake of its
@@ -754,7 +753,8 @@ pub(crate) fn may_name_itself(part: SyntaxKind, is_definition: bool) -> bool {
         // -- what an end crosses to is reached through the ends of the
         // association, this one included, so the path may start with
         // the very name being declared
-        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW => !is_definition,
+        SyntaxKind::SUBSETTING => true,
+        SyntaxKind::CROSSES_KW => !is_definition,
         SyntaxKind::REFERENCES => true,
         SyntaxKind::UNIONS_KW
         | SyntaxKind::INTERSECTS_KW

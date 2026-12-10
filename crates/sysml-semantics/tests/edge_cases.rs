@@ -2519,16 +2519,17 @@ fn asking_twice_leaves_the_model_saying_it_once() {
 
 /// `part p4 :> p4;` is a feature saying it is the one its type already
 /// declares, and the language reads it that way even where there is no
-/// such feature. Nothing else can mean that: a type is not its own
-/// type, and a definition does not specialize itself.
+/// such feature. So is `part def C :> C;`: "Circularity is allowed for
+/// Imports and Specializations" (KerML 8.2.3.5.1). A type is not its own
+/// type.
 #[test]
-fn only_a_subsetting_may_name_the_declaration_that_writes_it() {
+fn only_a_specialization_may_name_the_declaration_that_writes_it() {
     let ws = ws(&[(
         "m.sysml",
         "package P {\n    part v : v;\n    part def C :> C;\n    part p4 :> p4;\n    part r ::> r;\n}\n",
     )]);
     let names: Vec<&str> = ws.unresolved().iter().map(|u| u.name.as_str()).collect();
-    assert_eq!(names, ["v", "C"]);
+    assert_eq!(names, ["v"]);
     let model = ws.model();
     let loops = model
         .ids()

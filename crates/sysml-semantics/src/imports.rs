@@ -83,6 +83,21 @@ impl Workspace {
     pub fn import_of(&mut self, import: ElementId) -> Option<ElementId> {
         self.import_target(import).map(|target| target.target)
     }
+    /// The names of the alias `import A::Alias;` names.
+    fn alias_names(&mut self, import: ElementId, path: &[String], leaf: &str) -> Vec<String> {
+        let ns = match path {
+            [_] | [] => self.model.owner(import),
+            [path @ .., _] => self.resolve_from(import, path),
+        };
+        let Some(ns) = ns else {
+            return Vec::new();
+        };
+        self.members_named(ns, leaf)
+            .into_iter()
+            .find(|&it| self.model.kind(it) == ElementKind::Membership)
+            .map(|alias| self.member_names(alias))
+            .unwrap_or_default()
+    }
     /// The membership a member import names, where that is an alias: `import
     /// D::Car;` with `alias Car for Vehicle;` in `D` imports the alias, and
     /// reaches `Vehicle` only through it. [`import_of`](Self::import_of)
@@ -564,6 +579,7 @@ impl Workspace {
                     target: package,
                     scope: ImportScope::Members,
                     leaf: None,
+                    also: Vec::new(),
                     all: self.model.flag(import, "isImportAll"),
                     filters: Vec::new(),
                 });
@@ -604,10 +620,17 @@ impl Workspace {
             } else {
                 None
             };
+            let also = match &leaf {
+                Some(leaf) if !self.member_name_matches(target, leaf) => {
+                    self.alias_names(import, &segments, leaf)
+                }
+                _ => Vec::new(),
+            };
             Some(ImportTarget {
                 target,
                 scope,
                 leaf,
+                also,
                 all,
                 filters: self.filters_of(import),
             })
@@ -670,6 +693,7 @@ impl Workspace {
                 self.aliases.remove(&id);
                 self.supertypes.remove(&id);
                 self.semantic_bases.remove(&id);
+                self.redefined.remove(&id);
             }
             if waiting.contains(&deeper) || pending.contains(&deeper) {
                 // Each alias waiting here leads to the next, and the last

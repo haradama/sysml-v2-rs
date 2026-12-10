@@ -205,7 +205,7 @@ impl Workspace {
     /// through `BinaryConnection`, which is where the two ends are --
     /// so a position has to be looked for past a silent supertype
     /// rather than given up on there.
-    fn ends_of(&mut self, elem: ElementId) -> Vec<ElementId> {
+    pub(crate) fn ends_of(&mut self, elem: ElementId) -> Vec<ElementId> {
         let mut queue = vec![elem];
         let mut seen = Vec::new();
         let mut at = 0;

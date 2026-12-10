@@ -205,3 +205,177 @@ fn a_connector_relates_the_path_its_end_is_written_as() {
         .collect();
     assert_eq!(chains, [["p", "r"], ["q", "r"]]);
 }
+
+/// Of two inherited features of one name, the one that redefines the
+/// other -- whichever was declared first, and however far that had got
+/// when the name was asked for.
+#[test]
+fn the_redefining_feature_is_inherited_whichever_way_the_file_is_written() {
+    let types = [
+        "class A specializes R;",
+        "class B specializes R { feature redefines x; }",
+        "class R { feature x; }",
+        "class D specializes A, B { feature y subsets x ; }",
+    ];
+    for turn in 0..types.len() {
+        let mut order = types;
+        order.rotate_left(turn);
+        let text = format!("package P {{ {} }}", order.join(" "));
+        assert_eq!(reached(&[&text], "x ;"), "P::B", "{text}");
+    }
+}
+
+/// `Type::removeRedefinedFeatures`: a type does not inherit what it
+/// redefines, so under the name that had there is nothing.
+#[test]
+fn a_type_does_not_inherit_what_it_redefines() {
+    let text = "package P {
+    class Base { feature x; }
+    class D specializes Base { feature x2 redefines x; }
+    class E specializes D { feature z subsets x2 ; }
+    feature e : D;
+    feature f subsets e.x;
+    feature g subsets e.x2;
+}";
+    assert_eq!(missing(&[text]), ["e.x"]);
+}
+
+/// "If the Feature has no declaredName or declaredShortName, then its
+/// effective names are those of its namingFeature" -- both of them, and
+/// whichever of them the redefinition was written with.
+#[test]
+fn an_unnamed_redefinition_answers_to_each_name_of_what_it_redefines() {
+    for written in ["x", "s", "al"] {
+        let text = format!(
+            "package P {{
+    class B {{ feature <s> x; alias al for x; }}
+    class D specializes B {{ feature redefines {written} {{ feature inner; }} }}
+    feature d : D;
+    feature e subsets d.x.inner;
+    feature f subsets d.s.inner;
+}}"
+        );
+        assert_eq!(missing(&[&text]), [""; 0], "redefines {written}");
+    }
+}
+
+/// What an end holds is a feature of the end and not of the connector.
+#[test]
+fn what_an_end_holds_is_no_member_of_its_association() {
+    let text = "package P {
+    class I;
+    assoc A { end feature e { feature inner : I; } end feature g; }
+    feature w subsets A::inner;
+    feature v subsets A::e::inner;
+}";
+    assert_eq!(missing(&[text]), ["A::inner"]);
+}
+
+/// `checkFeatureEndRedefinition`: an end stands for the end at its
+/// position above, and has what that has.
+#[test]
+fn an_end_has_what_the_end_it_redefines_has() {
+    let text = "package P {
+    assoc A { end feature e { feature inner; } end feature g; }
+    assoc B specializes A { end feature f { feature redefines inner ; } end feature h; }
+}";
+    assert_eq!(reached(&[text], "inner ;"), "P::A::e::inner");
+}
+
+/// Each import filters by what it says, whatever the one before it
+/// turned away.
+#[test]
+fn two_filtered_imports_of_one_namespace_each_bring_in_their_own() {
+    let text = "package P {
+    package Lib {
+        metaclass MA; metaclass MB;
+        class X { @MA; }
+        class Y { @MB; }
+        class Z;
+    }
+    package V {
+        private import Lib::*[@Lib::MA];
+        private import Lib::*[@Lib::MB];
+        feature x : X;
+        feature y : Y;
+        feature z : Z;
+    }
+    package W {
+        private import Lib::*[@Lib::MA];
+        private import Lib::*;
+        feature z : Y;
+    }
+}";
+    assert_eq!(missing(&[text]), ["Z"]);
+}
+
+/// `Namespace::visibleMemberships` of a recursive import takes the
+/// visible memberships of each namespace below, the ones it imports
+/// publicly among them.
+#[test]
+fn a_recursive_import_reaches_what_a_nested_package_re_exports() {
+    let text = "package P {
+    package O { class X; class H; }
+    package Lib {
+        package Sub { public import O::X; }
+        package Hid { private import O::H; }
+    }
+    package U { private import Lib::**; feature x : X; feature h : H; }
+}";
+    assert_eq!(missing(&[text]), ["H"]);
+}
+
+/// A membership import imports the membership, which an alias's two
+/// names both are.
+#[test]
+fn an_alias_is_imported_under_both_its_names() {
+    let text = "package P {
+    package Lib { class X; alias <s> N for X; }
+    package U { private import Lib::N; feature a : N; feature b : s; feature c : X; }
+}";
+    assert_eq!(missing(&[text]), ["X"]);
+}
+
+/// `event q;` and `perform q;` written twice name one `q` twice, and
+/// neither is the other's.
+#[test]
+fn two_usages_of_one_reference_do_not_refer_to_each_other() {
+    for (kind, word) in [("occurrence", "event"), ("action", "perform")] {
+        let text = format!("package P {{ {kind} q; part def R {{ {word} q; {word} q; }} }}");
+        let mut ws = Workspace::default();
+        ws.add_file("m.sysml", &text);
+        ws.resolve_all();
+        let model = ws.model();
+        for reference in ws.references() {
+            let owner = model.owner(reference.target).and_then(|it| model.name(it));
+            assert_eq!(owner, Some("P"), "{word}");
+        }
+        assert_eq!(ws.references().len(), 2, "{word}");
+    }
+}
+
+/// The value of a feature is read beside the feature -- as the
+/// reference implementation reads it -- and what the document says it
+/// refers to is what was read.
+#[test]
+fn a_value_is_not_read_in_what_its_feature_is_typed_by() {
+    let text = "package P {
+    attribute def A { attribute v; attribute w; }
+    attribute v;
+    attribute a : A = v + w;
+}";
+    let mut ws = Workspace::default();
+    ws.add_file("m.sysml", text);
+    ws.resolve_all();
+    let missing: Vec<&str> = ws.unresolved().iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(missing, ["w"]);
+    let model = ws.model();
+    let referents: Vec<String> = model
+        .ids()
+        .filter(|&it| model.kind(it) == sysml_model::ElementKind::FeatureReferenceExpression)
+        .filter_map(|it| model.maybe(it, "referent")?.as_id())
+        .filter_map(|it| model.owner(it).and_then(|it| model.name(it)))
+        .map(String::from)
+        .collect();
+    assert_eq!(referents, ["P"]);
+}
