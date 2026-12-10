@@ -32,7 +32,7 @@ fn library_navigation_and_error_paths() {
     client.notify(lsp_types::notification::Initialized::METHOD, json!({}));
 
     let uri = "file:///app.sysml";
-    let text = "package App {\n    import Base::*;\n    part thing : Anything;\n}\n";
+    let text = "package App {\n    private import Base::*;\n    part thing : Anything;\n}\n";
     client.notify(
         lsp_types::notification::DidOpenTextDocument::METHOD,
         json!({ "textDocument": { "uri": uri, "languageId": "sysml", "version": 1, "text": text } }),

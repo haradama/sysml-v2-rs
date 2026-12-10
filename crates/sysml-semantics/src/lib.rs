@@ -1656,6 +1656,8 @@ pub(crate) fn reaches(model: &Model, elem: ElementId, base: ElementId) -> bool {
         for &child in model.owned(current) {
             let target = match model.kind(child) {
                 ElementKind::Subclassification => "superclassifier",
+                // `type T :> A;`, of a type that is no classifier
+                ElementKind::Specialization => "general",
                 ElementKind::Subsetting => "subsettedFeature",
                 ElementKind::Redefinition => "redefinedFeature",
                 ElementKind::ReferenceSubsetting => "referencedFeature",

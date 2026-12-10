@@ -291,8 +291,10 @@ impl Palette {
              .guide {{ stroke: {ink}; stroke-width: {stroke}; opacity: 0.4; }}\n"
         );
         // The dashes are the notation's and not the skin's: a dependency
-        // is the one dashed line the standard draws, and a succession
-        // and a lifeline are told from it by patterns of their own.
+        // is dashed, and a succession and a lifeline are told from it by
+        // patterns of their own. A `swimlane` is a dashed rectangle, and
+        // a usage its owner only refers to (`part-ref`, `state-ref`) is
+        // its own figure with the border dashed.
         let _ = write!(
             out,
             ".dependency {{ stroke: {ink}; stroke-width: {stroke}; fill: none; \
@@ -301,7 +303,9 @@ impl Palette {
              stroke-dasharray: 4 3; }}\n\
              .lifeline {{ stroke: {ink}; stroke-width: {stroke}; fill: none; \
              stroke-dasharray: 3 4; }}\n\
-             .lane {{ fill: none; stroke: {ink}; stroke-width: {stroke}; }}\n"
+             .lane {{ fill: none; stroke: {ink}; stroke-width: {stroke}; \
+             stroke-dasharray: 6 4; }}\n\
+             .ref {{ stroke-dasharray: 6 4; }}\n"
         );
         // A name over a line is haloed in the page's own colour, which is
         // what keeps it readable where it crosses one.

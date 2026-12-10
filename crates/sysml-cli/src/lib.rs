@@ -7,6 +7,8 @@
 //! drive it directly.
 
 pub mod api;
+pub mod exchange;
+pub mod kpar;
 pub mod mcp;
 pub mod notation;
 pub mod report;

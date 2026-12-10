@@ -36,8 +36,10 @@ fn library_round_trips_through_json() {
     assert_eq!(ids.len(), objects.len(), "duplicate element UUIDs");
     assert!(objects.len() > model.len(), "no memberships were written");
 
-    // strict shape: every object carries exactly the property set its
-    // metaclass declares, across the whole library
+    // strict shape, across the whole library: every object carries every
+    // property its metaclass declares that a model stores (KerML 10.4.5),
+    // and every derived one but those this crate has no derivation for
+    // (Table 13 note 4) -- which are named, and are never written at all
     for object in objects {
         let kind = sysml_model::ElementKind::from_name(object["@type"].as_str().unwrap()).unwrap();
         let mut declared: std::collections::BTreeSet<&str> = std::iter::once(kind)
@@ -53,7 +55,24 @@ fn library_round_trips_through_json() {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(written, declared, "for a {}", kind.name());
+        let left_out: Vec<&str> = declared.difference(&written).copied().collect();
+        assert!(
+            written.is_subset(&declared),
+            "a {} carries {:?}",
+            kind.name(),
+            written.difference(&declared).collect::<Vec<_>>()
+        );
+        for name in left_out {
+            let derived = kind.feature(name).is_some_and(|meta| meta.derived);
+            // whether an invocation is model-level evaluable is not said
+            // where what it invokes did not resolve
+            let unsaid = name == "isModelLevelEvaluable";
+            assert!(
+                derived && (sysml_interchange::UNDERIVED.contains(&name) || unsaid),
+                "a {} leaves out {name}",
+                kind.name()
+            );
+        }
     }
 
     let (rebuilt, _roots) = sysml_interchange::from_json(&json).unwrap();

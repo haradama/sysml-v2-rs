@@ -246,12 +246,23 @@ impl Workspace {
         // payload once it resolves. Read back from the model it is a
         // supertype like any other, and without it `cl.itms` names
         // nothing.
-        if supers.is_empty() {
+        //
+        // Whatever else it specializes: once what the standard implies
+        // is written down, a transition's `accepted` parameter redefines
+        // the library's `payload` as well as subsetting what its trigger
+        // accepts, and read only where nothing else was found, the
+        // subsetting was then passed over -- so `pub.topic`, of `accept
+        // pub : Publish`, chained through a `pub` that was no `Publish`.
+        // What the model wrote comes first, as it does where nothing is
+        // implied; and an implied one is not read a second time.
+        if supers.is_empty() || !self.source.contains_key(&elem) {
+            let implied = std::mem::take(&mut supers);
             let typed: Vec<ElementId> = self
                 .model
                 .owned(elem)
                 .iter()
                 .copied()
+                .filter(|&owned| !self.model.flag(owned, "isImplied"))
                 .filter_map(|owned| {
                     // and a transition's `accepted` parameter subsets what
                     // its trigger accepts, which is how `accept s : Sig if
@@ -265,7 +276,7 @@ impl Workspace {
                     self.model.maybe(owned, named).and_then(Value::as_id)
                 })
                 .collect();
-            for target in typed {
+            for target in typed.into_iter().chain(implied) {
                 push_supertype(&mut supers, elem, target);
             }
         }
@@ -375,7 +386,11 @@ impl Workspace {
     /// redefining nothing where `B :> A` declares no parameter of its own
     /// and `A` declares `in x`. A result parameter redefines the result
     /// instead -- `checkFeatureResultRedefinition` -- whatever its position.
-    fn redefined_by_position(&mut self, elem: ElementId, owner: ElementId) -> Vec<ElementId> {
+    pub(crate) fn redefined_by_position(
+        &mut self,
+        elem: ElementId,
+        owner: ElementId,
+    ) -> Vec<ElementId> {
         if self.model.member_role(elem) == Some(Role::Return) {
             return self.inherited_result(owner, elem).into_iter().collect();
         }

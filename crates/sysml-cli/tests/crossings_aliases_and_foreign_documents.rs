@@ -67,8 +67,12 @@ fn the_result_of_a_calculation_that_cannot_be_said_is_left_out() {
     doc[sum]["@type"] = json!("InvocationExpression");
     doc[sum].as_object_mut().unwrap().remove("operator");
     let w = written_from(&doc, false);
-    says(&w.sysml, &["in x;", "// not written: Expression"]);
-    assert_eq!(w.unwritten, [("Expression".to_string(), "C".to_string())]);
+    // the result is the expression itself, with none standing around it
+    says(&w.sysml, &["in x;", "// not written: InvocationExpression"]);
+    assert_eq!(
+        w.unwritten,
+        [("InvocationExpression".to_string(), "C".to_string())]
+    );
 }
 
 /// A KerML feature is `const` and an `end` at once, and a classifier has
@@ -251,7 +255,7 @@ fn a_skin_file_that_is_not_json_or_not_a_skin_is_refused_for_what_it_is() {
 }
 
 /// The library as a server with it built in publishes it: the alias
-/// membership of `ISQElectromagnetism` and the feature it is for.
+/// membership of `ISQAcoustics` and the feature it is for.
 fn an_alias_and_what_it_is_for() -> (Value, Value) {
     let said = answered(
         &drive(
@@ -260,7 +264,7 @@ fn an_alias_and_what_it_is_for() -> (Value, Value) {
                 "export_json",
                 json!({
                     "text": "package P { }", "include_library": true,
-                    "within": "ISQElectromagnetism", "max_bytes": 64_000_000,
+                    "within": "ISQAcoustics", "max_bytes": 64_000_000,
                 }),
             )],
         )[0],
@@ -268,7 +272,7 @@ fn an_alias_and_what_it_is_for() -> (Value, Value) {
     let all = said["document"].as_array().expect("a document");
     let alias = all
         .iter()
-        .find(|it| it["memberName"] == "volumicElectricCharge")
+        .find(|it| it["memberName"] == "volumeFlowRate")
         .expect("the alias");
     (alias["@id"].clone(), alias["memberElement"]["@id"].clone())
 }
@@ -305,13 +309,13 @@ fn a_document_naming_the_library_by_a_derived_property_is_read_with_it_stood_in(
     assert_eq!(feature["library_references"], 1, "{feature}");
     assert_eq!(
         feature["library"],
-        json!(["ISQElectromagnetism::electricChargeDensity"]),
+        json!(["ISQAcoustics::volumeVelocity"]),
         "{feature}"
     );
     let aliased = answered(&answers[1]);
     assert_eq!(
         aliased["library"],
-        json!(["ISQElectromagnetism::volumicElectricCharge"]),
+        json!(["ISQAcoustics::volumeFlowRate"]),
         "{aliased}"
     );
     // and what nothing answers to is still refused, by its id

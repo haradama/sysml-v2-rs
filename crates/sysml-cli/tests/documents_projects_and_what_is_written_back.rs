@@ -1,0 +1,551 @@
+//! Model interchange as KerML clause 10 has it, end to end: what `sysml
+//! export` writes for a model resolved against the library, what `sysml
+//! import` makes of it again, and the project archive around several of
+//! them.
+//!
+//! The interchange crate's own tests ask what a model says of itself;
+//! these ask what needs the library to answer, and what only shows once a
+//! document has been written, read and written out as the notation.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+
+fn sysml(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_sysml"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let at =
+        std::env::temp_dir().join(format!("sysml-cli-clause-10-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::create_dir_all(&at).unwrap();
+    at
+}
+
+fn written(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let at = dir.join(name);
+    std::fs::write(&at, text).unwrap();
+    at
+}
+
+/// The document `sysml export` writes for `file`.
+fn exported(file: &Path) -> Vec<Value> {
+    let out = sysml(&["export", file.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `text`, exported and then imported as the notation: the text, and
+/// what `import` said on the way.
+fn there_and_back(dir: &Path, name: &str, text: &str) -> (String, String) {
+    let source = written(dir, name, text);
+    let json = dir.join(format!("{name}.json"));
+    let out = sysml(&[
+        "export",
+        source.to_str().unwrap(),
+        "-o",
+        json.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = sysml(&["import", json.to_str().unwrap(), "-o", "-"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn named<'a>(objects: &'a [Value], name: &str) -> &'a Value {
+    objects
+        .iter()
+        .find(|it| it["declaredName"] == name)
+        .unwrap_or_else(|| panic!("`{name}` is written"))
+}
+
+fn says(text: &str, lines: &[&str]) {
+    for line in lines {
+        assert!(
+            text.lines().any(|it| it.trim() == *line),
+            "no line `{line}` in\n{text}"
+        );
+    }
+}
+
+/// One file is one root namespace and its ownership tree (KerML 10.2):
+/// the document names nothing it owns that it does not carry -- not the
+/// packages of the library the model was resolved against -- and its
+/// `ownedRelationship`s run as the text did, what a declaration says of
+/// itself before what is in its body, and what is implied after both.
+#[test]
+fn a_document_is_one_root_namespace_and_follows_the_text() {
+    let dir = scratch("root");
+    let file = written(
+        &dir,
+        "m.kerml",
+        "package P {\n\tclassifier A;\n\tfeature g : A;\n\tclassifier B specializes A {\n\
+         \t\tdoc /* d */\n\t\tfeature x : A [1] subsets g { doc /* e */ }\n\t}\n}\n",
+    );
+    let objects = exported(&file);
+    let roots: Vec<&Value> = objects
+        .iter()
+        .filter(|it| it["@type"] == "Namespace")
+        .collect();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots[0]["ownedMember"],
+        json!([{ "@id": named(&objects, "P")["@id"] }])
+    );
+    let carried = |id: &Value| objects.iter().find(|it| it["@id"] == id["@id"]);
+    for object in &objects {
+        for owned in object["ownedRelationship"].as_array().unwrap() {
+            assert!(
+                carried(owned).is_some(),
+                "{} owns what is not here",
+                object["@type"]
+            );
+        }
+    }
+    let order = |name: &str| -> Vec<String> {
+        named(&objects, name)["ownedRelationship"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|owned| {
+                let owned = carried(owned).unwrap();
+                let implied = match owned["isImplied"] == true {
+                    true => " (implied)",
+                    false => "",
+                };
+                format!("{}{implied}", owned["@type"].as_str().unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(
+        order("B"),
+        ["Subclassification", "OwningMembership", "FeatureMembership"]
+    );
+    assert_eq!(
+        order("x"),
+        [
+            "FeatureTyping",
+            "OwningMembership",
+            "Subsetting",
+            "OwningMembership"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the library has to be there to answer. `deriveUsageMayTimeVary`:
+/// a usage may vary in time where the type that owns it specializes
+/// `Occurrences::Occurrence` -- a part of a part, and not a part of a
+/// package -- and `isVariable` is the same value, since the one
+/// redefines the other. `x * 2.0` invokes `DataFunctions::'*'`, which
+/// Table 5 lists as model-level evaluable, and is typed by nothing else.
+#[test]
+fn what_the_library_decides_is_derived_against_it() {
+    let dir = scratch("derived");
+    let file = written(
+        &dir,
+        "m.sysml",
+        "package M {\n\tpart def V { part w : V; attribute m = 1.5 * 2.0; }\n\tpart v : V;\n}\n",
+    );
+    let objects = exported(&file);
+    let (w, v) = (named(&objects, "w"), named(&objects, "v"));
+    assert_eq!(w["mayTimeVary"], true);
+    assert_eq!(w["isVariable"], true);
+    assert_eq!(v["mayTimeVary"], false);
+    assert_eq!(v["isVariable"], false);
+
+    let times = objects
+        .iter()
+        .find(|it| it["@type"] == "OperatorExpression")
+        .unwrap();
+    assert!(times["instantiatedType"].is_object(), "{times}");
+    assert_eq!(times["function"], times["instantiatedType"]);
+    assert_eq!(times["isModelLevelEvaluable"], true);
+    assert!(times["result"].is_object());
+    assert_eq!(times["argument"].as_array().unwrap().len(), 2);
+    // nothing with a value of 1..1 multiplicity that the model can say is
+    // left null
+    assert!(named(&objects, "m")["featureTarget"].is_object());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Export the model as closely as possible, informing the user of any
+/// changes from the original model" (KerML 10.2): each of these was once
+/// written back as something else without a word.
+#[test]
+fn what_is_written_back_says_what_the_model_said() {
+    let dir = scratch("back");
+    let (text, _) = there_and_back(
+        &dir,
+        "v.sysml",
+        "package RT {\n\trequirement def R;\n\trequirement r : R;\n\
+         \tverification def VP {\n\t\tobjective { verify r; }\n\t}\n}\n",
+    );
+    says(&text, &["verify r;"]);
+
+    let (text, said) = there_and_back(
+        &dir,
+        "k.kerml",
+        "package RK {\n\tclass B { feature f : B; feature x1; }\n\tbehavior Beh { out feature y; }\n\
+         \tclass K {\n\t\tstep a : Beh; feature b : B;\n\t\tflow a.y to b.x1;\n\
+         \t\tvar connector vc from a to b;\n\t}\n\tfeature b : B;\n\tfeature bf chains b.f;\n}\n",
+    );
+    says(
+        &text,
+        &[
+            "flow from a.y to b.x1;",
+            "var connector vc from a to b;",
+            "feature bf chains b.f;",
+        ],
+    );
+    assert!(!said.contains("not written"), "{said}");
+
+    // a relationship stated in a package is a statement there, and no
+    // heading of the package: `PackageDeclaration = 'package'
+    // Identification`
+    let (text, _) = there_and_back(
+        &dir,
+        "p.kerml",
+        "package Classifiers {\n\tclassifier A;\n\tclassifier B;\n\
+         \tspecialization Super subclassifier B specializes A;\n}\n",
+    );
+    says(
+        &text,
+        &[
+            "package Classifiers {",
+            "specialization Super subclassifier B specializes A;",
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document of stored properties alone (`includesDerived = false`,
+/// which the official serialization of the library is) says a
+/// multiplicity and a value only as what is owned: both are written from
+/// that. And where something cannot be written, the text says so where it
+/// would have stood, as well as the list beside it.
+#[test]
+fn a_document_of_stored_properties_alone_is_written_from_what_is_owned() {
+    let dir = scratch("stored");
+    let source = written(
+        &dir,
+        "c.kerml",
+        "package P {\n\tclassifier A { feature f : A [1..*] ordered; feature h : A; }\n\
+         \tclassifier B specializes A { in feature g : A = h; }\n}\n",
+    );
+    let mut objects = exported(&source);
+    for object in &mut objects {
+        let kind = sysml_model::ElementKind::from_name(object["@type"].as_str().unwrap()).unwrap();
+        let fields = object.as_object_mut().unwrap();
+        fields.retain(|name, _| {
+            name.starts_with('@') || kind.feature(name).is_some_and(|meta| !meta.derived)
+        });
+    }
+    let stored = written(
+        &dir,
+        "stored.json",
+        &Value::Array(objects.clone()).to_string(),
+    );
+    let out = sysml(&["import", stored.to_str().unwrap(), "-o", "-"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    says(
+        &text,
+        &["feature f : A [1..*] ordered;", "in feature g : A = h;"],
+    );
+
+    // a literal that lost its value cannot be written, and the bound it
+    // was is marked rather than dropped
+    for object in &mut objects {
+        if object["@type"] == "LiteralInteger" {
+            object.as_object_mut().unwrap().remove("value");
+        }
+    }
+    let broken = written(&dir, "broken.json", &Value::Array(objects).to_string());
+    let out = sysml(&["import", broken.to_str().unwrap(), "-o", "-"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    says(
+        &text,
+        &["feature f : A //* not written: multiplicity */ ordered;"],
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("a multiplicity in f is not written"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Several files are a project (KerML 10.1): written to a `.kpar`, each
+/// root namespace is a model interchange file of its own beside the
+/// `.project.json` and `.meta.json` 10.3 requires, the index leads from
+/// each top-level name to its file, and the library the model refers to
+/// is a project it uses. Each file reads back on its own where it refers
+/// to nothing but the library.
+#[test]
+fn several_files_are_exported_as_a_project_archive() {
+    let dir = scratch("kpar");
+    let a = written(&dir, "a.sysml", "package A {\n\tpart def X;\n}\n");
+    let b = written(&dir, "b.sysml", "package <BB> B {\n\tattribute def Y;\n}\n");
+    let archive = dir.join("fleet.kpar");
+    let out = sysml(&[
+        "export",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let read = sysml_cli::kpar::read(&std::fs::read(&archive).unwrap()).unwrap();
+    assert_eq!(read.project["name"], "fleet");
+    assert_eq!(read.project["version"], "0.0.0");
+    let used: Vec<&str> = read.project["usage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["resource"].as_str().unwrap())
+        .collect();
+    assert!(
+        used.contains(&"https://www.omg.org/spec/SysML/20250201/Systems-Library.kpar"),
+        "{used:?}"
+    );
+    assert_eq!(
+        read.meta["index"],
+        json!({ "A": "a.json", "B": "b.json", "BB": "b.json" })
+    );
+    assert_eq!(
+        read.meta["metamodel"],
+        "https://www.omg.org/spec/SysML/20250201"
+    );
+    assert!(read.meta["created"].as_str().unwrap().ends_with('Z'));
+    let names: Vec<&str> = read.members.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["a.json", "b.json"]);
+    // every model interchange file with the SHA-256 of it (Table 13)
+    for (name, content) in &read.members {
+        assert_eq!(
+            read.meta["checksum"][name],
+            json!({ "value": sysml_cli::kpar::sha256(content), "algorithm": "SHA256" })
+        );
+    }
+    assert_eq!(read.meta["checksum"].as_object().unwrap().len(), 2);
+    // and the version is the one it is told
+    let versioned = dir.join("versioned.kpar");
+    let out = sysml(&[
+        "export",
+        a.to_str().unwrap(),
+        "--project-version",
+        "2.1.0",
+        "-o",
+        versioned.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let told = sysml_cli::kpar::read(&std::fs::read(&versioned).unwrap()).unwrap();
+    assert_eq!(told.project["version"], "2.1.0");
+    for (name, content) in &read.members {
+        let document: Vec<Value> = serde_json::from_slice(content).unwrap();
+        let roots = document
+            .iter()
+            .filter(|it| it["@type"] == "Namespace")
+            .count();
+        assert_eq!(roots, 1, "{name} is one root namespace");
+        let member = written(&dir, name, std::str::from_utf8(content).unwrap());
+        let out = sysml(&["import", member.to_str().unwrap()]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // and a directory is given the same files
+    let apart = dir.join("apart");
+    std::fs::create_dir_all(&apart).unwrap();
+    let out = sysml(&[
+        "export",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-o",
+        apart.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(apart.join("a.json").exists() && apart.join("b.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A project archive is read for what it holds: `check` of one of the
+/// archives the standard publishes its libraries in loads the models in
+/// it. Skipped when the release is not checked out.
+#[test]
+fn a_project_archive_of_the_notation_is_checked_like_its_files() {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../vendor/sysml-v2-release/sysml.library.kpar/\
+         Kernel_Data_Type_Library-1.1.0-dev.20260501.kpar",
+    );
+    if !archive.exists() {
+        eprintln!("skipping: {} not checked out", archive.display());
+        return;
+    }
+    let read = sysml_cli::kpar::read(&std::fs::read(&archive).unwrap()).unwrap();
+    assert_eq!(read.project["name"], "Kernel Data Type Library");
+    assert_eq!(read.members.len(), 3);
+    assert_eq!(read.meta["index"]["ScalarValues"], "ScalarValues.kerml");
+    // every archive of the release states a SHA-256 of each of its
+    // models, and each is the checksum of the model it holds
+    let mut checked = 0;
+    for entry in std::fs::read_dir(archive.parent().unwrap()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|it| it == "kpar") {
+            let read = sysml_cli::kpar::read(&std::fs::read(&path).unwrap())
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            for (name, content) in &read.members {
+                assert_eq!(
+                    read.meta["checksum"][name]["value"],
+                    sysml_cli::kpar::sha256(content).as_str(),
+                    "{name}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 94, "{checked}");
+
+    let out = sysml(&["--format", "json", "parse", archive.to_str().unwrap()]);
+    // `parse` reads files as text and says so of an archive; `check`
+    // loads what is in it
+    assert!(!out.status.success());
+    let out = sysml(&["--format", "json", "check", archive.to_str().unwrap()]);
+    let said: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(said["ok"], true, "{said}");
+    assert_eq!(said["parse_errors"], json!([]));
+    // the names its three models write, every one resolved
+    assert!(said["references"].as_u64().unwrap() > 50, "{said}");
+    assert_eq!(said["unresolved"], json!([]));
+
+    // what is not a project archive is refused for what it lacks
+    let dir = scratch("not-kpar");
+    let fake = written(&dir, "fake.kpar", "package P;");
+    let out = sysml(&["check", fake.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("not a ZIP archive"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A model that is not the one its archive's `.meta.json` took a checksum
+/// of is not loaded: `check` says which file and what both checksums are,
+/// and fails. The container's own CRC is of the file as it stands, and
+/// says nothing against a file that was replaced.
+#[test]
+fn a_project_archive_whose_model_was_replaced_is_refused() {
+    let dir = scratch("kpar-tampered");
+    let a = written(&dir, "a.sysml", "package A {\n\tpart def X;\n}\n");
+    let archive = dir.join("a.kpar");
+    let out = sysml(&[
+        "export",
+        a.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // the same archive around another model under the same name: the
+    // notation, which `check` would load, where the checksum is of the
+    // JSON that was written
+    let read = sysml_cli::kpar::read(&std::fs::read(&archive).unwrap()).unwrap();
+    let stated = read.meta["checksum"]["a.json"]["value"].clone();
+    let mut meta = read.meta.clone();
+    meta["checksum"] = json!({ "a.sysml": { "value": stated, "algorithm": "SHA256" } });
+    let replaced = b"package A { part def Y; }\n".to_vec();
+    let found = sysml_cli::kpar::sha256(&replaced);
+    let tampered = dir.join("tampered.kpar");
+    std::fs::write(
+        &tampered,
+        sysml_cli::kpar::zip(&[
+            (
+                ".project.json".to_string(),
+                serde_json::to_vec(&read.project).unwrap(),
+            ),
+            (".meta.json".to_string(), serde_json::to_vec(&meta).unwrap()),
+            ("a.sysml".to_string(), replaced),
+        ]),
+    )
+    .unwrap();
+    let out = sysml(&["check", tampered.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("`a.sysml` is not the file its checksum was taken of"),
+        "{said}"
+    );
+    assert!(said.contains(stated.as_str().unwrap()), "{said}");
+    assert!(said.contains(&found), "{said}");
+
+    // and with the checksum of the model that is there, it is loaded
+    meta["checksum"]["a.sysml"]["value"] = json!(found);
+    std::fs::write(
+        &tampered,
+        sysml_cli::kpar::zip(&[
+            (
+                ".project.json".to_string(),
+                serde_json::to_vec(&read.project).unwrap(),
+            ),
+            (".meta.json".to_string(), serde_json::to_vec(&meta).unwrap()),
+            (
+                "a.sysml".to_string(),
+                b"package A { part def Y; }\n".to_vec(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let out = sysml(&["check", tampered.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

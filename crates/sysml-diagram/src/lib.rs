@@ -43,8 +43,8 @@ mod svg;
 
 pub use browser::{browser_view, Browser, Row};
 pub use graph::{
-    definition_diagram, interconnection_diagram, lines, Compartment, Diagram, Edge, Feature, Node,
-    Relation, Shape,
+    definition_diagram, definition_diagram_with_imports, interconnection_diagram, lines,
+    Compartment, Diagram, Edge, Feature, Node, Relation, Shape,
 };
 pub use layout::{layout, Layout, Placed};
 pub use sequence::{sequence_view, Lifeline, Moment, Sequence};

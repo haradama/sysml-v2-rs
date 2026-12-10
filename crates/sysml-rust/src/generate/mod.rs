@@ -662,7 +662,8 @@ fn referent_of(model: &Model, usage: ElementId) -> Option<ElementId> {
         .copied()
         .find(|&child| model.kind(child) == ElementKind::FeatureValue)?;
     let expression = model.maybe(membership, "value")?.as_id()?;
-    model.maybe(expression, "referent").and_then(Value::as_id)
+    // `= a.b` is a chain to `b`, and `= b` a reference to it
+    sysml_model::referent_of(model, expression)
 }
 
 /// The trailing result expression of a calculation body, where one was
@@ -839,10 +840,12 @@ fn binding(model: &Model, element: ElementId) -> Option<HashMap<String, String>>
             let Some(name) = model.name(redefined) else {
                 continue;
             };
-            let rendered = match model.maybe(value, "value") {
-                Some(Value::String(text)) => text.clone(),
-                Some(Value::Bool(flag)) => flag.to_string(),
-                Some(Value::Int(int)) => int.to_string(),
+            // `literal_of` rather than the literal's own `value`: `-2`
+            // is a minus over a literal, and still the number it says
+            let rendered = match sysml_model::literal_of(model, value) {
+                Some(sysml_model::Literal::String(text)) => text,
+                Some(sysml_model::Literal::Bool(flag)) => flag.to_string(),
+                Some(sysml_model::Literal::Int(int)) => int.to_string(),
                 _ => continue,
             };
             out.insert(name.to_string(), rendered);

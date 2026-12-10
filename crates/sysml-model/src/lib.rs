@@ -228,7 +228,67 @@ pub fn membership_kind(model: &Model, owned: ElementId) -> ElementKind {
     {
         return ElementKind::ParameterMembership;
     }
+    if is_node_parameter(model, owned, owner_kind) {
+        return ElementKind::ParameterMembership;
+    }
     ElementKind::FeatureMembership
+}
+
+/// Whether `owned` is a parameter an action node is handed where it is
+/// written, rather than a feature declared in its body.
+///
+/// `PayloadParameterMember`, `NodeParameterMember`,
+/// `ExpressionParameterMember`, `ActionBodyParameterMember` and
+/// `EmptyParameterMember` are each a `ParameterMembership`, and the
+/// standard library's own interchange file owns the payload and the
+/// receiver of an accept, the target and the value of an assignment, the
+/// condition and the body of a loop and the two inputs of a transition
+/// through one. The builder stands each of them up with the direction
+/// `in`; what an `if` or a loop writes in its braces is under the body
+/// it is handed, so nothing else such a node owns has that direction,
+/// and of the other nodes only the payload an accept names has a name.
+fn is_node_parameter(model: &Model, owned: ElementId, owner_kind: ElementKind) -> bool {
+    if model.maybe(owned, "direction") != Some(&Value::EnumLit("in")) {
+        return false;
+    }
+    let structured = owner_kind.is_a(ElementKind::IfActionUsage)
+        || owner_kind.is_a(ElementKind::LoopActionUsage);
+    let handed = owner_kind.is_a(ElementKind::AcceptActionUsage)
+        || owner_kind.is_a(ElementKind::SendActionUsage)
+        || owner_kind.is_a(ElementKind::AssignmentActionUsage)
+        || owner_kind.is_a(ElementKind::TerminateActionUsage)
+        || owner_kind.is_a(ElementKind::TransitionUsage);
+    let first = model
+        .owner(owned)
+        .is_some_and(|owner| model.owned(owner).first() == Some(&owned));
+    structured || message_event(model, owned) || (handed && (model.name(owned).is_none() || first))
+}
+
+/// Whether `feature` is one of the two events a message runs between.
+///
+/// `MessageDeclaration = ... ( 'from' ownedRelationship +=
+/// MessageEventMember 'to' ownedRelationship += MessageEventMember )?`,
+/// with `MessageEventMember : ParameterMembership = ownedRelatedElement +=
+/// MessageEvent` and `MessageEvent : EventOccurrenceUsage =
+/// ownedRelationship += OwnedReferenceSubsetting`: `message m of T from a
+/// to b;` is handed two events, each referring to what the notation
+/// names, where `flow f of T from a to b;` has two ends. Name resolution
+/// stands them up with the direction a parameter membership fixes and no
+/// name; an `event occurrence` a flow's body declares has a place in the
+/// text, and is a feature of the flow like any other.
+pub fn message_event(model: &Model, feature: ElementId) -> bool {
+    model.kind(feature) == ElementKind::EventOccurrenceUsage
+        && model.maybe(feature, "direction") == Some(&Value::EnumLit("in"))
+        && model.maybe(feature, "declaredName").is_none()
+        && model
+            .owner(feature)
+            .is_some_and(|owner| model.kind(owner).is_a(ElementKind::FlowUsage))
+}
+
+/// Whether a member of a connector is one of the things it runs between:
+/// an end, or an event of a message, which stands where a flow has one.
+pub fn relates_through(model: &Model, member: ElementId) -> bool {
+    model.flag(member, "isEnd") || message_event(model, member)
 }
 
 /// Whether `owned` is a bound of the multiplicity range that owns it.
@@ -340,9 +400,10 @@ pub fn redefined(model: &Model, usage: ElementId) -> Option<ElementId> {
     })
 }
 
-/// The written text of an expression element, off the textual
-/// representation the builder keeps for what it does not evaluate.
-pub fn expression_text(model: &Model, expression: ElementId) -> Option<String> {
+/// The text the builder kept of an expression it built as a tree: what
+/// was written, off the textual representation beside it. A literal keeps
+/// none, being all of what it says.
+pub fn kept_text(model: &Model, expression: ElementId) -> Option<String> {
     model.owned(expression).iter().find_map(|&written| {
         (model.kind(written) == ElementKind::TextualRepresentation)
             .then(|| model.maybe(written, "body"))
@@ -352,12 +413,50 @@ pub fn expression_text(model: &Model, expression: ElementId) -> Option<String> {
     })
 }
 
+/// The written text of an expression element: the text kept beside it,
+/// and a literal as the notation writes it.
+///
+/// A guard, a condition and the result of a body are each the expression
+/// written, which may be a literal -- `while true { ... }` -- so whoever
+/// reads one of them back as text reads it here.
+pub fn expression_text(model: &Model, expression: ElementId) -> Option<String> {
+    kept_text(model, expression).or_else(|| match model.maybe(expression, "value")? {
+        Value::Int(int) => Some(int.to_string()),
+        Value::Real(real) => Some(format!("{real:?}")),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::String(text) => Some(quoted(text)),
+        _ => None,
+    })
+}
+
+/// A string literal as the notation writes one: in double quotes, with
+/// what KerML's `ESCAPE_SEQUENCE` spells escaped again.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The trailing result expression of a calculation body, as written --
 /// the last one wins, as the specification has it.
+///
+/// `ResultExpressionMember : ResultExpressionMembership = MemberPrefix
+/// ownedRelatedElement += OwnedExpression`: the member is the expression
+/// written, whatever kind of expression that is.
 pub fn result_expression_text(model: &Model, element: ElementId) -> Option<String> {
     let mut text = None;
     for &child in model.owned(element) {
-        if model.kind(child) == ElementKind::Expression
+        if model.kind(child).is_a(ElementKind::Expression)
             && model.member_role(child) == Some(Role::Result)
         {
             if let Some(written) = expression_text(model, child) {
@@ -366,6 +465,39 @@ pub fn result_expression_text(model: &Model, element: ElementId) -> Option<Strin
         }
     }
     text
+}
+
+/// The feature an expression that only names one refers to: the referent
+/// of `x`, and what `x.u.v` chains to, which is `v`.
+///
+/// A dotted name is a `FeatureChainExpression` -- it refers to `x` and
+/// chains through the rest -- and a reader that asks what a value *is*
+/// where the whole of it is a name wants the feature the name ends at.
+/// `targetFeature` is the member of the chain expression's first
+/// membership that is no parameter's: the one feature it names, or the
+/// chain it owns, whose last step is the feature reached
+/// (`deriveFeatureFeatureTarget`).
+pub fn referent_of(model: &Model, expression: ElementId) -> Option<ElementId> {
+    match model.kind(expression) {
+        ElementKind::FeatureReferenceExpression => {
+            model.maybe(expression, "referent").and_then(Value::as_id)
+        }
+        ElementKind::FeatureChainExpression => {
+            model
+                .owned(expression)
+                .iter()
+                .find_map(|&member| match model.kind(member) {
+                    ElementKind::Membership => {
+                        model.maybe(member, "memberElement").and_then(Value::as_id)
+                    }
+                    ElementKind::Feature if model.owning_member(member) => {
+                        model.chaining_feature(member).last().copied()
+                    }
+                    _ => None,
+                })
+        }
+        _ => None,
+    }
 }
 
 /// The `= value` a usage declared: a literal as the model holds it, or
@@ -401,14 +533,50 @@ pub fn declared_value(model: &Model, usage: ElementId) -> Option<Declared> {
         .copied()
         .find(|&child| model.kind(child) == ElementKind::FeatureValue)?;
     let expression = model.maybe(membership, "value")?.as_id()?;
-    let literal = match model.maybe(expression, "value") {
-        Some(Value::Real(real)) => Literal::Real(*real),
-        Some(Value::Int(int)) => Literal::Int(*int),
-        Some(Value::Bool(flag)) => Literal::Bool(*flag),
-        Some(Value::String(text)) => Literal::String(text.clone()),
-        _ => return expression_text(model, expression).map(Declared::Text),
+    match literal_of(model, expression) {
+        Some(literal) => Some(Declared::Literal(literal)),
+        None => expression_text(model, expression).map(Declared::Text),
+    }
+}
+
+/// The literal an expression is, or is the negation of.
+///
+/// `-2` is an `OperatorExpression` whose operator is `-` and whose one
+/// argument is the `LiteralInteger` 2 -- the grammar has no negative
+/// literal -- and whoever wants the number it stands for wants -2. So the
+/// unary minus over a number is folded here, once, for every reader.
+pub fn literal_of(model: &Model, expression: ElementId) -> Option<Literal> {
+    match model.maybe(expression, "value") {
+        Some(Value::Real(real)) => return Some(Literal::Real(*real)),
+        Some(Value::Int(int)) => return Some(Literal::Int(*int)),
+        Some(Value::Bool(flag)) => return Some(Literal::Bool(*flag)),
+        Some(Value::String(text)) => return Some(Literal::String(text.clone())),
+        _ => {}
+    }
+    if model.kind(expression) != ElementKind::OperatorExpression
+        || model.maybe(expression, "operator").and_then(Value::as_str) != Some("-")
+    {
+        return None;
+    }
+    let mut arguments = model
+        .owned(expression)
+        .iter()
+        .filter(|&&it| model.maybe(it, "direction") == Some(&Value::EnumLit("in")))
+        .map(|&parameter| {
+            model
+                .owned(parameter)
+                .iter()
+                .filter(|&&it| model.kind(it) == ElementKind::FeatureValue)
+                .find_map(|&it| model.maybe(it, "value")?.as_id())
+        });
+    let (Some(Some(only)), None) = (arguments.next(), arguments.next()) else {
+        return None;
     };
-    Some(Declared::Literal(literal))
+    match literal_of(model, only)? {
+        Literal::Int(int) => Some(Literal::Int(int.checked_neg()?)),
+        Literal::Real(real) => Some(Literal::Real(-real)),
+        _ => None,
+    }
 }
 
 /// One end of a declared multiplicity.
@@ -528,13 +696,32 @@ pub fn library_primitive(model: &Model, ty: ElementId) -> Option<&'static str> {
 /// chaining features or more than one. Both are the same question, so
 /// both are answered here rather than at each place that asks.
 pub fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
+    // An event of a message refers to what the message runs from or to
+    // -- `MessageEvent : EventOccurrenceUsage = ownedRelationship +=
+    // OwnedReferenceSubsetting` -- and `from a.p` is a chain its reference
+    // subsetting owns. It stands where a flow has an end, so it is read
+    // as one: the steps of the path, not the feature that holds them.
+    let event = message_event(model, end);
     let mut reached = match model.maybe(end, "chainingFeature") {
         Some(Value::RefList(chain)) => chain.clone(),
         _ => model
             .owned(end)
             .iter()
             .filter(|&&child| model.kind(child) == ElementKind::ReferenceSubsetting)
-            .filter_map(|&child| model.get(child, "referencedFeature")?.as_id())
+            .filter_map(|&child| {
+                let referenced = model.get(child, "referencedFeature")?.as_id()?;
+                Some((child, referenced))
+            })
+            .flat_map(
+                |(child, referenced)| match model.maybe(referenced, "chainingFeature") {
+                    Some(Value::RefList(chain))
+                        if event && model.owner(referenced) == Some(child) =>
+                    {
+                        chain.clone()
+                    }
+                    _ => vec![referenced],
+                },
+            )
             .collect(),
     };
     // A flow end keeps the path to what it relates and the feature that
@@ -686,6 +873,8 @@ struct ElementData {
     /// metaclass. Both halves of that information live here, on the owned
     /// element, so a serializer can put the membership back together.
     membership: MemberSide,
+    /// Whether the declaration wrote `ref`. See [`Model::written_ref`].
+    wrote_ref: bool,
 }
 
 /// The membership-borne facts about one owned element.
@@ -724,6 +913,7 @@ impl Model {
             owned: Vec::new(),
             props: Vec::new(),
             membership: MemberSide::default(),
+            wrote_ref: false,
         });
         id
     }
@@ -779,6 +969,27 @@ impl Model {
         self.elements[id.index()].membership.owning
     }
 
+    /// Record that the declaration of `id` wrote the `ref` keyword.
+    /// See [`Model::written_ref`].
+    pub fn set_written_ref(&mut self, id: ElementId) {
+        self.elements[id.index()].wrote_ref = true;
+    }
+
+    /// Whether the declaration of `id` wrote `ref`.
+    ///
+    /// `RefPrefix = ... ( isReference ?= 'ref' )?` sets a property the
+    /// metamodel derives -- `isReference = not isComposite` -- and the
+    /// rules that make a usage referential whatever it wrote
+    /// (`validateUsageIsReferential`: a directed usage, an end, one with
+    /// no featuring type) make the keyword unrecoverable from the model:
+    /// `ref part r1 : Car;` and `part myCar : Car;` in a package are both
+    /// referential. The notation still tells them apart, so what was
+    /// written is kept here, beside the model and not in it: it is no
+    /// property of any metaclass and no interchange document has it.
+    pub fn written_ref(&self, id: ElementId) -> bool {
+        self.elements[id.index()].wrote_ref
+    }
+
     /// Whether it holds none.
     pub fn is_empty(&self) -> bool {
         self.elements.is_empty()
@@ -825,6 +1036,31 @@ impl Model {
         }
         self.elements[child.index()].owner = Some(parent);
         self.elements[parent.index()].owned.push(child);
+    }
+
+    /// Put the listed children of `parent` in the order given, within
+    /// the places they already hold among what it owns.
+    ///
+    /// What an element owns is in the order it was given it, and that
+    /// order is the model's: `connectorEnd->at(1)` is the end a connector
+    /// runs from. Two passes give a connector its ends -- the builder
+    /// the ones the source declared, resolution the ones it only named
+    /// -- so the order they arrive in is not the order they were written
+    /// in, and whoever knows that order says it here. Everything not
+    /// listed stays where it is; an element listed that `parent` does
+    /// not own is passed over.
+    pub fn reorder_owned(&mut self, parent: ElementId, order: &[ElementId]) {
+        let owned = &mut self.elements[parent.index()].owned;
+        let mut listed: Vec<ElementId> = Vec::new();
+        for &child in order {
+            if owned.contains(&child) && !listed.contains(&child) {
+                listed.push(child);
+            }
+        }
+        let mut next = listed.iter().copied();
+        for slot in owned.iter_mut().filter(|slot| listed.contains(slot)) {
+            *slot = next.next().expect("as many places as children listed");
+        }
     }
 
     /// Set a property. The name is validated against the metamodel; setting
@@ -1024,10 +1260,18 @@ impl Model {
                 at = last;
                 continue;
             }
+            // A satisfaction is the exception that has to be made: no
+            // `namingFeature()` the standard states reaches it --
+            // `ConstraintUsage::namingFeature` names a constraint after
+            // what it refers to only under a
+            // `RequirementConstraintMembership` -- and a `satisfy spec
+            // by v;` that answered to `spec` was brought in beside the
+            // requirement itself by every `import P::**` over it.
+            let satisfies = self.kind(at).is_a(ElementKind::SatisfyRequirementUsage);
             at = self.owned(at).iter().find_map(|&rel| {
                 let target = match self.kind(rel) {
                     ElementKind::Redefinition => "redefinedFeature",
-                    ElementKind::ReferenceSubsetting => "referencedFeature",
+                    ElementKind::ReferenceSubsetting if !satisfies => "referencedFeature",
                     _ => return None,
                 };
                 self.maybe(rel, target).and_then(Value::as_id)
@@ -1055,6 +1299,26 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn children_are_put_in_the_order_given_where_they_already_stand() {
+        // `connect a to x ::> b;` -- the builder stands `x` up and
+        // resolution `a` after it, and the connector runs from `a`
+        let mut model = Model::new();
+        let owner = model.create(ElementKind::ConnectionUsage);
+        let stranger = model.create(ElementKind::ReferenceUsage);
+        let [first, between, second, last] = [(); 4].map(|()| {
+            let child = model.create(ElementKind::ReferenceUsage);
+            model.add_owned(owner, child);
+            child
+        });
+        // what is not listed keeps its place, and so do the places the
+        // listed ones are put in; naming one twice, or one that is not
+        // owned here, changes nothing
+        model.reorder_owned(owner, &[last, stranger, first, last, second]);
+        assert_eq!(model.owned(owner), [last, between, first, second]);
+        assert_eq!(model.owner(stranger), None);
+    }
 
     #[test]
     fn kind_hierarchy() {

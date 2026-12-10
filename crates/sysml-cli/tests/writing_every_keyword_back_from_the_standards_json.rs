@@ -436,9 +436,10 @@ fn an_expression_the_document_alters_is_written_as_what_it_has_become_or_not_at_
         &[
             "attribute c = at Vehicle::x;",
             "attribute d = 3.0;",
-            "attribute a;",
-            "attribute b;",
-            "attribute e;",
+            // each says, where its value would have stood, that it had one
+            "attribute a //* not written: expression */;",
+            "attribute b //* not written: expression */;",
+            "attribute e //* not written: expression */;",
         ],
     );
     // `x + y` that became a classification of two things, `if` that became
@@ -541,7 +542,7 @@ fn what_is_not_written_at_the_top_of_a_document_is_said_to_be_at_the_top() {
 
 const NAMES: &str = "package Lib { part def Wheel; part def Axle; }
 package P {
-    import Lib::Wheel;
+    private import Lib::Wheel;
     part def Base;
     part def Left :> Base;
     part def Right :> Base;
@@ -595,7 +596,7 @@ fn a_classification_handed_two_things_to_classify_is_not_written() {
     has_all(
         &sysml,
         &[
-            "attribute a;",
+            "attribute a //* not written: expression */;",
             "attribute b = (if Vehicle::f ? 1 else 2);",
             "attribute c = (-Vehicle::x);",
         ],

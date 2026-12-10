@@ -212,8 +212,8 @@ fn serves_diagrams_for_a_preview() {
     assert!(result["svg"].as_str().unwrap().contains("Engine"));
 
     // A file of usages declares no definition of its own: read alone it
-    // has nothing to draw, and read with the folder it was written in it
-    // has the definitions that folder declares.
+    // draws the usage and nothing else, and read with the folder it was
+    // written in it has the definitions that folder declares as well.
     let usages = "file:///usages.sysml";
     client.notify(
         lsp_types::notification::DidOpenTextDocument::METHOD,
@@ -223,13 +223,13 @@ fn serves_diagrams_for_a_preview() {
     client.wait_diagnostics();
     let alone = client.request("sysml/diagram", json!({ "uri": usages }));
     let svg = alone["svg"].as_str().unwrap();
-    assert!(!svg.contains("<rect class=\"box\""), "{svg}");
+    assert_eq!(svg.matches("<rect class=\"box\"").count(), 1, "{svg}");
     let folder = client.request(
         "sysml/diagram",
         json!({ "uri": usages, "scope": "directory" }),
     );
     let svg = folder["svg"].as_str().unwrap();
-    assert!(svg.contains("<rect class=\"box\""), "{svg}");
+    assert!(svg.matches("<rect class=\"box\"").count() > 1, "{svg}");
     assert!(svg.contains("Engine"), "{svg}");
 
     // a document with no definitions falls back to the tree

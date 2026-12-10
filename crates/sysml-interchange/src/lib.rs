@@ -1,19 +1,35 @@
 //! Standard JSON interchange for [`sysml_model::Model`].
 //!
-//! Follows the serialization style of the SysML v2 API & Services
-//! standard: every element is a JSON object with `"@type"`, `"@id"` and
-//! its properties, where element references are `{"@id": ...}` objects.
-//! Element UUIDs are deterministic -- UUIDv5 over the ownership path,
-//! where a name places an element among its siblings, and what an unnamed
-//! top-level member says places it among the others every file hangs off
-//! the root namespace -- so the same model exports as the same JSON
-//! however its files were ordered on the way in.
+//! Follows KerML clause 10.4: every element is a JSON object with
+//! `"@type"`, `"@id"` and its properties, where element references are
+//! `{"@id": ...}` objects, and a root namespace is the array of every
+//! element in its ownership tree. A model of several root namespaces -- a
+//! workspace of several files -- is written as each of them in turn; see
+//! [`Extras::documents`].
 //!
-//! Every element carries the complete property set its metaclass declares:
-//! stored properties as they are, derivable ones derived, the rest at
-//! their defaults. Derived here are identity and naming, the whole
-//! ownership web, a relationship's related elements, a membership's
-//! member, and annotation bindings.
+//! Element UUIDs are deterministic. In a standard library package they are
+//! the ones KerML 9.1 makes normative: version 5 in the URL name space
+//! over `https://www.omg.org/spec/KerML/<package>` (or SysML's) for the
+//! package, and in the package's own UUID as name space over each
+//! element's `path()` for what it holds -- which is what the official
+//! serialization of the library carries, so that a document written here
+//! and one written by any other tool name `ScalarValues::Real` alike.
+//! Elsewhere they are UUIDv5 over the ownership path, where a name places
+//! an element among its siblings, and what an unnamed top-level member
+//! says places it among the others every file hangs off the root
+//! namespace -- so the same model exports as the same JSON however its
+//! files were ordered on the way in.
+//! An element read from a document is none of these: it keeps the
+//! `elementId` it was read with, which "must not change during the
+//! lifetime of the Element" (8.3.2.1.2), and is written under it again.
+//!
+//! Every element carries every property its metaclass declares that a
+//! model stores, and every derived one this crate derives -- nearly all of
+//! them, each by the constraint the metamodel derives it with; see the
+//! `derive` module. A derived property the model cannot answer for an
+//! element is left out of it rather than written at an empty default
+//! ([`UNDERIVED`]), as KerML 10.3 allows of derived values and of no
+//! others.
 //!
 //! The inheritance closure is derived from the relationships name
 //! resolution reified: `feature`, `inheritedFeature` and
@@ -35,23 +51,24 @@
 //! shape reads back into the same model.
 //!
 //! What only a resolver can know -- the members imports bring in, what
-//! each import resolved to, and which elements belong to a library model
-//! -- comes in through [`Extras`], which [`to_json_with`] folds into
-//! `member`, `membership`, `importedMembership`, `importedNamespace` and
-//! `isLibraryElement`.
+//! each import resolved to, which file each declaration was written in and
+//! where -- comes in through [`Extras`], which [`to_json_with`] folds into
+//! `member`, `membership`, `importedMembership`, `importedNamespace`, the
+//! root namespaces and the order of `ownedRelationship`.
 //!
 //! `name`, `shortName`, `qualifiedName` and a membership's `memberName`
-//! follow KerML's effective-name rule: a feature declared without a name
-//! answers to the name of what it redefines, or failing that references.
-//!
-//! Remaining simplification: derived properties beyond the ones named here
-//! and those `Writing::derived` computes are emitted at their defaults.
+//! follow the effective-name rule: a feature declared without a name
+//! answers to the name of what it redefines. `ownedRelationship` follows
+//! the text where [`Extras::order`] says how the text ran.
 
 use std::collections::HashMap;
 
 use serde_json::{json, Map, Value as Json};
 use sysml_model::{ElementId, ElementKind, FeatureType, Model, PrimitiveType, Role, Value, Vis};
 use uuid::Uuid;
+
+mod derive;
+pub use derive::UNDERIVED;
 
 /// Errors produced when reading interchange JSON.
 #[derive(Debug)]
@@ -113,9 +130,8 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-/// Deterministic UUID for an element: v5 over its ownership path. Each
-/// segment includes the sibling index (so same-named siblings stay unique)
-/// plus the member name where available.
+/// The UUID an element is published under: the one [`to_json`] writes it
+/// with.
 ///
 /// What a resolver alone knows about an unnamed top-level member -- what
 /// an `import` there imports -- is not in the model, so for those this
@@ -126,20 +142,12 @@ pub fn element_uuid(model: &Model, id: ElementId) -> Uuid {
 }
 
 /// [`element_uuid`], knowing what the resolver knows.
+///
+/// One walk of the whole model for one answer: an element's UUID is a
+/// path from its root, and every step of that path counts the siblings
+/// before it. [`published_uuids`] is the same walk kept.
 pub fn element_uuid_with(model: &Model, extras: &Extras, id: ElementId) -> Uuid {
-    let mut segments = Vec::new();
-    let mut current = Some(id);
-    while let Some(elem) = current {
-        let key = sibling_key(model, extras, elem);
-        let index = match model.owner(elem) {
-            Some(owner) => namesake_index(model, extras, model.owned(owner), elem, &key),
-            None => namesake_index(model, extras, &roots(model), elem, &key),
-        };
-        segments.push(path_segment(&key, index));
-        current = model.owner(elem);
-    }
-    segments.reverse();
-    uuid_of_path(&format!("sysml-v2-rs:{}", segments.join("/")))
+    identities(model, extras).uuids[&id]
 }
 
 /// The UUID every element of `model` is published under, and the UUID of
@@ -149,10 +157,9 @@ pub fn element_uuid_with(model: &Model, extras: &Extras, id: ElementId) -> Uuid 
 ///
 /// What a reader needs to say what a document refers to and does not
 /// carry. A document exported without its library names the library's
-/// elements by these, and whoever holds the same library computes the
-/// same ones, so an `@id` that is nowhere in the document can still be
-/// told to be `ISQBase::MassValue`. Asking [`element_uuid_with`] of every
-/// element in turn would cost the square of the model's depth.
+/// elements by these, and for the standard library they are the ones
+/// KerML 9.1 makes normative, so an `@id` that is nowhere in the document
+/// can still be told to be `ISQBase::MassValue` -- whichever tool wrote it.
 pub fn published_uuids(
     model: &Model,
     extras: &Extras,
@@ -262,7 +269,7 @@ fn describe(model: &Model, extras: &Extras, id: ElementId, out: &mut String) {
         .filter(|(name, _)| {
             !matches!(
                 *name,
-                "visibility" | "importedMembership" | "importedNamespace"
+                "visibility" | "importedMembership" | "importedNamespace" | "elementId"
             )
         })
         .filter(|(name, value)| match (kind.feature(name), value) {
@@ -385,9 +392,23 @@ fn uuid_of_path(path: &str) -> Uuid {
     Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
 }
 
+/// The UUID an element came with, where it came with one.
+///
+/// `elementId` is "the globally unique identifier for this Element. This
+/// is intended to be set by tooling, and it must not change during the
+/// lifetime of the Element" (KerML 8.3.2.1.2), and it is no derived
+/// property: an element read from a document holds the one the document
+/// gave it, and is written under that one again. Only an element that
+/// holds none -- one built from the notation, which has nowhere to say
+/// it -- is identified by where it stands.
+fn kept_uuid(model: &Model, id: ElementId) -> Option<Uuid> {
+    Uuid::parse_str(model.maybe(id, "elementId")?.as_str()?).ok()
+}
+
 /// What one walk down the ownership tree settles for every element: the
 /// UUID it is written under, the UUID of the membership it is owned
-/// through, and the qualified name it answers to.
+/// through, the qualified name it answers to, whether it is a library
+/// element, and which root namespace's document it is written in.
 ///
 /// Each is a path from the root, and each was once built by walking back
 /// up from every element in turn -- the UUID scanning each owner's
@@ -398,77 +419,580 @@ struct Identities {
     uuids: HashMap<ElementId, Uuid>,
     bridges: HashMap<ElementId, Uuid>,
     qualified: HashMap<ElementId, String>,
+    /// `libraryNamespace() <> null`: a library package and everything in
+    /// the ownership tree under one.
+    library: std::collections::HashSet<ElementId>,
+    /// The root namespaces, each with what it owns at the top level.
+    documents: Vec<RootNamespace>,
+    /// Whether every identifier is worked out from where its element
+    /// stands, whatever the element came with.
+    afresh: bool,
+}
+
+/// One root namespace, which is one model interchange file (KerML 10.2):
+/// the element the model holds it as, the top-level members written
+/// under it, and the UUID it is written with.
+///
+/// A workspace hangs every file's declarations off one element, so that
+/// element is written once for each file, each time owning that file's
+/// declarations and nothing else; the UUID is what tells the copies apart.
+struct RootNamespace {
+    element: ElementId,
+    members: Vec<ElementId>,
+    uuid: Uuid,
+}
+
+/// One element on the way down, and what its children's identities are
+/// built from.
+struct Placed {
+    id: ElementId,
+    /// The path this crate's own UUIDs are over.
+    own_path: String,
+    /// `qualifiedName`, the empty string for a root namespace.
+    qualified: Option<String>,
+    /// `path()`, as KerML 8.3.2.1.2 has it.
+    path: String,
+    /// The UUID of the standard library package this is in, which is the
+    /// name space its UUID is made in.
+    standard: Option<Uuid>,
+    library: bool,
+}
+
+/// The name space identifier of every top-level standard library
+/// package: `NameSpace_URL`, [UUID, D.9].
+const NAMESPACE_URL: Uuid = Uuid::NAMESPACE_URL;
+
+/// The library models KerML clause 9 specifies -- the Semantic, Data Type
+/// and Function Libraries (9.2, 9.3, 9.4) -- whose top-level packages are
+/// named under `https://www.omg.org/spec/KerML/`. Every other standard
+/// library package is one of SysML's, named under
+/// `https://www.omg.org/spec/SysML/`.
+///
+/// A list, because a document does not say which language a package was
+/// written in and the UUID has to come out the same for whoever reads it
+/// back: the official serialization of `ISQ`, a package of nothing but
+/// imports, names it under SysML's URL all the same.
+const KERNEL_LIBRARY: [&str; 36] = [
+    "Base",
+    "BaseFunctions",
+    "BooleanFunctions",
+    "Clocks",
+    "CollectionFunctions",
+    "Collections",
+    "ComplexFunctions",
+    "ControlFunctions",
+    "ControlPerformances",
+    "DataFunctions",
+    "FeatureReferencingPerformances",
+    "IntegerFunctions",
+    "KerML",
+    "Links",
+    "Metaobjects",
+    "NaturalFunctions",
+    "NumericalFunctions",
+    "Objects",
+    "Observation",
+    "OccurrenceFunctions",
+    "Occurrences",
+    "Performances",
+    "RationalFunctions",
+    "RealFunctions",
+    "ScalarFunctions",
+    "ScalarValues",
+    "SequenceFunctions",
+    "SpatialFrames",
+    "StatePerformances",
+    "StringFunctions",
+    "Transfers",
+    "TransitionPerformances",
+    "Triggers",
+    "TrigFunctions",
+    "VectorFunctions",
+    "VectorValues",
+];
+
+/// The UUID KerML 9.1 gives the top-level standard library package of
+/// this name: version 5 in the URL name space, over the URL made by
+/// "prepending `https://www.omg.org/spec/KerML/` to the name of the
+/// package" -- or SysML's, for a package of the SysML libraries.
+pub fn standard_library_uuid(package: &str) -> Uuid {
+    let language = match KERNEL_LIBRARY.contains(&package) {
+        true => "KerML",
+        false => "SysML",
+    };
+    Uuid::new_v5(
+        &NAMESPACE_URL,
+        format!("https://www.omg.org/spec/{language}/{package}").as_bytes(),
+    )
+}
+
+/// `escapedName()` of a name: "returned as-is if it has the form of a
+/// basic name, or, otherwise, represented as a restricted name" -- quoted,
+/// with what the notation escapes escaped.
+///
+/// The form, and not whether the notation could write it bare: `entry`
+/// has the form of a basic name, and the official serialization of the
+/// library makes the UUID of `States::StateAction::entry` over exactly
+/// that text. [`sysml_syntax::quote`] quotes it, because written into a
+/// model it would read as the keyword.
+fn escaped_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let basic = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit());
+    if basic {
+        return name.into();
+    }
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('\'');
+    for ch in name.chars() {
+        match ch {
+            '\\' | '\'' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out.into()
+}
+
+/// `effectiveName()`, or `effectiveShortName()`: the name an element
+/// declares, and for a feature that declares neither a name nor a short
+/// name, that of its naming feature.
+///
+/// `namingFeature()` is "the redefinedFeature of its first
+/// ownedRedefinition, if any" (KerML 8.3.3.3.4), and SysML says otherwise
+/// of four things: a variant is named by what it refers to, a `perform`
+/// by what it performs, a constraint a requirement requires by the
+/// constraint it refers to, and the second parameter of a transition by
+/// the payload of its trigger. A conjugated port definition is named for
+/// the one it conjugates, `~P`.
+///
+/// Implied redefinitions count -- an unnamed result parameter is called
+/// `result` by the one that makes it the function's -- and the official
+/// serialization of the library makes its UUIDs over names found exactly
+/// so. A feature that only *refers* to another is not named by it: the
+/// end of `connect a to b` is not called `a`.
+fn effective_name<'m>(
+    model: &'m Model,
+    extras: &'m Extras,
+    id: ElementId,
+    short: bool,
+) -> Option<std::borrow::Cow<'m, str>> {
+    let declared = |at: ElementId, prop: &str| model.maybe(at, prop).and_then(Value::as_str);
+    let wanted = match short {
+        true => "declaredShortName",
+        false => "declaredName",
+    };
+    let own = |at: ElementId, kind: ElementKind| -> Option<ElementId> {
+        owned_in_order(model, extras, at)
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it).is_a(kind) && !bridged(model, it))
+    };
+    let target = |relationship: ElementId, end: &str| model.maybe(relationship, end)?.as_id();
+    // `featureTarget`: the last feature of a chain, or the feature
+    let reached = |feature: ElementId| -> ElementId {
+        let last = owned_in_order(model, extras, feature)
+            .iter()
+            .rev()
+            .find(|&&it| model.kind(it) == ElementKind::FeatureChaining)
+            .and_then(|&it| target(it, "chainingFeature"));
+        last.or_else(|| match model.maybe(feature, "chainingFeature") {
+            Some(Value::RefList(chain)) => chain.last().copied(),
+            _ => None,
+        })
+        .unwrap_or(feature)
+    };
+    let referenced = |at: ElementId| {
+        own(at, ElementKind::ReferenceSubsetting).and_then(|it| target(it, "referencedFeature"))
+    };
+    let mut at = id;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let kind = model.kind(at);
+        if kind == ElementKind::ConjugatedPortDefinition && !short {
+            let original = model.owner(at)?;
+            let name = effective_name(model, extras, original, false)?;
+            return Some(format!("~{name}").into());
+        }
+        if declared(at, "declaredName").is_some() || declared(at, "declaredShortName").is_some() {
+            return declared(at, wanted).map(Into::into);
+        }
+        if !kind.is_a(ElementKind::Feature) || !seen.insert(at) {
+            return None;
+        }
+        let through = match model.owner(at) {
+            Some(_) if bridged(model, at) => Some(sysml_model::membership_kind(model, at)),
+            _ => None,
+        };
+        let redefined =
+            || own(at, ElementKind::Redefinition).and_then(|it| target(it, "redefinedFeature"));
+        let usage = || match through {
+            Some(ElementKind::VariantMembership) => referenced(at),
+            _ => redefined(),
+        };
+        let naming = if !kind.is_a(ElementKind::Usage) {
+            redefined()
+        } else if kind.is_a(ElementKind::PerformActionUsage)
+            || kind.is_a(ElementKind::ConstraintUsage)
+                && through.is_some_and(|it| it.is_a(ElementKind::RequirementConstraintMembership))
+        {
+            // what is performed, and the constraint a requirement refers to
+            referenced(at).map(reached).or_else(usage)
+        } else if kind == ElementKind::ReferenceUsage
+            && model
+                .owner(at)
+                .is_some_and(|owner| model.kind(owner) == ElementKind::TransitionUsage)
+        {
+            // `inputParameter(2)` of the transition, named by the payload
+            // parameter of what triggers it
+            let transition = model.owner(at)?;
+            let second = owned_in_order(model, extras, transition)
+                .iter()
+                .copied()
+                .filter(|&it| model.maybe(it, "direction").is_some())
+                .nth(1);
+            let payload = || {
+                let trigger = match model.maybe(transition, "triggerAction") {
+                    Some(Value::RefList(triggers)) => triggers.first().copied(),
+                    Some(Value::Ref(trigger)) => Some(*trigger),
+                    _ => None,
+                }?;
+                owned_in_order(model, extras, trigger)
+                    .iter()
+                    .copied()
+                    .find(|&it| model.maybe(it, "direction").is_some())
+            };
+            match second == Some(at) {
+                true => payload().or_else(usage),
+                false => usage(),
+            }
+        } else {
+            usage()
+        };
+        at = naming?;
+    }
+}
+
+/// What an element owns, in the order a document writes it.
+///
+/// The order the model holds unless [`Extras::order`] says another: the
+/// text a model was resolved from puts a declaration's specializations
+/// before its body, and a resolver that reifies them afterwards holds them
+/// last.
+fn owned_in_order<'a>(model: &'a Model, extras: &'a Extras, id: ElementId) -> &'a [ElementId] {
+    match extras.order.get(&id) {
+        Some(order) => order,
+        None => model.owned(id),
+    }
 }
 
 fn identities(model: &Model, extras: &Extras) -> Identities {
+    identities_of(model, extras, false)
+}
+
+/// [`identities`], or -- `afresh` -- the identities the model would have
+/// had it come with none: what the test of the normative UUIDs asks, of a
+/// model read from the documents that state them.
+fn identities_of(model: &Model, extras: &Extras, afresh: bool) -> Identities {
+    let kept_uuid = |model: &Model, id: ElementId| match afresh {
+        true => None,
+        false => kept_uuid(model, id),
+    };
     let mut out = Identities {
+        afresh,
         uuids: HashMap::with_capacity(model.len()),
         bridges: HashMap::new(),
         qualified: HashMap::with_capacity(model.len()),
+        library: std::collections::HashSet::new(),
+        documents: Vec::new(),
     };
     let roots = roots(model);
-    let mut stack: Vec<(ElementId, String, Option<String>)> = roots
-        .iter()
-        .copied()
-        .map(|id| {
-            let key = sibling_key(model, extras, id);
-            (
-                id,
-                format!(
-                    "sysml-v2-rs:{}",
-                    path_segment(&key, namesake_index(model, extras, &roots, id, &key))
-                ),
-                // the root namespace has no name and contributes no
-                // segment; what it owns is named from there
-                qualified_under(Some(""), model, id).or(Some(String::new())),
-            )
-        })
-        .collect();
-    while let Some((id, path, qualified)) = stack.pop() {
-        let children = model.owned(id);
-        // one pass over the children, counting each name as it goes:
-        // asking where each of them sits among its namesakes one at a
-        // time would walk the whole list again for every one of them
-        let mut namesakes: HashMap<SiblingKey<'_>, usize> = HashMap::new();
-        for &child in children {
-            let key = sibling_key(model, extras, child);
-            let segment = {
-                let seen = namesakes.entry(key.clone()).or_default();
-                let index = *seen;
-                *seen += 1;
-                path_segment(&key, index)
-            };
-            stack.push((
-                child,
-                format!("{path}/{segment}"),
-                qualified_under(qualified.as_deref(), model, child),
-            ));
-        }
-        let uuid = uuid_of_path(&path);
-        if bridged(model, id) {
-            out.bridges.insert(
-                id,
-                uuid_of_path(&format!("sysml-v2-rs:{uuid}#owningMembership")),
+    // A root namespace has no name and nothing to tell it from another but
+    // what it owns. All of them count as the one step `0` of a path, as
+    // the single namespace a workspace hangs its files off always did: a
+    // model read back from a document of several comes out with one root
+    // for each, and gives every element under them the UUID it was
+    // written with.
+    let anonymous = |id: ElementId| {
+        model.kind(id) == ElementKind::Namespace
+            && model.name(id).is_none()
+            && model.maybe(id, "declaredShortName").is_none()
+    };
+    let shared = roots.iter().any(|&root| anonymous(root));
+    let mut stack: Vec<Placed> = Vec::new();
+    let mut top_level: HashMap<SiblingKey<'_>, usize> = HashMap::new();
+    let mut emptied: HashMap<String, usize> = HashMap::new();
+    for &root in &roots {
+        if !anonymous(root) {
+            let key = sibling_key(model, extras, root);
+            let before = namesake_index(model, extras, &roots, root, &key)
+                + usize::from(shared && key == SiblingKey::Nothing);
+            let own_path = format!("sysml-v2-rs:{}", path_segment(&key, before));
+            out.uuids.insert(
+                root,
+                kept_uuid(model, root).unwrap_or_else(|| uuid_of_path(&own_path)),
             );
+            // an element nothing owns that has a name answers to it, and
+            // what it owns is named from there
+            let qualified = effective_name(model, extras, root, false)
+                .map(|name| escaped_name(&name).into_owned());
+            if let Some(name) = &qualified {
+                out.qualified.insert(root, name.clone());
+            }
+            let library = model.kind(root).is_a(ElementKind::LibraryPackage);
+            if library {
+                out.library.insert(root);
+            }
+            let placed = Placed {
+                id: root,
+                own_path,
+                path: qualified.clone().unwrap_or_default(),
+                qualified: qualified.or(Some(String::new())),
+                standard: None,
+                library,
+            };
+            let members = owned_in_order(model, extras, root);
+            place(
+                model,
+                extras,
+                &placed,
+                members,
+                &mut HashMap::new(),
+                &mut out,
+                &mut stack,
+            );
+            out.documents.push(RootNamespace {
+                element: root,
+                members: members.to_vec(),
+                uuid: out.uuids[&root],
+            });
+            continue;
         }
-        out.uuids.insert(id, uuid);
-        if let Some(qualified) = qualified.filter(|name| !name.is_empty()) {
-            out.qualified.insert(id, qualified);
+        let placed = Placed {
+            id: root,
+            own_path: "sysml-v2-rs:0".to_string(),
+            qualified: Some(String::new()),
+            path: String::new(),
+            standard: None,
+            library: false,
+        };
+        // each file a workspace was told apart is a root namespace of its
+        // own, and whatever it was not told about goes in one more
+        let all = owned_in_order(model, extras, root);
+        let mut documents: Vec<Vec<ElementId>> = Vec::new();
+        if extras.documents.is_empty() {
+            documents.push(all.to_vec());
+        } else {
+            let mut told = std::collections::HashSet::new();
+            for members in &extras.documents {
+                let members: Vec<ElementId> = members
+                    .iter()
+                    .copied()
+                    .filter(|&member| model.owner(member) == Some(root) && told.insert(member))
+                    .collect();
+                documents.push(members);
+            }
+            let rest: Vec<ElementId> = all
+                .iter()
+                .copied()
+                .filter(|member| !told.contains(member))
+                .collect();
+            if !rest.is_empty() {
+                documents.push(rest);
+            }
+        }
+        // a root namespace read from a document is the one that document
+        // named, where it is still one document
+        let kept = kept_uuid(model, root).filter(|_| documents.len() == 1);
+        for members in documents {
+            place(
+                model,
+                extras,
+                &placed,
+                &members,
+                &mut top_level,
+                &mut out,
+                &mut stack,
+            );
+            // what a root namespace owns is all there is to it
+            let mut said = String::from("sysml-v2-rs:root");
+            for member in &members {
+                said.push('/');
+                said.push_str(&out.uuids[member].simple().to_string());
+            }
+            let again = emptied.entry(said.clone()).or_default();
+            if *again > 0 {
+                said.push_str(&format!("#{again}"));
+            }
+            *again += 1;
+            let uuid = kept.unwrap_or_else(|| uuid_of_path(&said));
+            // the last of them, for a reader that asks for the element's
+            // own: every document names the one it is written with
+            out.uuids.insert(root, uuid);
+            out.documents.push(RootNamespace {
+                element: root,
+                members,
+                uuid,
+            });
+        }
+    }
+    while let Some(placed) = stack.pop() {
+        let children = owned_in_order(model, extras, placed.id);
+        if !children.is_empty() {
+            place(
+                model,
+                extras,
+                &placed,
+                children,
+                &mut HashMap::new(),
+                &mut out,
+                &mut stack,
+            );
         }
     }
     out
 }
 
-/// The qualified name of an element under the name of its owner:
-/// nothing, once an element on the way has no name to write.
-fn qualified_under(prefix: Option<&str>, model: &Model, id: ElementId) -> Option<String> {
-    let prefix = prefix?;
-    let name = sysml_syntax::quote(model.effective_name(id)?);
-    Some(if prefix.is_empty() {
-        name
-    } else {
-        format!("{prefix}::{name}")
-    })
+/// Settle the identity of each of `children`, which `owner` owns, and
+/// leave them to be walked in turn.
+///
+/// Two schemes, and which one an element gets is decided by where it is.
+///
+/// In a standard library package it is the one KerML 9.1 makes normative
+/// "regardless of whether such a library model is interchanged in textual
+/// notation, XMI or JSON": the package's UUID is version 5 in the URL name
+/// space over its URL, and everything "directly or indirectly contained"
+/// in it is version 5 in the package's own UUID as name space, over the
+/// string its `path()` operation returns -- the qualified name where it
+/// has one, and otherwise its owning relationship's path and where it
+/// sits among that relationship's `ownedRelatedElement`s, counted from
+/// one (8.3.2.1.2); a relationship owned as itself by where it sits among
+/// its owner's `ownedRelationship`s (8.3.2.1.3); an owning membership of a
+/// named element by that element's qualified name and `/owningMembership`
+/// (8.3.2.4.8). The membership that owns the package itself is made the
+/// same way, as the official serialization makes it.
+///
+/// Anywhere else it is this crate's own: version 5 in the URL name space
+/// over the ownership path, where a name places an element among its
+/// siblings. The standard allows a tool the first scheme for its own
+/// models only if it assigns "a unique URL to each top-level element",
+/// which a file on somebody's disk does not have.
+fn place<'m>(
+    model: &'m Model,
+    extras: &'m Extras,
+    owner: &Placed,
+    children: &[ElementId],
+    namesakes: &mut HashMap<SiblingKey<'m>, usize>,
+    out: &mut Identities,
+    stack: &mut Vec<Placed>,
+) {
+    // "if the owningNamespace has other ownedMembers with the same
+    // non-null name as this Element, and this Element is not the first,
+    // then the qualifiedName of this Element is null"
+    let mut named: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let top_level = model.owner(owner.id).is_none();
+    // where each child sits among its owner's `ownedRelationship`s and
+    // among its `ownedRelatedElement`s
+    let (mut relationships, mut related) = (0usize, 0usize);
+    for &child in children {
+        let key = sibling_key(model, extras, child);
+        let segment = {
+            let seen = namesakes.entry(key.clone()).or_default();
+            let index = *seen;
+            *seen += 1;
+            path_segment(&key, index)
+        };
+        let own_path = format!("{}/{segment}", owner.own_path);
+        let member = bridged(model, child);
+        let kind = model.kind(child);
+        // `escapedName()` is the name, "otherwise the shortName"
+        let full = effective_name(model, extras, child, false);
+        let name = full
+            .clone()
+            .or_else(|| effective_name(model, extras, child, true));
+        let first = match (member, full) {
+            (true, Some(name)) => named.insert(name.into_owned()),
+            _ => true,
+        };
+        let qualified = match (&owner.qualified, name) {
+            (Some(prefix), Some(name)) if member && first => Some(match prefix.is_empty() {
+                true => escaped_name(&name).into_owned(),
+                false => format!("{prefix}::{}", escaped_name(&name)),
+            }),
+            _ => None,
+        };
+        let (membership, path) = if member {
+            relationships += 1;
+            let membership = match &qualified {
+                Some(name) => format!("{name}/owningMembership"),
+                None => format!("{}/{relationships}", owner.path),
+            };
+            let path = qualified
+                .clone()
+                .unwrap_or_else(|| format!("{membership}/1"));
+            (Some(membership), path)
+        } else if only_a_relationship(kind) {
+            relationships += 1;
+            (None, format!("{}/{relationships}", owner.path))
+        } else {
+            related += 1;
+            (None, format!("{}/{related}", owner.path))
+        };
+        // the top-level package of a standard library model, which names
+        // the space everything in it is identified in
+        let package = (owner.standard.is_none()
+            && top_level
+            && kind.is_a(ElementKind::LibraryPackage)
+            && model.flag(child, "isStandard"))
+        .then(|| model.name(child))
+        .flatten()
+        .map(standard_library_uuid);
+        let standard = owner.standard.or(package);
+        let kept = match out.afresh {
+            true => None,
+            false => kept_uuid(model, child),
+        };
+        let uuid = kept.unwrap_or_else(|| match (owner.standard, package) {
+            (Some(space), _) => Uuid::new_v5(&space, path.as_bytes()),
+            (None, Some(package)) => package,
+            (None, None) => uuid_of_path(&own_path),
+        });
+        if let Some(membership) = membership {
+            let said = match out.afresh {
+                true => None,
+                false => extras.membership_ids.get(&child).copied(),
+            };
+            let bridge = said.unwrap_or_else(|| match standard {
+                Some(space) => Uuid::new_v5(&space, membership.as_bytes()),
+                None => uuid_of_path(&format!("sysml-v2-rs:{uuid}#owningMembership")),
+            });
+            out.bridges.insert(child, bridge);
+        }
+        out.uuids.insert(child, uuid);
+        let library = owner.library || kind.is_a(ElementKind::LibraryPackage);
+        if library {
+            out.library.insert(child);
+        }
+        if let Some(name) = &qualified {
+            out.qualified.insert(child, name.clone());
+        }
+        stack.push(Placed {
+            id: child,
+            own_path,
+            qualified,
+            path,
+            standard,
+            library,
+        });
+    }
 }
 
 /// The membership metaclasses that only carry ownership -- and, for some,
@@ -583,6 +1107,7 @@ struct Closures<'a> {
     /// Namespace -> what its public and protected imports bring in, which
     /// a type specializing it inherits with its own memberships.
     imported: &'a HashMap<ElementId, Vec<ElementId>>,
+    extras: &'a Extras,
     inherited: std::cell::RefCell<HashMap<ElementId, std::rc::Rc<Vec<ElementId>>>>,
 }
 
@@ -591,55 +1116,124 @@ impl<'a> Closures<'a> {
         Closures {
             model,
             imported: &extras.inheritable_imported,
+            extras,
             inherited: std::cell::RefCell::new(HashMap::new()),
         }
+    }
+
+    /// What an element owns, in the order the document writes it.
+    fn owned(&self, id: ElementId) -> &'a [ElementId] {
+        owned_in_order(self.model, self.extras, id)
     }
 
     /// The features an element owns directly, connectors among them: a
     /// connector is a feature of the type that declares it, whatever
     /// else it relates.
+    ///
+    /// `ownedFeature = ownedFeatureMembership.ownedMemberFeature`: the
+    /// features it owns through a feature membership. A multiplicity, a
+    /// cross feature and a metadata annotation are features a type owns
+    /// as members and are no features of it.
     fn owned_features(&self, id: ElementId) -> Vec<ElementId> {
-        self.model
-            .owned(id)
+        self.owned(id)
             .iter()
             .copied()
-            .filter(|&child| self.model.kind(child).is_a(ElementKind::Feature))
-            .collect()
-    }
-
-    /// What an element specializes: the resolved targets of the
-    /// specialization relationships it owns, its types included -- a
-    /// feature inherits through its typing the way a subclass does
-    /// through its subclassification.
-    fn supertypes(&self, id: ElementId) -> Vec<ElementId> {
-        self.model
-            .owned(id)
-            .iter()
-            // a subsetting written on its own in a feature's body is a
-            // member of that feature, and specializes something else
-            .filter(|&&child| !bridged(self.model, child))
-            .filter_map(|&child| {
-                let target = match self.model.kind(child) {
-                    ElementKind::Subclassification => "superclassifier",
-                    ElementKind::Subsetting => "subsettedFeature",
-                    ElementKind::Redefinition => "redefinedFeature",
-                    // a `ConjugatedPortTyping` among them
-                    kind if kind.is_a(ElementKind::FeatureTyping) => "type",
-                    ElementKind::ReferenceSubsetting => "referencedFeature",
-                    _ => return None,
-                };
-                match self.model.maybe(child, target) {
-                    Some(Value::Ref(target)) => Some(*target),
-                    _ => None,
-                }
+            .filter(|&child| {
+                self.model.kind(child).is_a(ElementKind::Feature)
+                    && bridged(self.model, child)
+                    && sysml_model::membership_kind(self.model, child)
+                        .is_a(ElementKind::FeatureMembership)
             })
             .collect()
     }
 
+    /// `supertypes(false)`: the original type alone where the type is
+    /// conjugated, and otherwise the general types of the specializations
+    /// it owns -- its types included, a feature inheriting through its
+    /// typing the way a subclass does through its subclassification -- and
+    /// for a feature that is a chain, the feature the chain ends at.
+    ///
+    /// ```text
+    /// if isConjugated then Sequence{conjugator.originalType}
+    /// else ownedSpecialization.general endif
+    /// -- Feature: if featureTarget = self then supertypes
+    /// --          else supertypes->append(featureTarget) endif
+    /// ```
+    ///
+    /// Without the first line `~PD` had no features at all, and a port
+    /// typed by it no inputs.
+    fn supertypes(&self, id: ElementId) -> Vec<ElementId> {
+        let mut out: Vec<ElementId> = match self.conjugated(id) {
+            Some(original) => original.into_iter().collect(),
+            None => self
+                .owned(id)
+                .iter()
+                // a subsetting written on its own in a feature's body is a
+                // member of that feature, and specializes something else
+                .filter(|&&child| !bridged(self.model, child))
+                .filter(|&&child| self.model.kind(child).is_a(ElementKind::Specialization))
+                // `general`, under the name each metaclass redefines it
+                // by -- a `ConjugatedPortTyping`'s `type` among them
+                .filter_map(|&child| {
+                    [
+                        "superclassifier",
+                        "type",
+                        "redefinedFeature",
+                        "referencedFeature",
+                        "crossedFeature",
+                        "subsettedFeature",
+                        "general",
+                    ]
+                    .iter()
+                    .find_map(|end| self.model.maybe(child, end)?.as_id())
+                })
+                .collect(),
+        };
+        if self.model.kind(id).is_a(ElementKind::Feature) {
+            if let Some(target) = self.chain_target(id) {
+                if target != id && !out.contains(&target) {
+                    out.push(target);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a type is conjugated, and of what: `None` where it owns no
+    /// conjugation, and the conjugation's `originalType` -- where that
+    /// resolved -- where it does.
+    fn conjugated(&self, id: ElementId) -> Option<Option<ElementId>> {
+        let conjugator = self.owned(id).iter().copied().find(|&child| {
+            self.model.kind(child).is_a(ElementKind::Conjugation) && !bridged(self.model, child)
+        })?;
+        Some(
+            ["originalType", "originalPortDefinition"]
+                .iter()
+                .find_map(|end| self.model.maybe(conjugator, end)?.as_id()),
+        )
+    }
+
+    /// `chainingFeature->last()`, where the feature is a chain.
+    fn chain_target(&self, feature: ElementId) -> Option<ElementId> {
+        let last = self
+            .owned(feature)
+            .iter()
+            .filter(|&&child| {
+                self.model.kind(child) == ElementKind::FeatureChaining
+                    && !bridged(self.model, child)
+            })
+            .filter_map(|&child| self.model.maybe(child, "chainingFeature")?.as_id())
+            .next_back();
+        last.or_else(|| match self.model.maybe(feature, "chainingFeature") {
+            Some(Value::RefList(chain)) => chain.last().copied(),
+            Some(Value::Ref(only)) => Some(*only),
+            _ => None,
+        })
+    }
+
     /// The features `feature` redefines directly.
     fn redefined_by(&self, feature: ElementId) -> impl Iterator<Item = ElementId> + '_ {
-        self.model
-            .owned(feature)
+        self.owned(feature)
             .iter()
             .filter(|&&child| self.model.kind(child) == ElementKind::Redefinition)
             .filter_map(|&child| match self.model.maybe(child, "redefinedFeature") {
@@ -667,7 +1261,7 @@ impl<'a> Closures<'a> {
     /// a synthesized one bridges to, or a membership the model holds as
     /// an element of its own -- an alias.
     fn owned_memberships(&self, id: ElementId) -> impl Iterator<Item = ElementId> + '_ {
-        self.model.owned(id).iter().copied().filter(move |&child| {
+        self.owned(id).iter().copied().filter(move |&child| {
             bridged(self.model, child) || self.model.kind(child) == ElementKind::Membership
         })
     }
@@ -782,17 +1376,70 @@ impl<'a> Closures<'a> {
         out
     }
 
-    /// The features of `id` whose stored direction is one of `wanted`.
+    /// The features of `id` whose direction relative to it --
+    /// `directionOf(f)` -- is one of `wanted`.
     fn directed(&self, id: ElementId, wanted: &[&str]) -> Vec<ElementId> {
         self.features(id)
             .into_iter()
             .filter(|&feature| {
-                self.model
-                    .maybe(feature, "direction")
-                    .and_then(Value::as_str)
+                self.direction_of(id, feature)
                     .is_some_and(|direction| wanted.contains(&direction))
             })
             .collect()
+    }
+
+    /// `directionOf(f)`: the direction the feature was declared with
+    /// where `ty` owns it, and otherwise the direction it has relative to
+    /// the first supertype it has one for -- turned round where `ty` is
+    /// conjugated, so that what `PD` takes in `~PD` gives out.
+    ///
+    /// ```text
+    /// if feature.owningType = self then feature.direction
+    /// else let directions = supertypes(false)->excluding(excludedSelf).
+    ///         directionOfExcluding(feature, excludedSelf)->select(d | d <> null) in
+    ///     if directions->isEmpty() then null
+    ///     else if not isConjugated then directions->first()
+    ///     else (in for out, out for in, inout as it is)
+    /// ```
+    fn direction_of(&self, ty: ElementId, feature: ElementId) -> Option<&'static str> {
+        // every answer is the declared direction or its reverse: a feature
+        // declared with none has none relative to anything
+        let declared = match self.model.maybe(feature, "direction")?.as_str()? {
+            "in" => "in",
+            "out" => "out",
+            "inout" => "inout",
+            _ => return None,
+        };
+        let owner = self.model.owner(feature)?;
+        let mut excluded = std::collections::HashSet::new();
+        let reversed = self.conjugations_to(ty, owner, &mut excluded)?;
+        Some(match (declared, reversed) {
+            ("in", true) => "out",
+            ("out", true) => "in",
+            (direction, _) => direction,
+        })
+    }
+
+    /// Whether the first way up from `ty` to the type that owns a feature
+    /// passes an odd number of conjugations, and `None` where no way
+    /// reaches it.
+    fn conjugations_to(
+        &self,
+        ty: ElementId,
+        owner: ElementId,
+        excluded: &mut std::collections::HashSet<ElementId>,
+    ) -> Option<bool> {
+        if ty == owner {
+            return Some(false);
+        }
+        if !excluded.insert(ty) {
+            return None;
+        }
+        let conjugated = self.conjugated(ty).is_some();
+        self.supertypes(ty)
+            .into_iter()
+            .find_map(|supertype| self.conjugations_to(supertype, owner, excluded))
+            .map(|reversed| reversed != conjugated)
     }
 }
 
@@ -962,17 +1609,56 @@ pub struct Extras {
     /// member in, so it cannot say this; a private import's members stay
     /// where they were imported.
     pub inheritable_imported: HashMap<ElementId, Vec<ElementId>>,
-    /// Elements that belong to a library model (`isLibraryElement`).
+    /// Elements that came in as the library a model was resolved against:
+    /// what a caller leaves out of a document of the model alone.
+    ///
+    /// `isLibraryElement` is not read off this. It is `libraryNamespace()
+    /// <> null`, which the model says of itself: an element is a library
+    /// element where it is in a `library package`, whoever wrote that and
+    /// however it was loaded.
     pub library: std::collections::HashSet<ElementId>,
     /// Elements to leave out of the document altogether.
     ///
     /// A model is resolved against a library and is not made of one: a
     /// small model exported with the standard library beside it writes
     /// the library's elements too, and `sysml api push` sends them. What the
-    /// model refers to across that line is written as the `@id` it always was
-    /// -- UUIDv5 over the ownership path, so anybody holding the same library
-    /// computes the same ones.
+    /// model refers to across that line is written as the `@id` it always is
+    /// -- for the standard library, the one KerML 9.1 makes normative, so
+    /// anybody holding that library reads the reference alike.
     pub omitted: std::collections::HashSet<ElementId>,
+    /// The root namespaces of the model: for each, the top-level members
+    /// it owns, in order.
+    ///
+    /// "A model interchange file contains ... a single root namespace and
+    /// all the elements in the ownership tree root in that namespace"
+    /// (KerML 10.2), and a root namespace is what one file of the notation
+    /// is. A workspace holds every file's declarations under one element,
+    /// so which of them came from which file is the workspace's to say.
+    /// Each entry is written as a `Namespace` of its own, owning what is
+    /// listed and nothing else. Left empty, every element nothing owns is
+    /// a root namespace as it stands.
+    pub documents: Vec<Vec<ElementId>>,
+    /// Owner -> what it owns, in the order the text wrote it, where that
+    /// is not the order the model holds.
+    ///
+    /// `ownedRelationship` is ordered, and the grammar fixes the order: a
+    /// declaration's specializations come before its body. A resolver
+    /// that reifies them once the names resolve holds them after it, and
+    /// only it knows where in the text each one was written. Every list a
+    /// document derives from ownership follows this one, and so does
+    /// where an unnamed element sits in the path its UUID is made over.
+    pub order: HashMap<ElementId, Vec<ElementId>>,
+    /// Member -> the `@id` of the membership it is owned through, where a
+    /// document said one.
+    ///
+    /// A membership that only carries ownership is an edge of the model
+    /// and no element of it, so the model has nowhere to keep the
+    /// identifier the document gave it. [`from_json_identified`] hands
+    /// them back here, and a document written with them names each
+    /// membership as the one read did. Without them a membership is named
+    /// from the element it owns, which is the same answer for a document
+    /// this crate wrote and another one for anybody else's.
+    pub membership_ids: HashMap<ElementId, Uuid>,
 }
 
 /// Serialize the whole model as an array of element objects in stable
@@ -1000,7 +1686,28 @@ struct Writing<'a> {
     /// And the identity of the membership standing between an owner and
     /// what it owns, where the model bridges that ownership.
     bridge_uuids: HashMap<ElementId, Uuid>,
+    /// Both read the other way: what a UUID written in the document names,
+    /// and whether it names the membership of it rather than the element.
+    named: HashMap<Uuid, (ElementId, bool)>,
     qualified: HashMap<ElementId, String>,
+    /// The elements with a library namespace over them.
+    library: std::collections::HashSet<ElementId>,
+    /// The root namespaces, one document each.
+    documents: Vec<RootNamespace>,
+    /// The elements each of them is written with, in the order the model
+    /// holds them. Kept for each rather than asked of every element for
+    /// every document: a library is a hundred documents, and the walk of
+    /// the whole model for each was two walks of it a document.
+    within: Vec<Vec<ElementId>>,
+    /// And whether anything in each one's tree is written at all: one
+    /// that is empty is, and one that is left out whole is not.
+    carried: Vec<bool>,
+    /// And which is being written now: the element a workspace hangs
+    /// every file off is written once for each, under another UUID and
+    /// owning other members each time.
+    current: std::cell::Cell<usize>,
+    /// What each derivation that is asked for more than once worked out.
+    memo: derive::Memo,
     /// The property set each metaclass declares. Working one out means
     /// walking a whole inheritance chain, so it is done once per
     /// metaclass rather than once per element.
@@ -1013,8 +1720,32 @@ struct Writing<'a> {
 }
 
 impl Writing<'_> {
+    /// `name`, or `shortName`: the effective one.
+    fn name(&self, id: ElementId, short: bool) -> Json {
+        effective_name(self.model, self.extras, id, short)
+            .map_or(Json::Null, |name| Json::from(name.into_owned()))
+    }
+
     fn reference(&self, id: &ElementId) -> Json {
-        json!({ "@id": self.uuids[id].to_string() })
+        json!({ "@id": self.uuid(*id).to_string() })
+    }
+
+    /// The UUID an element is written under in the document being
+    /// written.
+    fn uuid(&self, id: ElementId) -> Uuid {
+        match self.documents.get(self.current.get()) {
+            Some(root) if root.element == id => root.uuid,
+            _ => self.uuids[&id],
+        }
+    }
+
+    /// What an element owns, in the order the document writes it -- for
+    /// a root namespace, what this document's owns.
+    fn owned(&self, id: ElementId) -> &[ElementId] {
+        match self.documents.get(self.current.get()) {
+            Some(root) if root.element == id => &root.members,
+            _ => owned_in_order(self.model, self.extras, id),
+        }
     }
 
     fn membership(&self, id: ElementId) -> Json {
@@ -1027,8 +1758,7 @@ impl Writing<'_> {
 
     fn annotations(&self, id: ElementId, kind: ElementKind) -> Json {
         Json::Array(
-            self.model
-                .owned(id)
+            self.owned(id)
                 .iter()
                 .filter(|&&child| self.model.kind(child).is_a(kind))
                 .map(|child| self.reference(child))
@@ -1042,14 +1772,10 @@ impl Writing<'_> {
     /// bridges to, or what an alias stands for, or -- where `uuid` is an
     /// element rather than a membership -- that element.
     fn member_of(&self, uuid: &str) -> Option<Json> {
-        if let Some((&held, _)) = self
-            .bridge_uuids
-            .iter()
-            .find(|(_, it)| it.to_string() == uuid)
-        {
-            return Some(self.reference(&held));
+        let (named, membership) = *self.named.get(&Uuid::parse_str(uuid).ok()?)?;
+        if membership {
+            return Some(self.reference(&named));
         }
-        let (&named, _) = self.uuids.iter().find(|(_, it)| it.to_string() == uuid)?;
         let held = match self.model.kind(named) == ElementKind::Membership {
             true => self
                 .model
@@ -1109,8 +1835,7 @@ impl Writing<'_> {
     /// owns outright stands for itself, and anything else is reached
     /// through the bridge that owns it.
     fn owned_memberships(&self, id: ElementId) -> Vec<Json> {
-        self.model
-            .owned(id)
+        self.owned(id)
             .iter()
             .filter_map(
                 |&child| match self.model.kind(child).is_a(ElementKind::Membership) {
@@ -1121,17 +1846,57 @@ impl Writing<'_> {
             .collect()
     }
 
-    /// Every element of the model, in arena order, each carrying the
-    /// whole property set its metaclass declares.
-    fn elements(&self) -> impl Iterator<Item = Json> + '_ {
-        self.model
-            .ids()
-            .filter(|id| !self.extras.omitted.contains(id))
-            .map(|id| {
+    /// The whole of what is written: each root namespace in turn, then
+    /// the elements of its ownership tree in arena order, then the
+    /// memberships synthesized between them.
+    ///
+    /// A root namespace nothing of whose tree is written is not written
+    /// either: a model resolved against a library holds the library's
+    /// files beside its own, and a document of the model is not a
+    /// document of them.
+    fn objects(&self) -> impl Iterator<Item = Json> + '_ {
+        self.written().flat_map(move |at| self.objects_of(at))
+    }
+
+    /// The root namespaces that are written, by where each stands among
+    /// [`Extras::documents`].
+    fn written(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.documents.len()).filter(move |&at| self.carried[at])
+    }
+
+    /// One root namespace and the elements of its ownership tree: a model
+    /// interchange file (KerML 10.4.6).
+    fn objects_of(&self, at: usize) -> impl Iterator<Item = Json> + '_ {
+        let omitted = |id: &ElementId| self.extras.omitted.contains(id);
+        self.current.set(at);
+        let root = self.documents[at].element;
+        let within = &self.within[at];
+        let elements = std::iter::once(root)
+            .chain(within.iter().copied())
+            .filter(move |id| !omitted(id));
+        let bridges = within.iter().copied().filter(move |id| !omitted(id));
+        elements
+            .map(|id| self.element(id))
+            .chain(bridges.filter_map(|id| self.bridge(id)))
+    }
+
+    /// One element, carrying every property its metaclass declares that
+    /// is stored or can be derived.
+    ///
+    /// "This shall include all owned and inherited properties" (KerML
+    /// 10.4.5) is said of what a model holds; of what is worked out from
+    /// that, Table 13 note 4 allows "some values to be included for some
+    /// derived properties and not others". So a derived property is
+    /// written where its derivation is implemented and left out where it
+    /// is not -- [`UNDERIVED`] names those -- and is never written at an
+    /// empty default, which a reader could only take for its value.
+    fn element(&self, id: ElementId) -> Json {
+        {
+            {
                 let stored: HashMap<&str, &Value> = self.model.props(id).collect();
                 let mut object = Map::new();
                 object.insert("@type".into(), self.model.kind(id).name().into());
-                object.insert("@id".into(), self.uuids[&id].to_string().into());
+                object.insert("@id".into(), self.uuid(id).to_string().into());
                 for meta in &self.features[&self.model.kind(id)] {
                     // What an import imports is a membership, which a model
                     // read from a document keeps as the element it holds:
@@ -1150,6 +1915,10 @@ impl Writing<'_> {
                         object.insert(meta.name.into(), value);
                         continue;
                     }
+                    if let Some(value) = self.derive_over_stored(id, meta) {
+                        object.insert(meta.name.into(), value);
+                        continue;
+                    }
                     let value = match stored.get(meta.name) {
                         Some(value) => match value {
                             Value::Bool(b) => Json::from(*b),
@@ -1164,9 +1933,14 @@ impl Writing<'_> {
                             Value::Ref(r) => self.reference(r),
                             Value::RefList(rs) => self.references(rs),
                         },
-                        None => self
+                        None => match self
                             .derived(id, meta.name)
-                            .unwrap_or_else(|| default_for(meta)),
+                            .or_else(|| self.derive(id, meta))
+                        {
+                            Some(value) => value,
+                            None if meta.derived => continue,
+                            None => default_for(meta),
+                        },
                     };
                     object.insert(meta.name.into(), value);
                 }
@@ -1193,6 +1967,19 @@ impl Writing<'_> {
                         false => (owner.clone(), related),
                     };
                     fill_ends(&mut object, self.model.kind(id), from, to);
+                    // `memberElementId = memberElement.elementId`, of the
+                    // member the ends settled on
+                    if self.model.kind(id).is_a(ElementKind::Membership) {
+                        let member = object
+                            .get("memberElement")
+                            .and_then(|it| it["@id"].as_str())
+                            .map_or(Json::Null, Json::from);
+                        for name in ["memberElementId", "ownedMemberElementId"] {
+                            if self.model.kind(id).feature(name).is_some() {
+                                object.insert(name.into(), member.clone());
+                            }
+                        }
+                    }
                     // An annotation's ends each have an `owning` name, and
                     // that one says who owns it, not who it relates:
                     // `owningAnnotatedElement` is set only where the
@@ -1242,23 +2029,17 @@ impl Writing<'_> {
                     }
                 }
                 Json::Object(object)
-            })
+            }
+        }
     }
 
-    /// And the memberships synthesized between each owner and what it
-    /// owns, in the order of what they bring in, carrying their whole
-    /// property set like any other element.
-    fn bridges(&self) -> impl Iterator<Item = Json> + '_ {
-        // the memberships themselves, in the order of what they bring in,
-        // carrying their whole property set like any other element
-        self.model.ids().filter_map(move |id| {
+    /// The membership synthesized between an owner and what it owns,
+    /// where there is one, carrying its whole property set like any other
+    /// element.
+    fn bridge(&self, id: ElementId) -> Option<Json> {
+        {
             let owner = self.model.owner(id)?;
             if !bridged(self.model, id) {
-                return None;
-            }
-            // a membership of an element that is not in the document
-            // brings nothing into it
-            if self.extras.omitted.contains(&id) {
                 return None;
             }
             let kind = sysml_model::membership_kind(self.model, id);
@@ -1308,24 +2089,19 @@ impl Writing<'_> {
                     "referencedConstraint"
                     | "referencedConcern"
                     | "verifiedRequirement"
-                    | "referencedRendering" => self
-                        .model
-                        .owned(id)
-                        .iter()
-                        .find(|&&child| self.model.kind(child) == ElementKind::ReferenceSubsetting)
-                        .and_then(|&child| self.model.get(child, "referencedFeature"))
-                        .and_then(Value::as_id)
-                        .map_or(Json::Null, |target| self.reference(&target)),
-                    "memberElementId" | "ownedMemberElementId" => {
-                        self.uuids[&id].to_string().into()
+                    | "referencedRendering" => {
+                        // `let referencedFeature : Feature =
+                        // ownedConstraint.referencedFeatureTarget() in if
+                        // referencedFeature = null then ownedConstraint
+                        // else ...`: a constraint written in place is the
+                        // one referred to
+                        self.one(self.referenced_or_self(id, Self::class_of(meta)))
                     }
-                    "memberName" | "ownedMemberName" => {
-                        self.model.effective_name(id).map_or(Json::Null, Json::from)
-                    }
-                    "memberShortName" | "ownedMemberShortName" => self
-                        .model
-                        .effective_short_name(id)
-                        .map_or(Json::Null, Json::from),
+                    // a membership is in a library where its namespace is
+                    "isLibraryElement" => self.library.contains(&owner).into(),
+                    "memberElementId" | "ownedMemberElementId" => self.uuid(id).to_string().into(),
+                    "memberName" | "ownedMemberName" => self.name(id, false),
+                    "memberShortName" | "ownedMemberShortName" => self.name(id, true),
                     "owningType" => self.reference(&owner),
                     // the standard spells it out even where nothing was written
                     "visibility" => self
@@ -1364,7 +2140,7 @@ impl Writing<'_> {
                 object.insert(meta.name.into(), value);
             }
             Some(Json::Object(object))
-        })
+        }
     }
 
     /// What a name-driven derived property holds, when the model can say.
@@ -1444,7 +2220,6 @@ impl Writing<'_> {
             "ownedMember" => Some(
                 self.references(
                     &self
-                        .model
                         .owned(id)
                         .iter()
                         .filter(|&&child| bridged(self.model, child))
@@ -1454,7 +2229,6 @@ impl Writing<'_> {
             ),
             "member" => {
                 let mut members: Vec<ElementId> = self
-                    .model
                     .owned(id)
                     .iter()
                     .copied()
@@ -1496,7 +2270,9 @@ impl Writing<'_> {
                 self.import_target(id)
                     .map_or(Json::Null, |it| self.reference(&it)),
             ),
-            "isLibraryElement" => Some(self.extras.library.contains(&id).into()),
+            // `libraryNamespace() <> null`: a library package, and whatever
+            // is in the ownership tree under one
+            "isLibraryElement" => Some(self.library.contains(&id).into()),
             // an import says how far what it brings in travels; written
             // without a keyword, the metamodel has it stop where it is
             "visibility" if kind.is_a(ElementKind::Import) => Some(
@@ -1520,24 +2296,20 @@ impl Writing<'_> {
             "ownedSubsetting" => Some(self.owned_of_kind(id, ElementKind::Subsetting)),
             "ownedRedefinition" => Some(self.owned_of_kind(id, ElementKind::Redefinition)),
             "ownedReferenceSubsetting" => self
-                .model
                 .owned(id)
                 .iter()
                 .find(|&&child| self.model.kind(child) == ElementKind::ReferenceSubsetting)
                 .map(|it| self.reference(it))
                 .or(Some(Json::Null)),
             "ownedImport" => Some(self.owned_of_kind(id, ElementKind::Import)),
-            // a feature is typed by what its reified typings resolved to
-            "type" if kind.is_a(ElementKind::Feature) => Some(Json::Array(
-                self.model
-                    .types_of(id)
-                    .map(|target| self.reference(&target))
-                    .collect(),
-            )),
+            // a feature is typed by what its typings resolved to, and by
+            // what the features it is typed through are typed by
+            "type" if kind.is_a(ElementKind::Feature) => Some(self.references(&self.types(id))),
+            // `owningFeatureMembership.owningType`: the type it is a
+            // feature of, which a multiplicity or a cross feature -- a
+            // member, held through a plain membership -- has none of
             "owningType" if kind.is_a(ElementKind::Feature) => Some(
-                self.model
-                    .owner(id)
-                    .filter(|&owner| self.model.kind(owner).is_a(ElementKind::Type))
+                self.owning_type(id)
                     .map_or(Json::Null, |owner| self.reference(&owner)),
             ),
             // an owned feature is featured by -- and its membership is --
@@ -1586,8 +2358,7 @@ impl Writing<'_> {
             // `ownedRelatedElement->selectByKind(AnnotatingElement)`, of
             // which there is one at most
             "ownedAnnotatingElement" if is_relationship => Some(
-                self.model
-                    .owned(id)
+                self.owned(id)
                     .iter()
                     .find(|&&it| self.model.kind(it).is_a(ElementKind::AnnotatingElement))
                     .map_or(Json::Null, |it| self.reference(it)),
@@ -1624,10 +2395,25 @@ impl Writing<'_> {
                     ),
                 })
             }
-            "annotation" | "ownedAnnotatingRelationship"
-                if kind.is_a(ElementKind::AnnotatingElement) =>
-            {
+            "ownedAnnotatingRelationship" if kind.is_a(ElementKind::AnnotatingElement) => {
                 Some(self.owned_of_kind(id, ElementKind::Annotation))
+            }
+            // `annotation = if owningAnnotatingRelationship = null then
+            // ownedAnnotatingRelationship else owningAnnotatingRelationship->
+            // prepend(owningAnnotatingRelationship) endif`: the annotation a
+            // comment is owned through comes first
+            "annotation" if kind.is_a(ElementKind::AnnotatingElement) => {
+                let owning = self
+                    .model
+                    .owner(id)
+                    .filter(|&owner| self.model.kind(owner).is_a(ElementKind::Annotation));
+                let Json::Array(mut all) = self.owned_of_kind(id, ElementKind::Annotation) else {
+                    unreachable!("a list");
+                };
+                if let Some(owning) = owning {
+                    all.insert(0, self.reference(&owning));
+                }
+                Some(Json::Array(all))
             }
             "nestedUsage" if kind.is_a(ElementKind::Usage) => {
                 Some(self.owned_of_kind(id, ElementKind::Usage))
@@ -1641,13 +2427,9 @@ impl Writing<'_> {
             "isReference" if kind.is_a(ElementKind::Usage) => {
                 Some((!self.model.flag(id, "isComposite")).into())
             }
-            "elementId" => Some(self.uuids[&id].to_string().into()),
-            "name" => Some(self.model.effective_name(id).map_or(Json::Null, Json::from)),
-            "shortName" => Some(
-                self.model
-                    .effective_short_name(id)
-                    .map_or(Json::Null, Json::from),
-            ),
+            "elementId" => Some(self.uuid(id).to_string().into()),
+            "name" => Some(self.name(id, false)),
+            "shortName" => Some(self.name(id, true)),
             "qualifiedName" => Some(
                 self.qualified
                     .get(&id)
@@ -1670,8 +2452,7 @@ impl Writing<'_> {
             // ordinary element, a relationship is owned as itself, and
             // what a relationship owns appears only as related elements
             "ownedRelationship" => Some(Json::Array(
-                self.model
-                    .owned(id)
+                self.owned(id)
                     .iter()
                     .filter_map(|&child| {
                         if bridged(self.model, child) {
@@ -1735,27 +2516,33 @@ impl Writing<'_> {
             // a membership's member: for the owning kind, what it owns
             "memberElement" | "ownedMemberElement" if kind.is_a(ElementKind::OwningMembership) => {
                 Some(
-                    self.model
-                        .owned(id)
+                    self.owned(id)
                         .first()
                         .map_or(Json::Null, |it| self.reference(it)),
                 )
             }
+            // ownedMemberName = ownedMemberElement.name, and the short one
             "memberName" | "ownedMemberName" if kind.is_a(ElementKind::OwningMembership) => Some(
-                self.model
-                    .owned(id)
+                self.owned(id)
                     .first()
-                    .and_then(|&member| self.model.name(member))
-                    .map_or(Json::Null, Json::from),
+                    .map_or(Json::Null, |&member| self.name(member, false)),
             ),
+            "memberShortName" | "ownedMemberShortName"
+                if kind.is_a(ElementKind::OwningMembership) =>
+            {
+                Some(
+                    self.owned(id)
+                        .first()
+                        .map_or(Json::Null, |&member| self.name(member, true)),
+                )
+            }
             "memberElementId" | "ownedMemberElementId"
                 if kind.is_a(ElementKind::OwningMembership) =>
             {
                 Some(
-                    self.model
-                        .owned(id)
+                    self.owned(id)
                         .first()
-                        .map_or(Json::Null, |member| self.uuids[member].to_string().into()),
+                        .map_or(Json::Null, |member| self.uuid(*member).to_string().into()),
                 )
             }
             _ => None,
@@ -1776,10 +2563,7 @@ impl Writing<'_> {
         let mut chained = std::collections::HashSet::from([id]);
         let mut at = id;
         loop {
-            let owning = self
-                .model
-                .owner(at)
-                .filter(|&owner| self.model.kind(owner).is_a(ElementKind::Type));
+            let owning = self.owning_type(at);
             let featured = self.featurings.get(&at).into_iter().flatten().copied();
             for featuring in owning.into_iter().chain(featured) {
                 if !out.contains(&featuring) {
@@ -1788,11 +2572,7 @@ impl Writing<'_> {
             }
             // `chainingFeature->first().featuringType`, which may be a
             // chain in turn
-            let first = match self.model.maybe(at, "chainingFeature") {
-                Some(Value::RefList(chain)) => chain.first().copied(),
-                Some(Value::Ref(only)) => Some(*only),
-                _ => None,
-            };
+            let first = self.chain(at).first().copied();
             match first {
                 Some(next) if chained.insert(next) => at = next,
                 _ => return out,
@@ -1819,8 +2599,7 @@ impl Writing<'_> {
     /// brings in, and what each relationship owned as itself owns in turn
     /// -- the relationships themselves are owned, but not elements of it.
     fn spec_owned_elements(&self, id: ElementId) -> Vec<ElementId> {
-        self.model
-            .owned(id)
+        self.owned(id)
             .iter()
             .flat_map(|&child| {
                 if bridged(self.model, child) {
@@ -1864,8 +2643,7 @@ impl Writing<'_> {
 
     fn owned_of_kind(&self, id: ElementId, wanted: ElementKind) -> Json {
         Json::Array(
-            self.model
-                .owned(id)
+            self.owned(id)
                 .iter()
                 .filter(|&&child| self.model.kind(child).is_a(wanted))
                 // a relationship that is a member here is owned through
@@ -1882,7 +2660,24 @@ impl Writing<'_> {
 /// [`Extras`].
 pub fn to_json_with(model: &Model, extras: &Extras) -> Json {
     let writing = writing(model, extras);
-    Json::Array(writing.elements().chain(writing.bridges()).collect())
+    Json::Array(writing.objects().collect())
+}
+
+/// The model as one document for each of its root namespaces: what
+/// [`to_json_with`] writes one after another, apart.
+///
+/// "Each root namespace shall correspond with a model interchange file
+/// with the file extension `.json`" (KerML 10.4.1), which is what a project
+/// archive holds one of for each. Each comes with where its root namespace
+/// stands among [`Extras::documents`], which is how a caller that knows
+/// the files says which file it was.
+pub fn to_json_each(model: &Model, extras: &Extras) -> Vec<(usize, Json)> {
+    let writing = writing(model, extras);
+    let written: Vec<usize> = writing.written().collect();
+    written
+        .into_iter()
+        .map(|at| (at, Json::Array(writing.objects_of(at).collect())))
+        .collect()
 }
 
 /// Everything worked out about a model once, before anything is written.
@@ -1891,7 +2686,36 @@ fn writing<'a>(model: &'a Model, extras: &'a Extras) -> Writing<'a> {
         uuids,
         bridges: bridge_uuids,
         qualified,
+        library,
+        documents,
+        ..
     } = identities(model, extras);
+    let named = uuids
+        .iter()
+        .map(|(&id, &uuid)| (uuid, (id, false)))
+        .chain(bridge_uuids.iter().map(|(&id, &uuid)| (uuid, (id, true))))
+        .collect();
+    // which root namespace each element is in the ownership tree of
+    let mut document_of: HashMap<ElementId, usize> = HashMap::with_capacity(model.len());
+    let mut carried = Vec::with_capacity(documents.len());
+    for (at, root) in documents.iter().enumerate() {
+        let mut any = root.members.is_empty();
+        let mut under: Vec<ElementId> = root.members.clone();
+        while let Some(id) = under.pop() {
+            document_of.insert(id, at);
+            any |= !extras.omitted.contains(&id);
+            under.extend(model.owned(id));
+        }
+        carried.push(any);
+    }
+    // an element two documents reach is written with the last, as it was
+    // when each document asked every element which one it was in
+    let mut within: Vec<Vec<ElementId>> = vec![Vec::new(); documents.len()];
+    for id in model.ids() {
+        if let Some(&at) = document_of.get(&id) {
+            within[at].push(id);
+        }
+    }
     let features: HashMap<ElementKind, Vec<&'static sysml_model::FeatureMeta>> =
         sysml_model::generated::ELEMENT_KINDS
             .iter()
@@ -1902,7 +2726,14 @@ fn writing<'a>(model: &'a Model, extras: &'a Extras) -> Writing<'a> {
         extras,
         uuids,
         bridge_uuids,
+        named,
         qualified,
+        library,
+        documents,
+        within,
+        carried,
+        current: std::cell::Cell::new(0),
+        memo: derive::Memo::default(),
         features,
         closures: Closures::new(model, extras),
         featurings: featurings(model),
@@ -1976,7 +2807,7 @@ impl serde::Serialize for Document<'_> {
         // no length, for the same reason
         let mut array = out.serialize_seq(None)?;
         let mut written = 0;
-        for element in self.writing.elements().chain(self.writing.bridges()) {
+        for element in self.writing.objects() {
             array.serialize_element(&element)?;
             written += 1;
         }
@@ -2010,7 +2841,7 @@ fn default_for(meta: &sysml_model::FeatureMeta) -> Json {
 /// its specific end as `subclassifier`, which redefines `specific`, which
 /// subsets `source`. Read most specific first, and only the links the
 /// metaclass declares are written, so one entry serves a whole family.
-const ENDS: [(ElementKind, &[&str], &[&str]); 15] = [
+const ENDS: [(ElementKind, &[&str], &[&str]); 16] = [
     (
         ElementKind::FeatureValue,
         &["featureWithValue", "membershipOwningNamespace", "source"],
@@ -2041,6 +2872,7 @@ const ENDS: [(ElementKind, &[&str], &[&str]); 15] = [
             "typedFeature",
             "redefiningFeature",
             "referencingFeature",
+            "crossingFeature",
             "subsettingFeature",
             "specific",
             "source",
@@ -2050,6 +2882,7 @@ const ENDS: [(ElementKind, &[&str], &[&str]); 15] = [
             "type",
             "redefinedFeature",
             "referencedFeature",
+            "crossedFeature",
             "subsettedFeature",
             "general",
             "target",
@@ -2109,6 +2942,11 @@ const ENDS: [(ElementKind, &[&str], &[&str]); 15] = [
         ElementKind::Connector,
         &["sourceFeature", "source"],
         &["targetFeature", "target"],
+    ),
+    (
+        ElementKind::Association,
+        &["sourceType", "source"],
+        &["targetType", "target"],
     ),
 ];
 
@@ -2179,7 +3017,30 @@ fn fill_end(
 /// unknown metaclasses and dangling references are errors.
 pub fn from_json(json: &Json) -> Result<(Model, Vec<ElementId>), ImportError> {
     let array = json.as_array().ok_or(ImportError::NotAnArray)?;
-    read_elements(&array.iter().map(Element::Built).collect::<Vec<_>>())
+    let (model, roots, _) = read_elements(&array.iter().map(Element::Built).collect::<Vec<_>>())?;
+    Ok((model, roots))
+}
+
+/// [`from_json`], and the identifiers of the memberships the model holds
+/// as edges: what [`to_json_with`] needs to write every `@id` of the
+/// document back as it was read.
+///
+/// An element keeps its own identifier as its `elementId`, whichever of
+/// the two read it. This one is for the document of another tool, whose
+/// memberships are not named the way this crate names them.
+///
+/// # Errors
+///
+/// Whatever [`from_json`] refuses.
+pub fn from_json_identified(json: &Json) -> Result<(Model, Vec<ElementId>, Extras), ImportError> {
+    let array = json.as_array().ok_or(ImportError::NotAnArray)?;
+    let (model, roots, read) =
+        read_elements(&array.iter().map(Element::Built).collect::<Vec<_>>())?;
+    let extras = Extras {
+        membership_ids: read.memberships,
+        ..Extras::default()
+    };
+    Ok((model, roots, extras))
 }
 
 /// The same, from the text of a document rather than a document.
@@ -2211,7 +3072,8 @@ pub fn read_json(bytes: &[u8]) -> Result<(Model, Vec<ElementId>, usize), ImportE
             _ => ImportError::NotJson(why.to_string()),
         })?;
     let objects = array.len();
-    let (model, roots) = read_elements(&array.into_iter().map(Element::Text).collect::<Vec<_>>())?;
+    let (model, roots, _) =
+        read_elements(&array.into_iter().map(Element::Text).collect::<Vec<_>>())?;
     Ok((model, roots, objects))
 }
 
@@ -2297,7 +3159,19 @@ impl<'a> Element<'a> {
     }
 }
 
-fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), ImportError> {
+/// What a document's `@id`s came to name that the model does not hold.
+struct Read {
+    /// Which element each `@id` came to name.
+    #[cfg_attr(not(test), allow(dead_code))]
+    named: HashMap<String, ElementId>,
+    /// Member -> the `@id` of the membership that folded into the edge
+    /// above it, where that is a UUID.
+    memberships: HashMap<ElementId, Uuid>,
+}
+
+/// The model a document spells, what nothing in it owns, and the
+/// identifiers the model has nowhere to keep.
+fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read), ImportError> {
     let mut model = Model::new();
     let mut by_uuid: HashMap<String, ElementId> = HashMap::new();
     // a plain `OwningMembership` only carries ownership, which the model
@@ -2334,6 +3208,13 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), Impor
             continue;
         }
         let id = model.create(kind);
+        // "it must not change during the lifetime of the Element": kept,
+        // so that the model is written back under the identifiers it was
+        // read with. One that is no UUID cannot be an `elementId`, and
+        // such an element is identified as one built here is.
+        if let Ok(given) = Uuid::parse_str(&uuid) {
+            model.set(id, "elementId", Value::String(given.to_string()));
+        }
         by_uuid.insert(uuid, id);
         ids.push(id);
         created.push((index, source));
@@ -2361,6 +3242,7 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), Impor
     };
     // what a membership reference brings in: the elements on its far
     // side, each keeping what the membership said about it
+    let memberships: std::cell::RefCell<HashMap<ElementId, Uuid>> = Default::default();
     let through = |model: &mut Model, value: &Json| -> Result<Vec<ElementId>, ImportError> {
         let uuid = value["@id"].as_str().unwrap_or_default();
         let Some(source) = bridges.get(uuid) else {
@@ -2375,6 +3257,9 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), Impor
             .map(resolve)
             .collect::<Result<_, _>>()?;
         for &member in &members {
+            if let Ok(given) = Uuid::parse_str(uuid) {
+                memberships.borrow_mut().insert(member, given);
+            }
             match bridge["visibility"].as_str() {
                 Some("private") => model.set_member_visibility(member, Vis::Private),
                 Some("protected") => model.set_member_visibility(member, Vis::Protected),
@@ -2477,7 +3362,19 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), Impor
                                 "importedMembership" | "importedNamespace"
                             ) =>
                         {
-                            member_of_bridge(value)?.map(Value::Ref)
+                            // and one that names what the document does
+                            // not carry at all is a reference to nothing,
+                            // refused as any other is: read as importing
+                            // nothing, `import ISQ::*;` was dropped without
+                            // a word
+                            let named = value["@id"].as_str().unwrap_or_default();
+                            match member_of_bridge(value)? {
+                                Some(member) => Some(Value::Ref(member)),
+                                None if bridges.contains_key(named) => None,
+                                None => {
+                                    return Err(ImportError::UnknownReference(named.to_string()))
+                                }
+                            }
                         }
                         other => other?,
                     };
@@ -2520,7 +3417,11 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>), Impor
         .copied()
         .filter(|id| model.owner(*id).is_none())
         .collect();
-    Ok((model, roots))
+    let read = Read {
+        named: by_uuid,
+        memberships: memberships.into_inner(),
+    };
+    Ok((model, roots, read))
 }
 
 /// The ownership a document states, with what only `ownedElement` said
@@ -2669,6 +3570,9 @@ fn convert_value(
     };
     Ok(converted)
 }
+
+#[cfg(test)]
+mod official;
 
 #[cfg(test)]
 mod tests {
@@ -3730,7 +4634,10 @@ mod tests {
         );
         assert_eq!(reimported["importedElement"]["@id"], x["@id"]);
 
-        // a membership the document does not hold is no reason to refuse it
+        // a membership neither the document nor anything folded from it
+        // holds is a reference to nothing, refused as any other is: read
+        // as an import of nothing, `import ISQ::*;` went missing from a
+        // document that named the library and did not carry it
         let mut elsewhere = json.clone();
         for object in elsewhere.as_array_mut().unwrap() {
             if object["@type"] == "MembershipImport" {
@@ -3738,7 +4645,10 @@ mod tests {
                     json!({ "@id": "00000000-0000-0000-0000-000000000000" });
             }
         }
-        assert!(from_json(&elsewhere).is_ok());
+        assert!(matches!(
+            from_json(&elsewhere),
+            Err(ImportError::UnknownReference(id)) if id.starts_with("00000000")
+        ));
     }
 
     #[test]
@@ -3927,23 +4837,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(membership["referencedRendering"]["@id"], declared["@id"]);
-        assert_eq!(membership["memberName"], "asTree");
+        // the usage that refers to it has no name of its own: a usage is
+        // named by what it redefines, and by what it refers to only where
+        // it is a variant (`Usage::namingFeature`)
+        assert_eq!(membership["memberName"], Json::Null);
 
         let (rebuilt, _) = from_json(&json).unwrap();
         assert_eq!(rebuilt.len(), model.len(), "nothing was owned twice");
         assert_eq!(to_json(&rebuilt), json, "the rendering role survived");
     }
 
+    /// `isLibraryElement = libraryNamespace() <> null`, and "the
+    /// libraryNamespace for a LibraryPackage is itself": a library package
+    /// anybody wrote, what it owns, and the memberships and relationships
+    /// in between -- a relationship's library namespace is that of the
+    /// element that owns it. Whatever stands beside the package is not.
     #[test]
-    fn library_elements_say_they_are_library_elements() {
-        let (_, model) = resolved("part def Local;\n");
-        let root = model.ids().next().unwrap();
-        let mut extras = Extras::default();
-        let json = to_json_with(&model, &extras);
-        assert_eq!(json[0]["isLibraryElement"], false);
-        extras.library.insert(root);
-        let json = to_json_with(&model, &extras);
-        assert_eq!(json[0]["isLibraryElement"], true);
+    fn what_a_library_package_holds_is_a_library_element() {
+        let (_, model) =
+            resolved("library package L {\n\tpart def X { part y : X; }\n}\npart def Local;\n");
+        let json = to_json(&model);
+        let objects = json.as_array().unwrap();
+        let library = |object: &Json| object["isLibraryElement"].as_bool().unwrap();
+        let named = |name: &str| {
+            objects
+                .iter()
+                .find(|object| object["declaredName"] == name)
+                .unwrap()
+        };
+        assert!(library(named("L")) && library(named("X")) && library(named("y")));
+        assert!(!library(named("Local")));
+        // the membership that owns `X` is in `L`; the one that owns `L` is
+        // in the root namespace, which is no library
+        let owning = |name: &str| {
+            let id = &named(name)["owningMembership"]["@id"];
+            objects.iter().find(|object| &object["@id"] == id).unwrap()
+        };
+        assert!(library(owning("X")) && library(owning("y")));
+        assert!(!library(owning("L")));
+        // and so is the typing `y` owns
+        let typing = objects
+            .iter()
+            .find(|object| object["@type"] == "FeatureTyping")
+            .unwrap();
+        assert!(library(typing));
+        assert!(!library(&objects[0]), "the root namespace");
     }
 
     #[test]
@@ -4173,23 +5111,45 @@ mod tests {
         }
     }
 
+    /// `escapedName()` returns a name "as-is if it has the form of a
+    /// basic name", and a keyword has that form: the official
+    /// serialization of the library makes the UUID of
+    /// `States::StateAction::entry` over that text, unquoted, and `path()`
+    /// is the qualified name. What does not have the form is quoted.
     #[test]
-    fn a_qualified_name_of_keywords_reads_back() {
-        let (_, model) = resolved("package 'part' {\n\tpart def 'in';\n}\n");
+    fn a_qualified_name_escapes_what_is_not_of_the_form_of_a_basic_name() {
+        let (_, model) = resolved("package 'part' {\n\tpart def 'in';\n\tpart def 'wheel 1';\n}\n");
         let json = to_json(&model);
-        let qualified = json
+        let qualified: Vec<&str> = json
             .as_array()
             .unwrap()
             .iter()
-            .find(|object| object["@type"] == "PartDefinition")
-            .unwrap()["qualifiedName"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(qualified, "'part'::'in'");
-        // and this toolchain's own parser reads that name back
-        let parse = sysml_syntax::parse(&format!("part def Copy :> {qualified};\n"));
-        assert!(parse.ok(), "{:?}", parse.errors());
+            .filter(|object| object["@type"] == "PartDefinition")
+            .map(|object| object["qualifiedName"].as_str().unwrap())
+            .collect();
+        assert_eq!(qualified, ["part::in", "part::'wheel 1'"]);
+    }
+
+    /// "If the owningNamespace has other ownedMembers with the same
+    /// non-null name as this Element, and this Element is not the first,
+    /// then the qualifiedName of this Element is null" --
+    /// `deriveElementQualifiedName`. And nothing under it has one either.
+    #[test]
+    fn only_the_first_of_two_namesakes_has_a_qualified_name() {
+        let (_, model) =
+            resolved("package P {\n\tpart def A { part x; }\n\tpart def A { part y; }\n}\n");
+        let json = to_json(&model);
+        let named = |name: &str| -> Vec<Json> {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .filter(|object| object["declaredName"] == name)
+                .map(|object| object["qualifiedName"].clone())
+                .collect()
+        };
+        assert_eq!(named("A"), [json!("P::A"), Json::Null]);
+        assert_eq!(named("x"), [json!("P::A::x")]);
+        assert_eq!(named("y"), [Json::Null]);
     }
 
     #[test]
@@ -4643,7 +5603,15 @@ mod tests {
               "isImpliedIncluded": [1, 2] }
         ]);
         let (model, roots) = from_json(&json).unwrap();
-        assert_eq!(model.props(roots[0]).count(), 0);
+        // nothing but the identifier it came with, which is the one
+        // property of an element that is the document's to give
+        assert_eq!(
+            model.props(roots[0]).collect::<Vec<_>>(),
+            vec![(
+                "elementId",
+                &Value::String("00000000-0000-0000-0000-000000000001".to_string())
+            )]
+        );
     }
 
     #[test]

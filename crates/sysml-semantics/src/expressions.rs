@@ -42,10 +42,34 @@ impl Workspace {
             .expressions
             .clone()
             .into_iter()
-            .filter(|elem| asked.contains(elem))
-            .filter_map(|elem| Some((elem, self.source.get(&elem)?.clone())))
+            .filter_map(|elem| {
+                // what a chain chains to is written with the chain, and
+                // has no text of its own to be asked by
+                let written = match self.source.contains_key(&elem) {
+                    true => elem,
+                    false => self.model.owner(elem)?,
+                };
+                asked
+                    .contains(&written)
+                    .then(|| self.written_as(written))
+                    .flatten()
+                    .map(|node| (elem, node))
+            })
             .collect();
         for (elem, node) in expressions {
+            // what a chain chains to: the feature a `Membership` names,
+            // or the features the chain the expression owns goes through
+            let chained = self
+                .model
+                .owner(elem)
+                .is_some_and(|it| self.model.kind(it) == ElementKind::FeatureChainExpression)
+                && (self.model.kind(elem) == ElementKind::Membership
+                    || self.model.kind(elem) == ElementKind::Feature
+                        && self.model.owning_member(elem));
+            if chained {
+                self.chains_to(elem, &node, stats);
+                continue;
+            }
             // `x istype T` names the type it asks about through a
             // membership of its own, beside the one naming the function
             if self.model.kind(elem) == ElementKind::Membership {
@@ -140,7 +164,12 @@ impl Workspace {
                 .owned(elem)
                 .iter()
                 .copied()
-                .filter(|_| !asks_about_a_type)
+                // nor is it what a chain chains to: `x.nope` is no
+                // reference to the library's `'.'`
+                .filter(|_| {
+                    !asks_about_a_type
+                        && self.model.kind(elem) != ElementKind::FeatureChainExpression
+                })
                 .find(|&child| self.model.kind(child) == ElementKind::Membership);
             if let Some(membership) = standing {
                 self.try_set(membership, "memberElement", Value::Ref(target));
@@ -149,13 +178,34 @@ impl Workspace {
             // and `validateInvocationExpressionInstantiatedType` holds
             // what invokes it to invoking something typed by a
             // behaviour. The notation writes that type nowhere.
-            self.materialize_implied_for(target);
+            self.type_by_implied_bases(target);
             self.hands_over_what_it_takes(elem, target, stats);
             if self.model.kind(elem) == ElementKind::ConstructorExpression {
                 self.sets_what_it_names(elem, target, stats);
             }
             self.comes_to_what_it_invokes(elem, target);
         }
+    }
+    /// The expression an element the expression builder made was written
+    /// as.
+    ///
+    /// The result of a body answers for its whole statement, which is
+    /// where the names in it are looked up from; the expression is what
+    /// the statement holds, inside whatever parentheses it wrote.
+    pub(crate) fn written_as(&self, expression: ElementId) -> Option<SyntaxNode> {
+        let node = self.source.get(&expression)?;
+        if node.kind() != SyntaxKind::EXPR_STMT {
+            return Some(node.clone());
+        }
+        let mut written = node.children().next()?;
+        while written.kind() == SyntaxKind::PAREN_EXPR {
+            let mut inside = written.children();
+            match (inside.next(), inside.next()) {
+                (Some(only), None) => written = only,
+                _ => break,
+            }
+        }
+        Some(written)
     }
     /// What a feature reference refers to, looked up where it is
     /// written -- unless that is settled already.
@@ -164,13 +214,51 @@ impl Workspace {
             return;
         }
         let segments = self
-            .source
-            .get(&reference)
+            .written_as(reference)
+            .as_ref()
             .map(operand_segments)
             .unwrap_or_default();
-        if let Some(target) = self.resolve_operand(reference, &segments) {
+        let from = self.written_from(reference);
+        if let Some(target) = self.resolve_operand(from, &segments) {
             self.refers_to(reference, target);
         }
+    }
+    /// Where a name written in an expression is looked up from: the
+    /// outermost of the invocations it is an argument of.
+    ///
+    /// An argument is held by a parameter of the invocation it is
+    /// handed to, and that parameter redefines the function's own -- so
+    /// read from where the element stands, the `target` of `source.x ==
+    /// target.x` is first of all the `target` the library declares
+    /// inside the `source` of `ControlFunctions::'.'`, which the
+    /// argument inherits. The text names what is in scope where the
+    /// whole expression is written, as it does for the names the
+    /// expression is read for. A body is another matter: `{in x; x > 0}`
+    /// declares the `x` it names, and the walk stops inside it.
+    pub(crate) fn written_from(&self, expression: ElementId) -> ElementId {
+        let mut from = expression;
+        while let Some(owner) = self.model.owner(from) {
+            let kind = self.model.kind(owner);
+            // an invocation, as against a usage that is an expression --
+            // a constraint, a calculation -- whose members are in scope
+            let invoking = kind.is_a(ElementKind::InstantiationExpression)
+                || kind == ElementKind::FeatureReferenceExpression;
+            // the parameter an argument is the value of, and the result
+            // a constructor hands its arguments to
+            let handed = kind == ElementKind::FeatureValue
+                || kind == ElementKind::Feature
+                    && self.model.name(owner).is_none()
+                    && self.model.owner(owner).is_some_and(|it| {
+                        self.model
+                            .kind(it)
+                            .is_a(ElementKind::InstantiationExpression)
+                    });
+            if !(invoking || handed) {
+                break;
+            }
+            from = owner;
+        }
+        from
     }
     /// What an index expression comes to.
     ///
@@ -306,26 +394,116 @@ impl Workspace {
         // what it specializes was worked out before this was written
         self.supertypes.remove(&result);
     }
-    /// The feature a chain expression chains to.
+    /// The features a chain expression chains through.
     ///
     /// "If the membershipOwningNamespace is a FeatureChainExpression, then the
     /// local Namespace is the result parameter of the argument Expression":
     /// `(that as SpatialItem).localClock` reads `localClock` from what `that
     /// as SpatialItem` comes to, which for a cast is the type it casts to.
+    /// And each name after the first is read from the feature before it:
+    /// `FeatureChain : Feature = ownedRelationship += OwnedFeatureChaining (
+    /// '.' ownedRelationship += OwnedFeatureChaining )+`.
+    ///
+    /// `member` is what the builder stood there for it: a `Membership`
+    /// where the chain is to one feature, and a `Feature` owning a
+    /// `FeatureChaining` apiece where it is to several.
     fn chains_to(
         &mut self,
-        membership: ElementId,
+        member: ElementId,
         node: &SyntaxNode,
         stats: &mut ResolveStats,
     ) -> Option<()> {
         let owner = self
             .model
-            .owner(membership)
-            .expect("the builder puts the membership on the expression it chains from");
-        let mut segments = operand_segments(node);
-        let name = segments.pop()?;
+            .owner(member)
+            .expect("the builder puts the member on the expression it chains from");
+        let (base, names) = sysml_syntax::chain_base(node)?;
+        let mut targets = Vec::new();
+        if sysml_syntax::is_name_chain(&base) {
+            // A name from end to end -- `x.u.v` -- is looked up, counted
+            // and recorded where the names of the expression are read,
+            // as the one reference it is. Each step is that name as far
+            // as the step.
+            let segments = operand_segments(node);
+            let steps = operand_chain_steps(node);
+            let from = self.written_from(owner);
+            for &depth in steps.iter().skip(1) {
+                targets.push(self.resolve_operand(from, &segments[..depth])?);
+            }
+        } else {
+            let file = self.file_of(member);
+            for token in &names {
+                let name = sysml_syntax::unquote(token.text());
+                let range = token.text_range();
+                let scopes = match targets.last().copied() {
+                    None => self.comes_to_scopes(owner),
+                    Some(before) => std::iter::once(before)
+                        .chain(self.supertypes_of(before))
+                        .collect(),
+                };
+                // where what the chain starts from is known and none of it has
+                // the name, the name is missing like any other: `A().nope`
+                let known = !scopes.is_empty();
+                // a chain chains to a feature: `targetFeature` is null where
+                // what the name reaches is not one, which is what the
+                // derivation's own `oclIsKindOf(Feature)` guard says
+                let found = scopes.into_iter().find_map(|scope| {
+                    self.lookup(scope, &name, Reach::all(Access::External))
+                        .filter(|&it| self.model.kind(it).is_a(ElementKind::Feature))
+                });
+                match found {
+                    // a name like any other, which a rename has to follow:
+                    // `A().y`, `c#(1).count`, `(as T).level`
+                    Some(target) => {
+                        stats.resolved += 1;
+                        self.record(owner, file, range, range, &[range], target);
+                        targets.push(target);
+                    }
+                    None => {
+                        if known {
+                            self.record_miss(file, range, &[name], stats);
+                        }
+                        return Some(());
+                    }
+                }
+            }
+        }
+        let last = *targets.last()?;
+        match self.model.kind(member) {
+            ElementKind::Membership => {
+                self.try_set(member, "memberElement", Value::Ref(last));
+            }
+            // `chainingFeature` is derived from the chainings, and kept
+            // beside them because that is where every reader of a chain
+            // looks
+            _ => {
+                self.try_set(member, "chainingFeature", Value::RefList(targets.clone()));
+                self.chainings(member, targets);
+            }
+        }
+        // `checkFeatureChainExpressionResultSpecialization` --
+        // what a chain comes to is what it chains to
+        if let Some(result) = self.hands_back(owner) {
+            self.reified(
+                result,
+                ElementKind::Subsetting,
+                &[
+                    ("subsettingFeature", Value::Ref(result)),
+                    ("subsettedFeature", Value::Ref(last)),
+                    ("isImplied", Value::Bool(true)),
+                ],
+            );
+            self.model
+                .set(result, "isImpliedIncluded", Value::Bool(true));
+            self.supertypes.remove(&result);
+        }
+        Some(())
+    }
+    /// Where the first name of a chain is read from: what the expression
+    /// it chains from comes to.
+    fn comes_to_scopes(&mut self, chain: ElementId) -> Vec<ElementId> {
         let held: Vec<ElementId> = self
-            .takes(owner)
+            .takes(chain)
             .into_iter()
             .filter_map(|argument| {
                 self.model
@@ -352,56 +530,7 @@ impl Workspace {
                 scopes.extend(self.supertypes_of(result));
             }
         }
-        // where what the chain starts from is known and none of it has
-        // the name, the name is missing like any other: `A().nope`
-        let known = !scopes.is_empty();
-        for scope in scopes {
-            // a chain chains to a feature: `targetFeature` is null where
-            // what the name reaches is not one, which is what the
-            // derivation's own `oclIsKindOf(Feature)` guard says
-            let found = self
-                .lookup(scope, &name, Reach::all(Access::External))
-                .filter(|&it| self.model.kind(it).is_a(ElementKind::Feature));
-            if let Some(target) = found {
-                // a name like any other, which a rename has to follow:
-                // `A().y`, `c#(1).count`, `(as T).level`
-                stats.resolved += 1;
-                let file = self.file_of(membership);
-                let name_range = last_name_range(node);
-                self.record(
-                    membership,
-                    file,
-                    name_range,
-                    name_range,
-                    &[name_range],
-                    target,
-                );
-                self.try_set(membership, "memberElement", Value::Ref(target));
-                // `checkFeatureChainExpressionResultSpecialization` --
-                // what a chain comes to is what it chains to
-                if let Some(result) = self.hands_back(owner) {
-                    self.reified(
-                        result,
-                        ElementKind::Subsetting,
-                        &[
-                            ("subsettingFeature", Value::Ref(result)),
-                            ("subsettedFeature", Value::Ref(target)),
-                            ("isImplied", Value::Bool(true)),
-                        ],
-                    );
-                    self.model
-                        .set(result, "isImpliedIncluded", Value::Bool(true));
-                    self.supertypes.remove(&result);
-                }
-                return Some(());
-            }
-        }
-        if known {
-            let file = self.file_of(membership);
-            let name_range = last_name_range(node);
-            self.record_miss(file, name_range, &[name], stats);
-        }
-        Some(())
+        scopes
     }
     /// Each argument redefines the parameter it is handed to.
     ///
@@ -682,47 +811,69 @@ impl Workspace {
     /// reference is what the usage is *about*, and without it the model
     /// says only that something is performed.
     ///
-    /// `satisfy r by p;` and `verify r;` have resolvers of their own that
-    /// record the same operand; recording it here too would give a rename
-    /// two edits over one name. They are also why a miss was once left
-    /// unreported here -- `satisfy requirement x by that` declares `x` --
-    /// and with them handled elsewhere, a name that resolves to nothing is
-    /// reported like any other: `perform nope;` passed as a model that
-    /// performs something.
+    /// `satisfy r;` and `verify r;` among them. A name that resolves to
+    /// nothing is reported like any other: `perform nope;` passed as a
+    /// model that performs something. `satisfy requirement x by that`
+    /// declares `x`, and writes no operand to look up.
     pub(crate) fn resolve_adapted(
         &mut self,
         id: ElementId,
         node: &SyntaxNode,
         stats: &mut ResolveStats,
     ) {
-        let handled = self
+        // `satisfy r by p;` and `verify r;` name what they adapt as
+        // `perform a;` does: `SatisfyRequirementUsage = ...
+        // ownedRelationship += OwnedReferenceSubsetting`, and the same
+        // of `RequirementVerificationUsage`. Kept apart, each had its
+        // name looked up and held the answer as a derived property
+        // alone, so `validateSatisfyRequirementUsageReference` had no
+        // reference to ask about.
+        //
+        // `satisfy requirement conformance by that;` declares the
+        // requirement and writes one name all the same, which is what
+        // satisfies it and no requirement at all: only the name straight
+        // after `satisfy` is the reference.
+        let satisfies = self
             .model
             .kind(id)
-            .is_a(ElementKind::SatisfyRequirementUsage)
-            || self.model.member_role(id) == Some(sysml_model::Role::Verify);
-        let Some(operand) = crate::syntax::adapter_target(node).filter(|_| !handled) else {
+            .is_a(ElementKind::SatisfyRequirementUsage);
+        let operand = match satisfies {
+            true => operand_after(node, SyntaxKind::SATISFY_KW),
+            false => crate::syntax::adapter_target(node),
+        };
+        let Some(operand) = operand else {
             return;
         };
+        self.refer_to(id, &operand, stats);
+    }
+    /// Look up the name `operand` writes from `id`, and keep what it
+    /// names as the reference subsetting `id` owns.
+    pub(crate) fn refer_to(
+        &mut self,
+        id: ElementId,
+        operand: &SyntaxNode,
+        stats: &mut ResolveStats,
+    ) {
         let file = self.file_of(id);
-        let segments = operand_segments(&operand);
+        let segments = operand_segments(operand);
         let range = operand.text_range();
         match self.resolve_from(id, &segments) {
             Some(target) => {
                 stats.resolved += 1;
-                let name_range = crate::syntax::last_name_range(&operand);
+                let name_range = crate::syntax::last_name_range(operand);
                 self.record(
                     id,
                     file,
                     range,
                     name_range,
-                    &operand_ranges(&operand),
+                    &operand_ranges(operand),
                     target,
                 );
                 // `event setSpeedMessage.sourceEvent;` is the event of that
                 // message, not the library's `sourceEvent` of any message:
                 // kept as the last feature alone, which message it belonged
                 // to was nowhere in the model
-                let steps = crate::syntax::operand_chain_steps(&operand);
+                let steps = crate::syntax::operand_chain_steps(operand);
                 self.reify_through(
                     id,
                     false,

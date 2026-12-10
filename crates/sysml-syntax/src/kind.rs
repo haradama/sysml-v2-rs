@@ -381,6 +381,7 @@ impl SyntaxKind {
                 | SPECIALIZES_KW
                 | SUBSETS_KW
                 | CROSSES_KW
+                | FAT_ARROW
                 | COLON_GT_GT
                 | REDEFINES_KW
                 | COLON_COLON_GT

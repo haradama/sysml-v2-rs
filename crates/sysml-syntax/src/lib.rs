@@ -26,7 +26,7 @@ mod kind;
 mod lexer;
 mod parser;
 
-pub use ast::is_name_chain;
+pub use ast::{chain_base, is_name_chain};
 pub use kind::{
     Reserved, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, SysMLLanguage, KEYWORDS,
 };
@@ -93,68 +93,66 @@ pub fn unquote(text: &str) -> String {
     unquote_with(text, '\'')
 }
 
-/// What a comment says, with the margin it is drawn down taken off.
+/// What a comment says: the body the token writes, processed the way
+/// KerML 8.2.3.3.2 says it shall be before it is the `body` of a
+/// `Comment` or a `Documentation`.
 ///
-/// A body written across lines carries whatever runs down its left --
-/// a column of `*`, or the indentation of whatever it sits inside --
-/// and neither is part of what it says. Reading it this way is what
-/// lets the formatter bring a comment's interior under the column its
-/// `/*` ends up in without changing the model: the same paragraph one
-/// level further in is the same paragraph.
+/// - the initial `/*` and the final `*/` are removed;
+/// - so is any white space straight after the `/*`, up to and including
+///   the first line terminator;
+/// - and on each line after that, the white space it begins with, then
+///   one `*` if that is what is left first, then one space after it.
 ///
-/// Takes the token's own text, delimiters and all.
+/// Nothing else is taken off: a body closed on a line of its own ends in
+/// the line terminator before the `*/`, and `/* said */` says `said `
+/// with the space before its `*/`, which is what the standard library's
+/// own interchange files hold. Since every line loses the white space it
+/// begins with, the same paragraph one level further in is the same
+/// paragraph, which is what lets the formatter move a comment without
+/// changing the model.
+///
+/// Takes the token's own text, delimiters and all. Line terminators come
+/// out as `\n` whichever of the three the source wrote.
 pub fn comment_text(raw: &str) -> String {
     // each end on its own: a file being typed into holds a comment that
     // has been opened and not yet closed, and what it says so far is
     // still what it says
     let text = raw.strip_prefix("/*").unwrap_or(raw);
     let text = text.strip_suffix("*/").unwrap_or(text);
-    let mut lines: Vec<&str> = lines_of(text);
-    // Only a line written after `/*` itself goes without a margin; once
-    // a blank one has been dropped, the first line left is under it.
-    let mut after_opening = 1;
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
-        after_opening = 0;
+    let blank = is_blank;
+    let mut lines = every_line_of(text).into_iter();
+    let mut said: Vec<&str> = Vec::new();
+    match lines.next().map(|first| first.trim_start_matches(blank)) {
+        // nothing but white space up to the first line terminator, which
+        // goes with it -- unless the body ends there, with no terminator
+        Some("") => {}
+        Some(first) => said.push(first),
+        None => {}
     }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
+    for line in lines {
+        let rest = line.trim_start_matches(blank);
+        let rest = rest.strip_prefix('*').unwrap_or(rest);
+        said.push(rest.strip_prefix(' ').unwrap_or(rest));
     }
-    // What runs down the left of the lines under the first one is what
-    // decides the margin. The first line sits after `/*` and shares
-    // neither, so it is taken as it comes.
-    let under: Vec<&str> = lines
-        .iter()
-        .skip(after_opening)
-        .copied()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let starred = !under.is_empty() && under.iter().all(|line| line.trim_start().starts_with('*'));
-    let margin = if starred {
-        String::new()
-    } else {
-        shared_indent(&under)
-    };
+    said.join("\n")
+}
+
+/// The white space a line of a comment body may begin with and not say:
+/// the lexical one, a space, a tab or a form feed. A NBSP or a U+3000 is
+/// a character of the body like any other.
+pub(crate) fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{c}')
+}
+
+/// The lines of `text`, broken at `\r\n`, a lone `\r` and `\n` alike,
+/// with the one after the last terminator kept even when it is empty:
+/// whether a body ends in a line terminator is part of what it says.
+fn every_line_of(text: &str) -> Vec<&str> {
+    let mut lines = lines_of(text);
+    if text.is_empty() || text.ends_with(['\n', '\r']) {
+        lines.push("");
+    }
     lines
-        .iter()
-        .map(|line| {
-            if starred {
-                let rest = line.trim_start();
-                match rest.strip_prefix('*') {
-                    Some(said) => said.strip_prefix(' ').unwrap_or(said).to_string(),
-                    None => rest.to_string(),
-                }
-            } else {
-                // the first line, after `/*`, need not share it
-                line.strip_prefix(&margin)
-                    .unwrap_or_else(|| line.trim_start())
-                    .to_string()
-            }
-        })
-        .collect::<Vec<String>>()
-        .join("\n")
-        .trim()
-        .to_string()
 }
 
 /// The whitespace every one of `lines` begins with.
@@ -200,7 +198,7 @@ pub(crate) fn lines_of(text: &str) -> Vec<&str> {
 pub(crate) fn shared_indent(lines: &[&str]) -> String {
     let mut lines = lines
         .iter()
-        .map(|line| &line[..line.len() - line.trim_start().len()]);
+        .map(|line| &line[..line.len() - line.trim_start_matches(is_blank).len()]);
     let Some(first) = lines.next() else {
         return String::new();
     };
@@ -404,59 +402,96 @@ mod line_col_tests {
 mod comment_tests {
     use super::comment_text;
 
+    /// KerML 8.2.3.3.2, note 1, line by line.
+    #[test]
+    fn a_body_is_processed_the_way_the_specification_says() {
+        // "Remove the initial /* and final */ characters. Remove any
+        // white space immediately after the initial /*, up to and
+        // including the first line terminator (if any)."
+        assert_eq!(comment_text("/* said */"), "said ");
+        assert_eq!(comment_text("/*said*/"), "said");
+        assert_eq!(comment_text("/* \t\n said */"), "said ");
+        // "On each subsequent line of the text: strip initial white
+        // space other than line terminators. Then, if the first
+        // remaining character is "*", remove it. Then, if the first
+        // remaining character is now a space, remove it."
+        assert_eq!(
+            comment_text(
+                "/*\n * line one\n *   indented\n *no space\n     bare line\n ** two stars\n */"
+            ),
+            "line one\n  indented\nno space\nbare line\n* two stars\n"
+        );
+    }
+
+    /// A body closed on a line of its own ends in the line terminator
+    /// before its `*/`, as the bodies in the standard library's own
+    /// interchange files do: `body="The transitions of this state that
+    /// are state transitions.&#xA;"`.
+    #[test]
+    fn a_body_closed_on_its_own_line_ends_in_a_line_terminator() {
+        assert_eq!(
+            comment_text("/*\n * first\n * second\n */"),
+            "first\nsecond\n"
+        );
+        assert_eq!(comment_text("/*\n * first\n * second */"), "first\nsecond ");
+        assert_eq!(
+            comment_text("/*\n * first\n *\n * second\n */"),
+            "first\n\nsecond\n"
+        );
+    }
+
+    /// Every line loses the white space it begins with, so the same
+    /// paragraph drawn at another indentation is the same paragraph.
     #[test]
     fn a_margin_is_not_what_the_comment_says() {
-        // the same paragraph, drawn at two indentations
         let close = "/*\n * first\n * second\n */";
         let far = "/*\n         * first\n         * second\n         */";
-        assert_eq!(comment_text(close), "first\nsecond");
         assert_eq!(comment_text(far), comment_text(close));
-    }
-
-    #[test]
-    fn a_body_with_no_stars_keeps_the_shape_under_its_own_indentation() {
+        // and so does one drawn with no `*` down it: what is indented
+        // inside it is indented by white space the rule takes off
         assert_eq!(
             comment_text("/*\n    first\n      indented\n    last\n*/"),
-            "first\n  indented\nlast"
+            "first\nindented\nlast\n"
         );
     }
 
+    /// The first line stands after the `/*` and is not one of the lines
+    /// "subsequent" to it: its `*` is what it says.
     #[test]
-    fn a_margin_is_what_the_lines_share_and_not_how_long_the_shortest_is() {
-        // measured in bytes, the shortest indent cut the U+3000 in half
+    fn what_follows_the_opening_delimiter_keeps_its_star() {
+        assert_eq!(comment_text("/* first\n * second */"), "first\nsecond ");
+        assert_eq!(comment_text("/** first\n * second */"), "* first\nsecond ");
+        assert_eq!(comment_text("/* * first */"), "* first ");
+    }
+
+    /// White space is the lexical one -- a space, a tab, a form feed --
+    /// and a NBSP or a U+3000 at the head of a line is part of the body.
+    #[test]
+    fn only_lexical_white_space_is_stripped() {
         assert_eq!(
-            comment_text("/* first\n\u{3000}wide\n  two\n    */"),
-            "first\n\u{3000}wide\n  two"
+            comment_text("/* first\n\u{3000}wide\n \t\u{c}two */"),
+            "first\n\u{3000}wide\ntwo "
         );
-        // a tab and four spaces share nothing, so neither is a margin
-        assert_eq!(comment_text("/* top\n\tA\n    B\n*/"), "top\n\tA\n    B");
-        // and when the body starts on the line under `/*`, that line has
-        // a margin like the rest: `\t` here, which leaves `B` indented
-        assert_eq!(comment_text("/*\n\t\tA\n\t  B\n*/"), "A\n  B");
+        assert_eq!(comment_text("/* x\n\u{a0} A */"), "x\n\u{a0} A ");
     }
 
     #[test]
-    fn what_follows_the_opening_delimiter_carries_no_margin() {
-        // `first` sits after `/*` and shares nothing with the lines
-        // under it, whether those are starred or merely indented
-        assert_eq!(comment_text("/* first\n * second */"), "first\nsecond");
-        assert_eq!(comment_text("/* first\n    second */"), "first\nsecond");
-    }
-
-    #[test]
-    fn one_line_and_nothing_at_all() {
-        assert_eq!(comment_text("/* said */"), "said");
+    fn nothing_at_all_and_a_body_not_yet_closed() {
         assert_eq!(comment_text("/**/"), "");
-        assert_eq!(comment_text("/*\n\n*/"), "");
+        assert_eq!(comment_text("/*  */"), "");
+        assert_eq!(comment_text("/*\n*/"), "");
         // an unterminated body is what a half-written file holds
         assert_eq!(comment_text("/* open"), "open");
     }
 
+    /// The three line terminators read alike, and come out as `\n`.
     #[test]
-    fn a_blank_line_inside_is_a_paragraph_break() {
+    fn a_line_ends_at_any_of_the_three_terminators() {
+        let written = "/*\r\n * first\r\n * second\r\n */";
+        assert_eq!(comment_text(written), "first\nsecond\n");
         assert_eq!(
-            comment_text("/*\n * first\n *\n * second\n */"),
-            "first\n\nsecond"
+            comment_text("/*\r * first\r * second\r */"),
+            "first\nsecond\n"
         );
     }
 }

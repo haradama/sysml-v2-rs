@@ -34,7 +34,7 @@ fn an_index_on_a_name_in_a_statement_counts_the_step() {
 /// is, owning nothing.
 #[test]
 fn an_empty_filter_is_a_membership_with_no_condition() {
-    let (model, roots) = build_model(&sysml_syntax::parse("package P { import Q::*[]; }"));
+    let (model, roots) = build_model(&sysml_syntax::parse("package P { private import Q::*[]; }"));
     let import = model.owned(roots[0])[0];
     let package = model.owned(import)[0];
     let filters: Vec<_> = model

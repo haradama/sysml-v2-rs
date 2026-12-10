@@ -1778,12 +1778,25 @@ impl Server {
                         let of = target(&mut ws, "internal")?;
                         sysml_diagram::interconnection_diagram(ws.model(), of)
                     }
-                    _ => sysml_diagram::definition_diagram(ws.model(), &roots),
+                    _ => {
+                        let imports: std::collections::HashMap<_, _> = roots
+                            .iter()
+                            .flat_map(|&root| ws.model().descendants(root))
+                            .filter(|&id| {
+                                ws.model().kind(id).is_a(sysml_model::ElementKind::Import)
+                            })
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .filter_map(|id| Some((id, ws.import_of(id)?)))
+                            .collect();
+                        sysml_diagram::definition_diagram_with_imports(ws.model(), &roots, &imports)
+                    }
                 };
                 if diagram.nodes.is_empty() {
                     return Err(match view {
                         "internal" => "it has no parts or connections to draw".to_string(),
-                        _ => "nothing to draw: there are no definitions here".to_string(),
+                        _ => "nothing to draw: there are no definitions or usages to box here"
+                            .to_string(),
                     });
                 }
                 // by the name each line is drawn with, so that a count
@@ -2229,26 +2242,8 @@ impl Server {
 
         // What only the resolver knows, gathered as `sysml export`
         // gathers it.
-        let mut extras = sysml_interchange::Extras::default();
+        let mut extras = crate::exchange::extras(&mut ws, |file| file < library_files);
         let ids: Vec<ElementId> = ws.model().ids().collect();
-        for &id in &ids {
-            let imported = ws.imported_members(id);
-            if !imported.is_empty() {
-                extras.imported.insert(id, imported);
-            }
-            let inheritable = ws.inheritable_imported_members(id);
-            if !inheritable.is_empty() {
-                extras.inheritable_imported.insert(id, inheritable);
-            }
-            if let Some(target) = ws.imported_alias(id).or_else(|| ws.import_of(id)) {
-                extras.import_targets.insert(id, target);
-            }
-        }
-        for file in 0..library_files {
-            for &root in ws.file_roots(file) {
-                extras.library.extend(ws.model().descendants(root));
-            }
-        }
         if !whole {
             extras.omitted = extras.library.clone();
         }
@@ -2417,17 +2412,8 @@ impl Server {
     }
 
     /// A document read into a model, with what it refers to in the
-    /// library and does not carry stood in for.
-    ///
-    /// A document `export_json` writes without the library names every
-    /// library element its model specializes, and every definition
-    /// specializes one; a page of a model server's elements names its
-    /// neighbours the same way. Read as it stands, either is refused as
-    /// naming what it does not carry. The library this server holds
-    /// computes the same `@id`s, so each one it knows is read as an
-    /// element standing for that library element -- named where it is
-    /// used, declared nowhere -- and only an `@id` nothing answers to is
-    /// refused.
+    /// library and does not carry stood in for: see
+    /// [`crate::exchange::read_document`].
     fn read_document(&mut self, bytes: &[u8]) -> Result<Document, String> {
         use sysml_interchange::ImportError;
         let refused = |why: ImportError| match why {
@@ -2439,127 +2425,12 @@ impl Server {
             ),
             why => format!("the document cannot be read: {why}"),
         };
-        match sysml_interchange::read_json(bytes) {
-            Ok((model, roots, objects)) => {
-                return Ok(Document {
-                    model,
-                    roots,
-                    objects,
-                    outside: Default::default(),
-                    library: Vec::new(),
-                })
-            }
+        match crate::exchange::read_document(bytes, &self.base, None) {
             Err(ImportError::UnknownReference(_)) => {}
-            Err(why) => return Err(refused(why)),
-        }
-        let mut document: Vec<Value> = serde_json::from_slice(bytes)
-            .map_err(|why| refused(ImportError::NotJson(why.to_string())))?;
-        let objects = document.len();
-        let declared: HashSet<String> = document
-            .iter()
-            .filter_map(|object| object["@id"].as_str().map(str::to_string))
-            .collect();
-        // The references a reader resolves: what each element says it
-        // owns, and the properties its metaclass stores. A derived one is
-        // not read back, and the library's are in every list of inherited
-        // members in great numbers.
-        let mut wanted: Vec<String> = Vec::new();
-        // and of those, the ones the model names rather than owns: the
-        // namespace a workspace hangs its files off owns the library's
-        // top level, and says so in every document
-        let mut named: HashSet<String> = HashSet::new();
-        for object in &document {
-            let kind = object["@type"]
-                .as_str()
-                .and_then(sysml_model::ElementKind::from_name);
-            for (key, value) in object.as_object().into_iter().flatten() {
-                let owns = matches!(
-                    key.as_str(),
-                    "ownedElement" | "ownedRelatedElement" | "ownedRelationship"
-                );
-                let read = owns
-                    || kind
-                        .and_then(|kind| kind.feature(key))
-                        .is_some_and(|meta| !meta.derived);
-                if !read {
-                    continue;
-                }
-                let referred = match value {
-                    Value::Array(all) => all.iter().collect(),
-                    one => vec![one],
-                };
-                for id in referred.iter().filter_map(|it| it["@id"].as_str()) {
-                    if !declared.contains(id) {
-                        wanted.push(id.to_string());
-                        if !owns {
-                            named.insert(id.to_string());
-                        }
-                    }
-                }
-            }
+            read => return read.map_err(refused),
         }
         let published = self.published();
-        let mut outside: std::collections::HashMap<String, ElementId> = Default::default();
-        let base = self.base.model();
-        let stand_in = |document: &mut Vec<Value>,
-                        outside: &mut std::collections::HashMap<String, ElementId>,
-                        id: &str|
-         -> bool {
-            if outside.contains_key(id) {
-                return true;
-            }
-            let Some(&elem) = published.get(id) else {
-                return false;
-            };
-            document.push(json!({
-                "@type": base.kind(elem).name(),
-                "@id": id,
-                "declaredName": id,
-            }));
-            outside.insert(id.to_string(), elem);
-            true
-        };
-        for id in &wanted {
-            stand_in(&mut document, &mut outside, id);
-        }
-        // and whatever the reader turns out to resolve besides, one at a
-        // time: the handful of derived properties it does read back
-        let (model, roots) = loop {
-            match sysml_interchange::from_json(&Value::Array(document.clone())) {
-                Ok(read) => break read,
-                Err(ImportError::UnknownReference(id))
-                    if outside.len() < STOOD_IN && stand_in(&mut document, &mut outside, &id) =>
-                {
-                    named.insert(id);
-                }
-                Err(why) => return Err(refused(why)),
-            }
-        };
-        let mut library: Vec<String> = Vec::new();
-        let outside: std::collections::HashMap<ElementId, String> = model
-            .ids()
-            .filter_map(|id| {
-                let uuid = model.name(id)?;
-                let stood_for = *outside.get(uuid)?;
-                let name = qualified(&self.base, stood_for);
-                if named.contains(uuid) {
-                    library.push(name.clone());
-                }
-                Some((id, name))
-            })
-            .collect();
-        library.sort();
-        library.dedup();
-        Ok(Document {
-            library,
-            roots: roots
-                .into_iter()
-                .filter(|root| !outside.contains_key(root))
-                .collect(),
-            model,
-            objects,
-            outside,
-        })
+        crate::exchange::read_document(bytes, &self.base, Some(&published)).map_err(refused)
     }
 
     /// Every `@id` the library publishes, and what it names: an element,
@@ -2569,10 +2440,21 @@ impl Server {
         if let Some(published) = &self.published {
             return published.clone();
         }
-        let (uuids, bridges) = sysml_interchange::published_uuids(
-            self.base.model(),
-            &sysml_interchange::Extras::default(),
-        );
+        // Of the library as `export_json` writes it: what is implied is
+        // part of what names an element -- a result parameter is called
+        // `result` by the redefinition nobody wrote -- and where each
+        // relationship was written is part of the path of an unnamed one.
+        let mut ws = match &self.exporting {
+            Some(ws) => ws.clone(),
+            None => {
+                let mut ws = self.base.clone();
+                ws.materialize_implied();
+                self.exporting = Some(ws.clone());
+                ws
+            }
+        };
+        let extras = crate::exchange::extras(&mut ws, |_| true);
+        let (uuids, bridges) = sysml_interchange::published_uuids(ws.model(), &extras);
         let published: std::collections::HashMap<String, ElementId> = bridges
             .into_iter()
             .chain(uuids)
@@ -3143,24 +3025,7 @@ const PROMPTS: [Prompt; 4] = [
     },
 ];
 
-/// A document read back.
-struct Document {
-    model: sysml_model::Model,
-    /// What nothing in it owns, short of what stands in for the library.
-    roots: Vec<ElementId>,
-    /// How many objects the document held.
-    objects: usize,
-    /// The elements that stand for library elements it names and does not
-    /// carry, each with the library's name for it.
-    outside: std::collections::HashMap<ElementId, String>,
-    /// The library's names for those the model refers to, rather than
-    /// only owns through the namespace at the top of the document.
-    library: Vec<String>,
-}
-
-/// How many library elements a document may name without carrying before
-/// it is read as the model server's business rather than this one's.
-const STOOD_IN: usize = 10_000;
+use crate::exchange::Document;
 
 /// How large a document `export_json` answers by default, as `sysml
 /// export` writes it. Every element carries every property its metaclass
@@ -3371,7 +3236,14 @@ fn edges(ws: &Workspace, open: &[usize]) -> Vec<Edge> {
             })
         };
         let kind = model.kind(elem).name();
-        if let Some(V::Ref(requirement)) = model.maybe(elem, "satisfiedRequirement") {
+        // `satisfy requirement r : R by p;` declares the requirement it
+        // satisfies, which is itself; what it traces to is what types it
+        let satisfied = match model.maybe(elem, "satisfiedRequirement") {
+            Some(V::Ref(itself)) if *itself == elem => model.type_of(elem),
+            Some(V::Ref(requirement)) => Some(*requirement),
+            _ => None,
+        };
+        if let Some(requirement) = satisfied.as_ref() {
             let by = match model.maybe(elem, "satisfyingFeature") {
                 Some(V::Ref(by)) => *by,
                 _ => named_owner(model, elem),
@@ -3511,6 +3383,23 @@ fn element_named(ws: &mut Workspace, open: &[usize], name: &str) -> Result<Eleme
                     == sysml_syntax::split_qualified(name)
         })
         .collect();
+    // the one that declares the short name, over those that answer to it
+    // only through what they refer to: `verify fast;` is an `<R-1>` by
+    // `namingFeature()`, and it is `fast` a trace matrix means
+    let declaring: Vec<ElementId> = found
+        .iter()
+        .copied()
+        .filter(|&elem| {
+            ws.model()
+                .maybe(elem, "declaredShortName")
+                .and_then(sysml_model::Value::as_str)
+                == Some(short)
+        })
+        .collect();
+    let found = match declaring.len() {
+        1 => declaring,
+        _ => found,
+    };
     match found[..] {
         [one] => Ok(one),
         [] => Err(format!(

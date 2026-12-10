@@ -145,7 +145,14 @@ const OWNED_MEMBER: [&str; 14] = [
 /// imply, marking the relationship and the element that has one. So a
 /// relationship carrying neither is one nothing implied, which is what
 /// the metamodel declares the default to be.
-const WRITTEN_FLAGS: [&str; 2] = ["isImplied", "isImpliedIncluded"];
+///
+/// `isDefault` and `isInitial` are the builder's and are written the
+/// same way: `FeatureValue = ( '=' | isInitial ?= ':=' | isDefault ?=
+/// 'default' ( '=' | isInitial ?= ':=' )? )`, each set where the token
+/// is and left alone where it is not. Read as not built, no value was
+/// ever known not to be a default, and
+/// `validateFeatureValueOverriding` was answered of nothing.
+const WRITTEN_FLAGS: [&str; 4] = ["isImplied", "isImpliedIncluded", "isDefault", "isInitial"];
 
 /// Where the specification's own OCL names something it does not declare,
 /// and what it plainly means.
@@ -183,12 +190,19 @@ const WRITTEN_FLAGS: [&str; 2] = ["isImplied", "isImpliedIncluded"];
 /// are two manglings of `featureMembership`; `Feature::modelLevelEvaluable`
 /// calls `isOclKindOf`.
 ///
+/// `ControlNode::multiplicityHasBounds` calls `allSuperTypes()` of a
+/// multiplicity that is no range, and the operation `Type` declares is
+/// `allSupertypes()`. It is the branch an end's multiplicity takes: the
+/// one SysML gives an end unwritten has no bounds of its own and subsets
+/// `Base::exactlyOne`, which is where the bounds are.
+///
 /// This is not the same as [`MISWRITTEN`]: those say something other than
 /// the constraint's own words, and running them would report a sound model
 /// as violating. Each of these is read as meant where the body calls it,
 /// which is the only place a name belonging to nothing can appear.
-const MISSPELLED: [(&str, &str); 13] = [
+const MISSPELLED: [(&str, &str); 14] = [
     ("excludedType", "excludedTypes"),
+    ("allSuperTypes", "allSupertypes"),
     ("referencedFeaureTarget", "referencedFeatureTarget"),
     ("oclisKindOf", "oclIsKindOf"),
     ("exist", "exists"),
@@ -262,12 +276,10 @@ const MISNAMED: [(&str, &str); 6] = [
 /// until the pilot implementation said which: `checkFeature` writes `if
 /// (f.isEnd && f.direction !== null) error(...)`, which is `implies`.
 ///
-/// Closing what is open only helps where the body can then be answered.
-/// `Type::multiplicities` is left out for that reason: closed, it parses,
-/// and `validateFeatureEndMultiplicity` reports violations
-/// of a sound corpus, because the `allSuperTypes()` and `hasBounds(1, 1)`
-/// it goes on to call answer nothing and an `exists` over nothing is
-/// `false`.
+/// `Type::multiplicities` closes its `closure(` after the `else` of the
+/// `if` inside it. It is not mended here: the operation is answered
+/// natively, by the walk its words describe -- see the `multiplicities`
+/// arm of `Scope::operation` and [`NARROWED`].
 const UNCLOSED: [(&str, &str, &str); 5] = [
     (
         "validateFeatureEndNoDirection",
@@ -303,8 +315,8 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
     ),
 ];
 
-/// Constraints whose OCL reads, and reads one end of a relationship where
-/// the words beside it name the other -- with the end the words name.
+/// Constraints whose OCL reads, and says something other than the words
+/// beside it -- with what the words say.
 ///
 /// "A variation `Definition` may not specialize any other variation
 /// `Definition`", and the OCL asks it of `ownedSpecialization.specific`:
@@ -313,7 +325,88 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// type specializes is the `general` end, and that is all there is to
 /// mend: `enum def F :> E;`, one enumeration extending another, went
 /// unreported.
-const MISREAD: [(&str, &str, &str); 2] = [
+///
+/// `validateFeatureIsVariable` asks whether the owning type
+/// `specializes('Occurrences::Occurrence')`. `Type::specializes` takes a
+/// type and this hands it a name; the operation that takes a name is
+/// `specializesFromLibrary`, which the derivation of `mayTimeVary` writes
+/// of the same library class in the same file. Unmended, no variable
+/// feature could answer, and `datatype D { var feature v; }` passed.
+///
+/// `validateClassSpecialization` -- "a Class must not specialize a
+/// DataType and it can only specialize an Association if it is also
+/// itself a kind of Association" -- is written `A and B implies C`,
+/// which OCL reads as `(A and B) implies C`: a class that does
+/// specialize a data type makes the left side false and the whole true.
+/// The sentence is `A and (B implies C)`, written here with the `or`
+/// that `not B implies C` is.
+///
+/// `validateMetadataFeatureBody` runs four conditions together -- no
+/// declared name, no declared short name, a value that is model-level
+/// evaluable where there is one, and exactly one redefined feature --
+/// with a single `implies` in the middle, so the two names are part of
+/// what is implied *from* and a feature that declares one is held to
+/// nothing. "Each ownedFeature of a MetadataFeature must have no
+/// declared name, redefine a single Feature, [and] either have no
+/// featureValue or a featureValue with a value Expression that is
+/// model-level evaluable": only the value is conditional, and "no
+/// value, or one that is evaluable" is how it is written here.
+///
+/// `validateTransitionFeatureMembershipGuardExpression` -- "its
+/// transitionFeature must be a kind of Expression whose result is a
+/// Boolean value" -- binds `guard : Expression` to
+/// `transitionFeature.oclIsKindOf(Expression)`, a truth value, where the
+/// cast `oclAsType` is meant; nothing after it could be read of a truth
+/// value, and `transition first a if 1 then b;` passed. It then holds
+/// the result to owning a multiplicity of `1..1`, which no expression
+/// the notation writes owns and the words do not ask for. What the
+/// words ask is the first of its three conjuncts, and that one is asked
+/// of the expression rather than of a `result` feature an operator
+/// expression is not built with: see
+/// [`Scope::result_specializes`], which answers the way the pilot
+/// implementation's `isBoolean` does.
+///
+/// `validateElementFilterMembershipConditionIsBoolean` -- "the result
+/// parameter of the condition Expression must directly or indirectly
+/// specialize ScalarValues::Boolean" -- is the same question, and read
+/// off the result feature it is false of `filter @Safety | @Security;`
+/// in the published examples: the operator table maps `|` to
+/// `DataFunctions::'|'`, which returns a `DataValue`. The pilot says so
+/// in as many words -- "Non-conditional 'Boolean' operations in
+/// DataFunctions actually have result DataValue" -- and infers the
+/// boolean from the operands, which is what is done here.
+///
+/// `validateInvocationExpressionParameterRedefinition` -- "each input
+/// parameter of an InvocationExpression must redefine exactly one input
+/// parameter of the instantiatedType" -- asks it of `input`, which is
+/// every input the expression has: the ones it inherits from the
+/// function as well as the ones it was handed. `-x` is typed by
+/// `DataFunctions::'-'`, which takes two, and is handed one; the `y` it
+/// inherits is itself a parameter of the function and redefines none,
+/// so the rule is false of every operator written with fewer operands
+/// than its function has -- `-x`, `x istype T`, `as T` -- once the
+/// typing the standard implies is in the model. The parameters *of the
+/// expression* are the ones it owns.
+const MISREAD: [(&str, &str, &str); 8] = [
+    (
+        "validateInvocationExpressionParameterRedefinition",
+        "input->forAll(inp |",
+        "input->select(inp | inp.owningType = self)->forAll(inp |",
+    ),
+    (
+        "validateElementFilterMembershipConditionIsBoolean",
+        "condition.result.specializesFromLibrary(",
+        "condition.resultSpecializesFromLibrary(",
+    ),
+    (
+        "validateTransitionFeatureMembershipGuardExpression",
+        "let guard : Expression = transitionFeature.oclIsKindOf(Expression) in\n    \
+         guard.result.specializesFromLibrary('ScalarValues::Boolean') and\n    \
+         guard.result.multiplicity <> null and\n    \
+         guard.result.multiplicity.hasBounds(1,1)",
+        "let guard : Expression = transitionFeature.oclAsType(Expression) in\n    \
+         guard.resultSpecializesFromLibrary('ScalarValues::Boolean')",
+    ),
     (
         "validateDefinitionVariationSpecialization",
         "ownedSpecialization.specific",
@@ -324,7 +417,62 @@ const MISREAD: [(&str, &str, &str); 2] = [
         "ownedSpecialization.specific",
         "ownedSpecialization.general",
     ),
+    (
+        "validateFeatureIsVariable",
+        "owningType.specializes('Occurrences::Occurrence')",
+        "owningType.specializesFromLibrary('Occurrences::Occurrence')",
+    ),
+    (
+        "validateClassSpecialization",
+        "and\nnot oclIsKindOf(Association) implies\n    ownedSpecialization.general->\n        \
+         forAll(not oclIsKindOf(Association))",
+        "and\n(oclIsKindOf(Association) or\n    ownedSpecialization.general->\n        \
+         forAll(not oclIsKindOf(Association)))",
+    ),
+    (
+        "validateMetadataFeatureBody",
+        "f.valuation <> null implies f.valuation.value.isModelLevelEvaluable and",
+        "(f.valuation = null or f.valuation.value.isModelLevelEvaluable) and",
+    ),
 ];
+
+/// A constraint asked of less than it is written of, because the
+/// specification's own models break the rest of it.
+///
+/// `validateFeatureEndMultiplicity` -- "if a Feature has isEnd = true,
+/// then it must have multiplicity 1..1" -- is `isEnd implies
+/// multiplicities().allSuperTypes()->flatten()->
+/// selectByKind(MultiplicityRange)->exists(hasBounds(1,1))`:
+/// the end's own multiplicity, or where it declares none the nearest
+/// ones of what it specializes, and one of those must be a range of
+/// exactly one or specialize such a range. (`allSuperTypes` is
+/// `allSupertypes`, and is in [`MISSPELLED`].)
+///
+/// A binary end meets it without writing anything, through the end it
+/// redefines: `Links::BinaryLink::source : Anything[1]`. An end of a
+/// connection of three or more redefines nothing that is counted, and
+/// what it does specialize is counted otherwise -- `Links::Link::
+/// participant [2..*]`, or the `causes [*]`, `effects [*]`,
+/// `originalRequirements [*]` and `derivedRequirements [*]` that
+/// `#cause`, `#effect`, `#original` and `#derive` make it subset. Read
+/// as written, the rule is false of 26 ends in five files of the
+/// published examples (`CauseAndEffectExample`, `MedicalDeviceFailure`,
+/// `RequirementDerivationExample`, `VehicleRequirementDerivation`,
+/// `ConnectionTest`), every one of them an end of such a connection
+/// that writes no multiplicity. The pilot implementation walks the same
+/// way (`TypeUtil.getMultiplicitiesOf`) and says it as a warning, the
+/// only constraint of `checkFeature` it does not make an error.
+///
+/// So the rule is asked of an end that declares a multiplicity of its
+/// own, where the OCL reads nothing else and the answer is not in
+/// doubt: `end feature e : C [2];` is reported. An end that only
+/// inherits its count is left unasked. Taking the entry out asks the
+/// constraint as it is written.
+const NARROWED: [(&str, &str, &str); 1] = [(
+    "validateFeatureEndMultiplicity",
+    "isEnd implies",
+    "isEnd and multiplicity <> null implies",
+)];
 
 /// The specification's OCL for one of its rules, with what it leaves
 /// open closed and what it misreads read as its words say.
@@ -332,6 +480,7 @@ fn closed(name: &str, ocl: &'static str) -> std::borrow::Cow<'static, str> {
     match UNCLOSED
         .iter()
         .chain(MISREAD.iter())
+        .chain(NARROWED.iter())
         .find(|(rule, _, _)| *rule == name)
     {
         Some((_, written, meant)) => ocl.replace(written, meant).into(),
@@ -408,29 +557,15 @@ fn closed(name: &str, ocl: &'static str) -> std::borrow::Cow<'static, str> {
 /// validateMultiplicityBoundResults OCL from KERML-199" and asks instead
 /// whether the bound evaluates to an integer.
 ///
-/// `validateElementFilterMembershipConditionIsBoolean` holds a filter's
-/// condition to coming to a boolean, and the operator table maps `|` to
-/// `DataFunctions::'|'`, which returns a `DataValue`. One of the corpus's
-/// eighteen filters is written that way -- `filter @Safety | @Security;`.
-/// The pilot says so in as many words -- "Non-conditional 'Boolean'
-/// operations in DataFunctions actually have result DataValue" -- and
-/// infers what the specification does not state.
-///
 /// Running any of these would report a violation of a sound model, so what
 /// they are is said instead. The two the OCL subset cannot parse are
 /// pinned in `ocl.rs` alongside.
-const MISWRITTEN: [(&str, &str); 6] = [
+const MISWRITTEN: [(&str, &str); 5] = [
     (
         "validateMultiplicityRangeBoundResultTypes",
         "a bound written as a name comes to whatever that name is typed by, and the notation \
          types none of them; the pilot implementation does not run this OCL either, against \
          KERML-199",
-    ),
-    (
-        "validateElementFilterMembershipConditionIsBoolean",
-        "the specification's own operator table maps `|` to `DataFunctions::'|'`, which returns \
-         a data value rather than a boolean; the pilot implementation infers the boolean the \
-         specification does not state",
     ),
     (
         "validateSubsettingFeaturingTypes",
@@ -889,8 +1024,16 @@ impl Workspace {
         }
         let inherited = self.named_memberships(inherited);
         candidates.extend(inherited.iter().map(|&(_, member, _)| member));
-        for (_, member, names) in inherited {
+        for (inherited, member, names) in inherited {
             if !members.insert(member) {
+                continue;
+            }
+            // as of an owned member above: the `effect` the builder names
+            // a transition's inline `do send s to p` is inherited by
+            // whatever specializes the transition -- the result of an
+            // expression that refers to it, `T.s.x` -- and stands beside
+            // the library's `effect` there under a name nobody wrote
+            if !self.source.contains_key(&inherited) {
                 continue;
             }
             let kind = self.model().kind(member);
@@ -1355,6 +1498,10 @@ impl Scope<'_> {
                     // either one thing or several
                     match self.navigate(&item.clone(), name) {
                         Val::Set(more) | Val::Bag(more) => out.extend(more),
+                        // and nothing at all where this one has no
+                        // such thing: a feature with no value adds no
+                        // valuation to the valuations of several
+                        Val::Null => {}
                         one => out.push(one),
                     }
                 }
@@ -1446,6 +1593,21 @@ impl Scope<'_> {
                             _ => Val::Str("requirement".to_string()),
                         }
                     }
+                    // `EntryActionMember : StateSubactionMembership =
+                    // MemberPrefix kind = 'entry' ...`, and the same of
+                    // `do` and `exit`: the keyword is the kind, and it
+                    // is what made the member this membership at all.
+                    // `isUnique(kind)` was asked of something said to
+                    // be written nowhere, so two `entry` actions in one
+                    // state passed.
+                    ElementKind::StateSubactionMembership => Val::Str(
+                        match model.member_role(member) {
+                            Some(Role::Entry) => "entry",
+                            Some(Role::Do) => "do",
+                            _ => "exit",
+                        }
+                        .to_string(),
+                    ),
                     kind => Val::Unknown(format!(
                         "`kind` of a `{}`, which the notation writes nowhere",
                         kind.name()
@@ -1762,6 +1924,36 @@ impl Scope<'_> {
                     .collect(),
             );
         }
+        // What a transition runs from and to. The metamodel reads the
+        // first off a membership the transition holds beside its
+        // features -- `sourceFeature()`, "the first ownedMembership that
+        // is not a FeatureMembership" -- and the second off the
+        // succession it owns. This model keeps both where the succession
+        // keeps them, as the two things it relates, so that is where
+        // both are read: derived as written, `source` was null of every
+        // transition there is, and a constraint that begins `source <>
+        // null and ...` held of all of them.
+        if matches!(name, "source" | "target") && model.kind(elem) == ElementKind::TransitionUsage {
+            return transition_end(model, elem, name == "source").map_or(Val::Null, Val::Elem);
+        }
+        // And the same the other way about: the transitions that leave
+        // an action and the ones that arrive at it. Each is an end the
+        // association owns -- `A_source_outgoingTransition` -- so no
+        // metaclass declares it, and
+        // `validateStateUsageParallelSubactions` asks for both.
+        if matches!(name, "incomingTransition" | "outgoingTransition")
+            && model.kind(elem).is_a(ElementKind::ActionUsage)
+        {
+            let leaves = name == "outgoingTransition";
+            return Val::Set(
+                model
+                    .ids()
+                    .filter(|&it| model.kind(it) == ElementKind::TransitionUsage)
+                    .filter(|&it| transition_end(model, it, leaves) == Some(elem))
+                    .map(Val::Elem)
+                    .collect(),
+            );
+        }
         // A property no metaclass declares, because the association
         // that has it owns the end: `Feature::typing` is "the
         // FeatureTypings for which a certain Feature is the
@@ -1771,6 +1963,15 @@ impl Scope<'_> {
         if let Some(&(end, ..)) = REVERSE_ENDS.iter().find(|(end, ..)| *end == name) {
             let found: Vec<ElementId> =
                 self.ws.reverse_ends(index_reverse_ends, end, elem).to_vec();
+            // `A_valuation_featureWithValue` gives a feature at most one
+            // valuation, and the constraints read it as the one thing it
+            // is: `f.valuation <> null implies
+            // f.valuation.value.isModelLevelEvaluable`. Answered as a
+            // collection, it was never null and what it led to was never
+            // a truth value.
+            if ONE_AT_MOST.contains(&end) {
+                return found.first().map_or(Val::Null, |&it| Val::Elem(it));
+            }
             return Val::Set(found.into_iter().map(Val::Elem).collect());
         }
         // "The Types that feature this Feature". The metamodel derives
@@ -1784,20 +1985,15 @@ impl Scope<'_> {
             return Val::Set(them.into_iter().map(Val::Elem).collect());
         }
         // `FlowDefinition::flowEnd` is declared derived and derived
-        // nowhere. KerML states the same property of a `Flow` --
-        // "the connectorEnds of this Flow that are FlowEnds" -- and a
-        // definition is an association rather than a connector, so
-        // what stands for its connector ends is the ends it owns.
+        // nowhere, and what it comes to is in the declaration: it
+        // redefines `Association::associationEnd`, "the Usages that
+        // define the things related by the FlowDefinition". Read as the
+        // `FlowEnd`s a definition owns -- KerML's reading of a `Flow`,
+        // which is a connector -- it was empty of every definition
+        // written `end a; end b; end c;`, and "may not have more than
+        // two" held of all of them.
         if name == "flowEnd" && model.kind(elem).is_a(ElementKind::FlowDefinition) {
-            return Val::Set(
-                model
-                    .owned(elem)
-                    .iter()
-                    .copied()
-                    .filter(|&it| model.kind(it).is_a(ElementKind::FlowEnd))
-                    .map(Val::Elem)
-                    .collect(),
-            );
+            return self.property(elem, "associationEnd");
         }
         // Every membership in a namespace: the containments it keeps
         // and what its imports bring in. The metamodel derives it as a
@@ -1862,6 +2058,30 @@ impl Scope<'_> {
             let visibility = model.member_visibility(elem).unwrap_or(unwritten);
             return Val::Str(visibility.keyword().to_string());
         }
+        // `Usage::mayTimeVary` redefines `Feature::isVariable`, and
+        // `deriveUsageMayTimeVary` says what it is: a usage may vary over
+        // time where what owns it is an occurrence, whatever the text
+        // wrote. So nothing held answers for either name -- `:=` makes
+        // no usage variable, and `validateFeatureValueIsInitial` is how
+        // an initial value on one that cannot vary is reported.
+        let of_a_usage = model.kind(elem).is_a(ElementKind::Usage);
+        let unsaid_of_an_end =
+            of_a_usage && model.flag(elem, "isEnd") && !model.flag(elem, "isConstant");
+        if matches!(name, "isVariable" | "mayTimeVary") && of_a_usage {
+            return self.may_time_vary(elem);
+        }
+        // "A Usage parsed with isEnd = true for which mayTimeVary = true
+        // must also have isConstant set to true, even though this is not
+        // explicitly notated in the textual notation" -- the note the
+        // grammar puts under `ValuePart`. So the end of a connection is
+        // constant without saying so, and the end of a binding, which
+        // may not vary, is not.
+        if name == "isConstant" && unsaid_of_an_end {
+            if let Val::Bool(true) = self.may_time_vary(elem) {
+                return Val::Bool(true);
+            }
+        }
+        let model = self.ws.model();
         // A property that redefines another is the one a model holds:
         // `Subsetting::subsettedFeature` redefines `Specialization::general`, and
         // a constraint written of the general one asks about the same thing.
@@ -1911,6 +2131,12 @@ impl Scope<'_> {
             // and states no default, so nothing written is the model
             // saying it is null rather than the model being silent.
             None if name == "direction" && model.kind(elem).feature(name).is_some() => Val::Null,
+            // A name is the same: `Identification = ( '<'
+            // declaredShortName = NAME '>' )? ( declaredName = NAME )?`,
+            // read off every declaration there is, and an element
+            // written without one has none. Said to be not built, "must
+            // have no declared name" could be answered of nothing.
+            None if matches!(name, "declaredName" | "declaredShortName") => Val::Null,
             None => match self.derive(elem, name) {
                 Some(value) => value,
                 // A property the metaclass does not declare at all is not one this model
@@ -1946,6 +2172,61 @@ impl Scope<'_> {
             .into_iter()
             .map(|(owner, member)| Val::Membership { owner, member })
             .collect()
+    }
+
+    /// `deriveUsageMayTimeVary`, of one usage:
+    ///
+    /// ```text
+    /// mayTimeVary =
+    ///     owningType <> null and
+    ///     owningType.specializesFromLibrary('Occurrences::Occurrence') and
+    ///     not (
+    ///         isPortion or
+    ///         specializesFromLibrary('Links::SelfLink') or
+    ///         specializesFromLibrary('Occurrences::HappensLink') or
+    ///         isComposite and specializesFromLibrary('Actions::Action')
+    ///     )
+    /// ```
+    ///
+    /// Read in two halves, because of `isComposite`: the builder says it
+    /// of every usage a declaration can make composite, and a usage that
+    /// holds nothing for it is one stood up as a parameter or an end,
+    /// which is referential. Asked through the derivation as written,
+    /// "not built" there left every constraint about a variable feature
+    /// answered only in part.
+    fn may_time_vary(&mut self, usage: ElementId) -> Val {
+        static HALVES: OnceLock<(Expr, Expr)> = OnceLock::new();
+        let (varies, acts) = HALVES.get_or_init(|| {
+            let read = |ocl| ocl::parse(ocl).expect("written here, in what this reads");
+            (
+                read(
+                    "owningType <> null and \
+                     owningType.specializesFromLibrary('Occurrences::Occurrence') and \
+                     not (isPortion or specializesFromLibrary('Links::SelfLink') or \
+                     specializesFromLibrary('Occurrences::HappensLink'))",
+                ),
+                read("specializesFromLibrary('Actions::Action')"),
+            )
+        });
+        if self.depth >= DEPTH {
+            return Val::Unknown("`mayTimeVary` is derived too deep to follow".to_string());
+        }
+        let composite = self.ws.model().flag(usage, "isComposite");
+        let mut scope = Scope {
+            ws: self.ws,
+            bound: HashMap::new(),
+            self_: Val::Elem(usage),
+            implicit: None,
+            depth: self.depth + 1,
+            present: self.present,
+        };
+        match scope.eval(varies) {
+            Val::Bool(true) if composite => match scope.eval(acts) {
+                Val::Bool(acts) => Val::Bool(!acts),
+                other => other,
+            },
+            other => other,
+        }
     }
 
     /// A derived property, worked out the way the specification says.
@@ -2418,6 +2699,45 @@ impl Scope<'_> {
                      standard implies",
                 ),
             },
+            // `result.specializesFromLibrary(...)` asked of the
+            // expression: see `result_specializes`. No metaclass has an
+            // operation of this name; it is what [`MISREAD`] writes
+            // where the specification reads a result feature that an
+            // expression of this model need not own.
+            "resultSpecializesFromLibrary" => {
+                let (Val::Elem(elem), Val::Str(qualified)) = (target, self.argument(args)) else {
+                    return unknown_from(
+                        target,
+                        "the result of something that is not an expression",
+                    );
+                };
+                let Some(up) = self.global(&qualified) else {
+                    return Val::Unknown(format!("`{qualified}` is not in this workspace"));
+                };
+                match self.result_specializes(*elem, up) {
+                    Some(answer) => Val::Bool(answer),
+                    None => Val::Unknown(format!(
+                        "what a `{}` comes to is not worked out",
+                        self.ws.model().kind(*elem).name()
+                    )),
+                }
+            }
+            // `Type::multiplicities()`: the type's own multiplicity, or
+            // those of the nearest types it specializes that have one.
+            // The metamodel's body closes its `closure(` after the
+            // `else` of the `if` inside it and cannot be read; what it
+            // says is plain, and is how the pilot implementation walks
+            // it (`TypeUtil.getMultiplicitiesOf`): a general type that
+            // has a multiplicity answers with it and is not looked past.
+            "multiplicities" => match target {
+                Val::Elem(elem) => {
+                    let mut seen = Vec::new();
+                    let mut found = Vec::new();
+                    self.multiplicities(*elem, &mut seen, &mut found);
+                    Val::Set(found.into_iter().map(Val::Elem).collect())
+                }
+                other => unknown_from(other, "`multiplicities()` of something that is not a type"),
+            },
             // The abstract syntax defines its own operations in OCL
             // beside its constraints, so what one answers is what the
             // specification says it answers.
@@ -2470,6 +2790,213 @@ impl Scope<'_> {
             present: self.present,
         };
         Some(scope.eval(&defined.body))
+    }
+
+    /// Whether what an expression comes to is a value of the library
+    /// type `of`, where that can be said without evaluating it.
+    ///
+    /// The specification asks it of `result`: a literal's is typed by
+    /// the scalar type of its kind, a feature reference's subsets its
+    /// referent (`checkFeatureReferenceExpressionResultSpecialization`),
+    /// and an operator's redefines the result of the function the symbol
+    /// names. `DataFunctions::'not'`, `xor`, `&` and `|` return a
+    /// `DataValue` -- the functions that return a `Boolean` specialize
+    /// them, and nothing selects those -- so, as the pilot implementation
+    /// does ("this infers that they are actually BooleanFunctions if
+    /// their arguments are Boolean"), one of the four is what its
+    /// operands all are. An arithmetic operator over anything is not a
+    /// truth value. Every other shape -- a conditional, an index, a
+    /// chain, an invocation whose function does not say -- is left
+    /// unanswered rather than called wrong.
+    ///
+    /// An expression that only holds another as its result -- the body
+    /// `{ e }`, or a guard built as a wrapper around what was written --
+    /// comes to what that one comes to.
+    fn result_specializes(&mut self, expr: ElementId, of: ElementId) -> Option<bool> {
+        let model = self.ws.model();
+        let kind = model.kind(expr);
+        let literal = match kind {
+            ElementKind::LiteralBoolean => Some("ScalarValues::Boolean"),
+            ElementKind::LiteralInteger => Some("ScalarValues::Integer"),
+            ElementKind::LiteralRational => Some("ScalarValues::Rational"),
+            ElementKind::LiteralString => Some("ScalarValues::String"),
+            ElementKind::LiteralInfinity => Some("ScalarValues::Positive"),
+            _ => None,
+        };
+        if let Some(named) = literal {
+            let typed = self.global(named)?;
+            return Some(self.specializes(typed, of));
+        }
+        if kind.is_a(ElementKind::FeatureReferenceExpression) {
+            let referent = match model.maybe(expr, "referent") {
+                Some(Value::Ref(it)) => Some(*it),
+                _ => model.owned(expr).iter().find_map(|&child| {
+                    match (model.kind(child), model.maybe(child, "memberElement")) {
+                        (ElementKind::Membership, Some(Value::Ref(it))) => Some(*it),
+                        _ => None,
+                    }
+                }),
+            }?;
+            // a reference to an expression comes to what that one
+            // evaluates to, which is not what it specializes
+            if model.kind(referent).is_a(ElementKind::Expression) {
+                return None;
+            }
+            return Some(self.specializes(referent, of));
+        }
+        // `q.ok` comes to what it chains to: the result of a
+        // `FeatureChainExpression` specializes its `targetFeature`
+        // (`checkFeatureChainExpressionResultSpecialization`).
+        if kind == ElementKind::FeatureChainExpression {
+            let target = sysml_model::referent_of(model, expr)?;
+            if model.kind(target).is_a(ElementKind::Expression) {
+                return None;
+            }
+            return Some(self.specializes(target, of));
+        }
+        if let Some(operator) = self.written_operator(&Val::Elem(expr)) {
+            let returned = crate::invoked_function(&operator)
+                .and_then(|named| self.global(named))
+                .and_then(|function| self.returned_by(function));
+            if returned.is_some_and(|it| self.specializes(it, of)) {
+                return Some(true);
+            }
+            return match operator.as_str() {
+                "not" | "xor" | "&" | "|" => {
+                    let operands = self.operands(expr);
+                    // an operator with nothing under it is one this
+                    // model did not build as a tree
+                    let mut all = (!operands.is_empty()).then_some(true);
+                    for operand in operands {
+                        match self.result_specializes(operand, of) {
+                            Some(false) => return Some(false),
+                            Some(true) => {}
+                            None => all = None,
+                        }
+                    }
+                    all
+                }
+                "+" | "-" | "*" | "/" | "%" | "^" | "**" | ".." => Some(false),
+                _ => None,
+            };
+        }
+        if kind.is_a(ElementKind::InvocationExpression) {
+            // an invocation is typed by what it invokes, and comes to
+            // what that returns; said only where it says yes, since a
+            // result declared without a type may be anything
+            //
+            // What it invokes is named by the membership it owns --
+            // `InvocationExpression = ownedRelationship += InstantiatedType
+            // Member ArgumentList` -- and is what it is typed by once the
+            // typing the standard implies is written.
+            let mut queue = self.ws.supertypes(expr);
+            let model = self.ws.model();
+            queue.extend(model.types_of(expr));
+            queue.extend(model.owned(expr).iter().filter_map(|&child| {
+                match (model.kind(child), model.maybe(child, "memberElement")) {
+                    (ElementKind::Membership, Some(Value::Ref(it))) => Some(*it),
+                    _ => None,
+                }
+            }));
+            let mut seen = vec![expr];
+            while let Some(up) = queue.pop() {
+                if seen.contains(&up) {
+                    continue;
+                }
+                seen.push(up);
+                if let Some(returned) = self.returned_by(up) {
+                    return self.specializes(returned, of).then_some(true);
+                }
+                queue.extend(self.ws.supertypes(up));
+            }
+            return None;
+        }
+        if kind == ElementKind::Expression {
+            let inner: Vec<ElementId> = self.operands(expr);
+            if let [inner] = inner[..] {
+                return self.result_specializes(inner, of);
+            }
+        }
+        None
+    }
+
+    /// The result parameter a function, or anything else that returns,
+    /// declares.
+    fn returned_by(&self, function: ElementId) -> Option<ElementId> {
+        let model = self.ws.model();
+        model.owned(function).iter().copied().find(|&child| {
+            !is_bare_relationship(model.kind(child))
+                && sysml_model::membership_kind(model, child)
+                    == ElementKind::ReturnParameterMembership
+        })
+    }
+
+    /// The expressions an expression is of: each one it owns, and each
+    /// one a parameter it owns is given as its value. An operator's
+    /// operands are built as parameters holding them, and an expression
+    /// that stands for another holds it outright.
+    fn operands(&self, expr: ElementId) -> Vec<ElementId> {
+        let model = self.ws.model();
+        let is_expression = |it: ElementId| model.kind(it).is_a(ElementKind::Expression);
+        let mut found = Vec::new();
+        for &child in model.owned(expr) {
+            if is_bare_relationship(model.kind(child)) {
+                continue;
+            }
+            if is_expression(child) {
+                found.push(child);
+            } else if model.kind(child).is_a(ElementKind::Feature)
+                && sysml_model::membership_kind(model, child)
+                    != ElementKind::ReturnParameterMembership
+            {
+                // the parameter's value, held by the `FeatureValue` the
+                // parameter owns
+                for &held in model.owned(child) {
+                    if is_expression(held) {
+                        found.push(held);
+                    }
+                    found.extend(model.owned(held).iter().copied().filter(|&it| {
+                        model.kind(held) == ElementKind::FeatureValue && is_expression(it)
+                    }));
+                }
+            }
+        }
+        found
+    }
+
+    /// See the `multiplicities` arm of [`operation`](Self::operation).
+    fn multiplicities(
+        &mut self,
+        of: ElementId,
+        seen: &mut Vec<ElementId>,
+        found: &mut Vec<ElementId>,
+    ) {
+        if seen.contains(&of) {
+            return;
+        }
+        seen.push(of);
+        // `deriveTypeMultiplicity`: the `Multiplicity` a type owns, whether
+        // or not anything recorded it as the type's -- the one an end
+        // SysML writes is given unwritten has no bounds and is recorded
+        // nowhere else.
+        let model = self.ws.model();
+        let own = match model.maybe(of, "multiplicity") {
+            Some(Value::Ref(own)) => Some(*own),
+            _ => model
+                .owned(of)
+                .iter()
+                .copied()
+                .find(|&it| model.kind(it).is_a(ElementKind::Multiplicity)),
+        };
+        if let Some(own) = own {
+            if !found.contains(&own) {
+                found.push(own);
+            }
+            return;
+        }
+        for general in self.ws.supertypes(of) {
+            self.multiplicities(general, seen, found);
+        }
     }
 
     /// What a usage is typed by, of a kind.
@@ -2549,6 +3076,13 @@ impl Scope<'_> {
     /// Whether `elem` specializes `up`, directly or through anything in
     /// between. An element specializes itself, as OCL's `specializes`
     /// does.
+    ///
+    /// What it specializes is what the resolver worked out and, beside
+    /// that, every specialization it owns in the model: the end of
+    /// `connect a to b` has no text of its own for the resolver to have
+    /// read, and what it refers to is the `ReferenceSubsetting` stood up
+    /// under it -- `ownedSpecialization.general`, which is how the
+    /// specification defines the operation.
     fn specializes(&mut self, elem: ElementId, up: ElementId) -> bool {
         let mut queue = vec![elem];
         let mut seen = Vec::new();
@@ -2561,6 +3095,28 @@ impl Scope<'_> {
             }
             seen.push(current);
             queue.extend(self.ws.supertypes(current));
+            let model = self.ws.model();
+            for &owned in model.owned(current) {
+                if !model.kind(owned).is_a(ElementKind::Specialization) {
+                    continue;
+                }
+                let general = [
+                    "redefinedFeature",
+                    "referencedFeature",
+                    "crossedFeature",
+                    "subsettedFeature",
+                    "type",
+                    "superclassifier",
+                    "general",
+                ]
+                .iter()
+                .find_map(|named| model.maybe(owned, named).and_then(Value::as_id));
+                queue.extend(general);
+            }
+            // and a chain what its last step does: `Feature::supertypes`
+            // ends "if featureTarget = self then supertypes else
+            // supertypes->append(featureTarget)"
+            queue.extend(model.chaining_feature(current).last());
         }
         false
     }
@@ -2670,9 +3226,27 @@ fn index_reverse_ends(
 /// only the way in and this is the way back out. Each pairs the name a
 /// constraint asks for with the relationship to look through and the
 /// property of it that names the element asked about.
-const REVERSE_ENDS: [(&str, ElementKind, &str); 6] = [
+///
+/// `ReferenceSubsetting::referencingFeature` and `CrossSubsetting::
+/// crossingFeature` each redefine two properties, `owningFeature` and
+/// `subsettingFeature`, and the model's account of a metaclass keeps one
+/// name a property redefines. Read through that alone, `connect a to b`
+/// subset nothing: its ends refer to `a` and `b` by a reference
+/// subsetting, `typingFeatures()` never reached them, and an end had the
+/// types of the association's end and not of what it connects.
+const REVERSE_ENDS: [(&str, ElementKind, &str); 8] = [
     ("typing", ElementKind::FeatureTyping, "typedFeature"),
     ("subsetting", ElementKind::Subsetting, "subsettingFeature"),
+    (
+        "subsetting",
+        ElementKind::ReferenceSubsetting,
+        "referencingFeature",
+    ),
+    (
+        "subsetting",
+        ElementKind::CrossSubsetting,
+        "crossingFeature",
+    ),
     (
         "redefinition",
         ElementKind::Redefinition,
@@ -2682,6 +3256,27 @@ const REVERSE_ENDS: [(&str, ElementKind, &str); 6] = [
     ("conjugator", ElementKind::Conjugation, "conjugatedType"),
     ("valuation", ElementKind::FeatureValue, "featureWithValue"),
 ];
+
+/// Which of [`REVERSE_ENDS`] the metamodel bounds at one.
+const ONE_AT_MOST: [&str; 1] = ["valuation"];
+
+/// The feature a transition runs from, or the one it runs to: the first
+/// or the second of what the succession it owns relates.
+fn transition_end(
+    model: &sysml_model::Model,
+    transition: ElementId,
+    source: bool,
+) -> Option<ElementId> {
+    let succession = model
+        .owned(transition)
+        .iter()
+        .copied()
+        .find(|&it| model.kind(it).is_a(ElementKind::Succession))?;
+    model
+        .related_feature(succession)
+        .get(usize::from(!source))
+        .copied()
+}
 
 /// Where the reflective libraries declare a metaclass, in the order the
 /// pilot implementation looks for one: `KerML.kerml` splits the KerML
@@ -2891,6 +3486,172 @@ mod tests {
 
     use super::*;
 
+    /// `Type::multiplicities()`, which the specification's text does not
+    /// close: a type's own multiplicity, or the nearest ones of what it
+    /// specializes -- each once, and none found by going round a cycle.
+    #[test]
+    fn the_multiplicities_of_a_type_are_its_own_or_the_nearest_it_inherits() {
+        let (mut ws, _) = about_kerml(
+            "package P {\n\tclass M {\n\t\tfeature two [2];\n\t\tfeature one [1];\n\
+             \t\tfeature b :> two;\n\t\tfeature c :> b;\n\t\tfeature d;\n\
+             \t\tfeature e :> c, two;\n\t\tfeature f :> g;\n\t\tfeature g :> f;\n\
+             \t\tfeature h :> one;\n\t}\n}\n",
+            "M",
+        );
+        let named = |ws: &Workspace, name: &str| {
+            ws.named_elements()
+                .find(|(_, declared)| *declared == name)
+                .map(|(id, _)| id)
+                .expect("the feature is declared")
+        };
+        let mut says = |ocl: &str, name: &str| {
+            let elem = named(&ws, name);
+            ws.judge(ocl, elem)
+        };
+        assert_eq!(says("multiplicities()->size() = 1", "two"), Some(true));
+        assert_eq!(says("multiplicities()->size() = 1", "b"), Some(true));
+        assert_eq!(says("multiplicities()->size() = 1", "c"), Some(true));
+        assert_eq!(says("multiplicities()->isEmpty()", "d"), Some(true));
+        // reached by two roads, and one multiplicity
+        assert_eq!(says("multiplicities()->size() = 1", "e"), Some(true));
+        assert_eq!(says("multiplicities()->isEmpty()", "f"), Some(true));
+        // of something that is no type
+        assert_eq!(says("declaredName.multiplicities()->isEmpty()", "d"), None);
+        // `validateFeatureEndMultiplicity` as it is written, `allSuperTypes`
+        // and all, of what a feature inherits
+        const ONE: &str = "multiplicities().allSuperTypes()->flatten()->\
+                           selectByKind(MultiplicityRange)->exists(hasBounds(1,1))";
+        assert_eq!(says(ONE, "h"), Some(true));
+        assert_eq!(says(ONE, "c"), Some(false));
+        assert_eq!(says(ONE, "d"), Some(false));
+    }
+
+    /// The end of `connector c from x to y` refers to `x` by a reference
+    /// subsetting, which is a subsetting and a specialization: the end
+    /// subsets `x`, and specializes it.
+    #[test]
+    fn an_end_subsets_and_specializes_what_it_refers_to() {
+        let (mut ws, c) = about_kerml(
+            "package P {\n\tclass A {\n\t\tfeature x : A;\n\t\tfeature y : A;\n\
+             \t\tconnector c from x to y;\n\t}\n}\n",
+            "c",
+        );
+        let end = ws
+            .model()
+            .owned(c)
+            .iter()
+            .copied()
+            .find(|&it| ws.model().flag(it, "isEnd"))
+            .expect("a connector has ends");
+        assert_eq!(
+            ws.judge(
+                "subsetting.subsettedFeature->exists(f | f.declaredName = 'x')",
+                end
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            ws.judge(
+                "specializes(ownedReferenceSubsetting.referencedFeature)",
+                end
+            ),
+            Some(true)
+        );
+    }
+
+    /// Whether what an expression comes to is a truth value, where that
+    /// can be said without evaluating it; and nothing said where it
+    /// cannot. The library is stood in for: a function returning a
+    /// `Boolean`, the four whose function returns a data value, and one
+    /// that says nothing of what it returns.
+    #[test]
+    fn what_an_expression_comes_to_is_said_where_it_can_be() {
+        let (mut ws, _) = about_kerml(
+            "package ScalarValues {\n\tdatatype Boolean;\n\tdatatype Integer;\n\
+             \tdatatype Rational;\n\tdatatype String;\n\tdatatype Positive;\n}\n\
+             package DataFunctions {\n\
+             \tfunction '+' { in x; in y; return r; }\n\
+             \tfunction 'not' { in x; return r; }\n\
+             \tfunction '|' { in x; in y; return r; }\n\
+             \tfunction '<' { in x; in y; return r : ScalarValues::Boolean; }\n}\n\
+             package T {\n\
+             \tfunction yes { return r : ScalarValues::Boolean; }\n\
+             \tfunction dunno { return r; }\n\
+             \tclass C {\n\
+             \t\tfeature n : ScalarValues::Integer;\n\
+             \t\tfeature b : ScalarValues::Boolean;\n\
+             \t\texpr ex { true }\n\
+             \t\tfeature eTrue = true;\n\t\tfeature eOne = 1;\n\
+             \t\tfeature eReal = 1.5;\n\t\tfeature eText = \"t\";\n\
+             \t\tfeature eMany = *;\n\t\tfeature eNull = null;\n\
+             \t\tfeature eB = b;\n\t\tfeature eN = n;\n\t\tfeature eEx = ex;\n\
+             \t\tfeature eLess = n < 1;\n\t\tfeature eNot = not b;\n\
+             \t\tfeature eOr = b | n;\n\t\tfeature eOrAsked = b | dunno();\n\
+             \t\tfeature ePlus = n + 1;\n\t\tfeature eIf = if b ? 1 else 2;\n\
+             \t\tfeature eYes = yes();\n\t\tfeature eAsked = dunno();\n\
+             \t}\n}\n",
+            "C",
+        );
+        assert!(ws.unresolved().is_empty(), "{:?}", ws.unresolved());
+        let mut comes_to_a_boolean = |name: &str| {
+            let elem = ws
+                .named_elements()
+                .find(|(_, declared)| *declared == name)
+                .map(|(id, _)| id)
+                .expect("the feature is declared");
+            ws.judge(
+                "valuation.value.resultSpecializesFromLibrary('ScalarValues::Boolean')",
+                elem,
+            )
+        };
+        // a literal is typed by the scalar type of its kind
+        assert_eq!(comes_to_a_boolean("eTrue"), Some(true));
+        for other in ["eOne", "eReal", "eText", "eMany"] {
+            assert_eq!(comes_to_a_boolean(other), Some(false), "{other}");
+        }
+        // a reference comes to what it refers to, unless that is an
+        // expression, which comes to something else again
+        assert_eq!(comes_to_a_boolean("eB"), Some(true));
+        assert_eq!(comes_to_a_boolean("eN"), Some(false));
+        assert_eq!(comes_to_a_boolean("eEx"), None);
+        // an operator comes to what its function returns ...
+        assert_eq!(comes_to_a_boolean("eLess"), Some(true));
+        // ... the four that return a data value to what their operands
+        // all are ...
+        assert_eq!(comes_to_a_boolean("eNot"), Some(true));
+        assert_eq!(comes_to_a_boolean("eOr"), Some(false));
+        assert_eq!(comes_to_a_boolean("eOrAsked"), None);
+        // ... arithmetic to no truth value, and anything else unsaid
+        assert_eq!(comes_to_a_boolean("ePlus"), Some(false));
+        assert_eq!(comes_to_a_boolean("eIf"), None);
+        assert_eq!(comes_to_a_boolean("eNull"), None);
+        // an invocation comes to what it invokes returns, where that says
+        assert_eq!(comes_to_a_boolean("eYes"), Some(true));
+        assert_eq!(comes_to_a_boolean("eAsked"), None);
+
+        // and nothing is said of what is no expression, or against a
+        // type this workspace does not hold
+        let c = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == "eTrue")
+            .map(|(id, _)| id)
+            .expect("declared");
+        assert_eq!(
+            ws.judge(
+                "declaredName.resultSpecializesFromLibrary('ScalarValues::Boolean')",
+                c
+            ),
+            None
+        );
+        assert_eq!(
+            ws.judge(
+                "valuation.value.resultSpecializesFromLibrary('No::Such')",
+                c
+            ),
+            None
+        );
+    }
+
     /// A workspace over one file, and the element declared under `name`.
     fn about(source: &str, name: &str) -> (Workspace, ElementId) {
         named_in("test.sysml", source, name)
@@ -2911,6 +3672,42 @@ mod tests {
             .map(|(id, _)| id)
             .expect("the element is declared");
         (ws, elem)
+    }
+
+    /// `port def PD` declares its conjugate, and `~PD` has what `PD` has
+    /// the other way round: `deriveTypeInheritedMembership` reads the
+    /// original type of a conjugated one where it reads the supertypes of
+    /// any other, and `directionOf` answers `in` for `out`.
+    #[test]
+    fn a_conjugated_port_definition_has_the_features_of_its_original_reversed() {
+        let (mut ws, conjugate) = about(
+            "port def PD { in item i1; out item o1; inout item io1; }\n\
+             part def PC { port pp : ~PD; }\n",
+            "~PD",
+        );
+        let port = ws
+            .named_elements()
+            .find(|(_, name)| *name == "pp")
+            .map(|(id, _)| id)
+            .expect("the port is declared");
+        for holds in [
+            "isConjugated",
+            "ownedConjugator <> null",
+            "originalPortDefinition.declaredName = 'PD'",
+            "feature->size() = 3",
+            "input.declaredName->asSet() = Set{'o1', 'io1'}",
+            "output.declaredName->asSet() = Set{'i1', 'io1'}",
+        ] {
+            assert_eq!(ws.judge(holds, conjugate), Some(true), "{holds}");
+        }
+        // and so does a port typed by it
+        for holds in [
+            "input.declaredName->asSet() = Set{'o1', 'io1'}",
+            "output.declaredName->asSet() = Set{'i1', 'io1'}",
+            "directedFeature->size() = 3",
+        ] {
+            assert_eq!(ws.judge(holds, port), Some(true), "{holds}");
+        }
     }
 
     /// Some constraints are about a membership, and this model

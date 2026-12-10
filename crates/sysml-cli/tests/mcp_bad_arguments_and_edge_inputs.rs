@@ -210,7 +210,12 @@ fn a_drawing_of_a_model_that_does_not_parse_says_what_it_is_a_guess_at() {
 fn a_view_is_of_what_it_is_asked_within_and_says_when_it_has_nothing() {
     let answers = bare(&[
         call("diagram", json!({ "text": DRAWN, "within": "P::A" })),
-        call("diagram", json!({ "text": "package P { part x; }" })),
+        // (an attribute usage a package holds is a node of the view, so
+        // a package holding only prose is the one with nothing to box)
+        call(
+            "diagram",
+            json!({ "text": "package P { comment /* nothing to box */ }" }),
+        ),
         call(
             "diagram",
             json!({ "text": DRAWN, "view": "internal", "element": "P::A" }),
@@ -223,7 +228,7 @@ fn a_view_is_of_what_it_is_asked_within_and_says_when_it_has_nothing() {
     ]);
     let within = answered(&answers[0]);
     assert_eq!(within["drawn"]["boxes"], json!(["P::A"]), "{within}");
-    assert!(refused(&answers[1]).contains("there are no definitions here"));
+    assert!(refused(&answers[1]).contains("there are no definitions or usages to box here"));
     assert!(refused(&answers[2]).contains("no parts or connections to draw"));
     assert_eq!(refused(&answers[3]), "nothing to draw");
     assert_eq!(answered(&answers[4])["drawn"]["rows"], 2);
@@ -300,7 +305,7 @@ fn export_json_of_a_model_with_a_dangling_name_says_what_the_document_lacks() {
 
 #[test]
 fn export_json_with_the_library_counts_what_it_wrote_of_it() {
-    let text = "package P { import ScalarValues::*; attribute x : Real; }";
+    let text = "package P { private import ScalarValues::*; attribute x : Real; }";
     let answers = built_in(&[
         call(
             "export_json",
@@ -451,12 +456,12 @@ const EVERYTHING: &str = "package Rich {
 #[test]
 fn a_document_that_names_the_library_in_every_way_is_read_back_whole() {
     let alias = "package Al { alias Moe for ParametersOfInterestMetadata::moe; \
-                 import ParametersOfInterestMetadata::moe; part def A { attribute x : Moe; } }";
+                 private import ParametersOfInterestMetadata::moe; part def A { attribute x : Moe; } }";
     // an alias of the library is named by its own name, and what an
     // expression refers to is a library feature none of the document owns
     let aliased = "package Ali { private import ISQThermodynamics::TemperatureValue; \
                    attribute t : TemperatureValue; }";
-    let referring = "package Ref { import ISQ::*; import SI::*; attribute m : MassValue = 5 [kg]; \
+    let referring = "package Ref { private import ISQ::*; private import SI::*; attribute m : MassValue = 5 [kg]; \
                      part def A { attribute k = m.num; } }";
     let models: Vec<String> = vec![
         EVERYTHING.to_string(),
@@ -533,9 +538,9 @@ fn a_server_reads_one_document_after_another_what_the_library_publishes() {
     // the same server answers each, having worked out once which `@id`s
     // the library gives out
     let models = [
-        "package P { import ParametersOfInterestMetadata::moe; }",
+        "package P { private import ParametersOfInterestMetadata::moe; }",
         "package Q { alias Mass for ISQ::MassValue; attribute m : Mass; }",
-        "package R { import ScalarValues::*; attribute x : Real; }",
+        "package R { private import ScalarValues::*; attribute x : Real; }",
     ];
     let exported: Vec<Value> = models
         .iter()

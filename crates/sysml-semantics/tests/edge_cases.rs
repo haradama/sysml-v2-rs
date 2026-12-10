@@ -1235,11 +1235,10 @@ fn a_satisfaction_resolves_both_of_its_sides() {
 }
 
 #[test]
-fn a_satisfaction_that_declares_its_requirement_still_names_one() {
+fn a_satisfaction_that_declares_its_requirement_satisfies_it() {
     // `satisfy requirement r : R by p;` is what the corpus writes. The
     // requirement is not after the keyword there -- `r` is the name the
-    // assertion is given -- so it has to be read off the typing, or the
-    // model records what satisfies without recording what is satisfied.
+    // assertion is given, and the assertion is the requirement.
     let ws = ws(&[(
         "s.sysml",
         "requirement def R;\n\
@@ -1256,7 +1255,10 @@ fn a_satisfaction_that_declares_its_requirement_still_names_one() {
         .ids()
         .find(|&id| model.kind(id) == ElementKind::SatisfyRequirementUsage)
         .unwrap();
-    for (property, expected) in [("satisfiedRequirement", "R"), ("satisfyingFeature", "p")] {
+    // what it satisfies is the requirement it declares, which is itself:
+    // `deriveAssertConstraintUsageAssertedConstraint` -- "if
+    // referencedFeatureTarget() = null then self". `R` is what types it.
+    for (property, expected) in [("satisfiedRequirement", "r"), ("satisfyingFeature", "p")] {
         let Some(sysml_model::Value::Ref(target)) = model.get(assertion, property) else {
             panic!("{property} was not recorded");
         };
@@ -1265,11 +1267,12 @@ fn a_satisfaction_that_declares_its_requirement_still_names_one() {
 }
 
 #[test]
-fn a_satisfaction_that_declares_nothing_satisfies_nothing() {
+fn a_satisfaction_that_names_no_requirement_satisfies_itself() {
     // `satisfy requirement viewpointConformance by that;`, from the
     // standard library: the name is the assertion's own, and no
     // requirement is named at all. Reading it as a reference would
-    // report the library as broken.
+    // report the library as broken; what is satisfied is the
+    // requirement the statement declares.
     let ws = ws(&[(
         "s.sysml",
         "part def P {\n\
@@ -1283,7 +1286,10 @@ fn a_satisfaction_that_declares_nothing_satisfies_nothing() {
         .ids()
         .find(|&id| model.kind(id) == ElementKind::SatisfyRequirementUsage)
         .unwrap();
-    assert_eq!(model.get(assertion, "satisfiedRequirement"), None);
+    assert_eq!(
+        model.get(assertion, "satisfiedRequirement"),
+        Some(&sysml_model::Value::Ref(assertion))
+    );
 }
 
 #[test]
@@ -1842,12 +1848,14 @@ fn implied_specializations_are_materialized_once() {
         model.get(child, "subsettedFeature") == Some(&sysml_model::Value::Ref(named("things")))
             && model.maybe(child, "isImplied") == Some(&sysml_model::Value::Bool(true))
     }));
-    // and is implicitly typed by the base classifier, not subsetting it
-    assert!(model.owned(mass).iter().any(|&child| {
-        model.kind(child) == sysml_model::ElementKind::FeatureTyping
-            && model.get(child, "type") == Some(&sysml_model::Value::Ref(named("DataValue")))
-            && model.maybe(child, "isImplied") == Some(&sysml_model::Value::Bool(true))
-    }));
+    // and is not typed by the base classifier of its kind:
+    // `checkAttributeUsageSpecialization` names the feature
+    // `Base::dataValues`, which this library does not declare, and the
+    // classifier that feature is typed by is no substitute for it
+    assert!(!model
+        .owned(mass)
+        .iter()
+        .any(|&child| model.kind(child) == sysml_model::ElementKind::FeatureTyping));
 
     // running the pass again writes nothing: everything is reachable already
     assert_eq!(ws.materialize_implied(), 0);
@@ -1920,7 +1928,7 @@ fn a_dangling_typing_does_not_stop_the_implied_walk() {
     let mut ws = sysml_semantics::Workspace::new();
     ws.add_file(
         "mini-actions.sysml",
-        "package Actions {\n\tabstract action def AcceptAction;\n}\n",
+        "package Actions {\n\tabstract action def TransitionAction {\n\t\taction accepter;\n\t}\n}\n",
     );
     ws.add_file(
         "mini-base.kerml",
@@ -1940,13 +1948,15 @@ fn a_dangling_typing_does_not_stop_the_implied_walk() {
         .ids()
         .find(|&id| model.kind(id) == sysml_model::ElementKind::AcceptActionUsage)
         .expect("the trigger was reified");
+    // `checkAcceptActionUsageTriggerActionSpecialization`: a trigger is
+    // the `accepter` of the transition it is written on
     let base = model
         .ids()
-        .find(|&id| model.name(id) == Some("AcceptAction"))
+        .find(|&id| model.name(id) == Some("accepter"))
         .unwrap();
     assert!(model.owned(accept).iter().any(|&child| {
-        model.kind(child) == sysml_model::ElementKind::FeatureTyping
-            && model.get(child, "type") == Some(&sysml_model::Value::Ref(base))
+        model.kind(child) == sysml_model::ElementKind::Subsetting
+            && model.get(child, "subsettedFeature") == Some(&sysml_model::Value::Ref(base))
             && model.maybe(child, "isImplied") == Some(&sysml_model::Value::Bool(true))
     }));
     // the payload feature itself: its declared typing never resolved, so
@@ -2675,7 +2685,8 @@ fn what_a_send_an_accept_and_an_assign_name_is_looked_up() {
             .copied()
             .find(|&child| model.kind(child) == ElementKind::FeatureValue)?;
         let expression = model.maybe(value, "value")?.as_id()?;
-        let referent = model.maybe(expression, "referent")?.as_id()?;
+        // `hub.p` chains to `p`, and `x` refers to it
+        let referent = sysml_model::referent_of(model, expression)?;
         model.name(referent).map(str::to_string)
     };
 
@@ -3411,38 +3422,27 @@ fn a_connector_end_is_one_thing() {
         .copied()
         .find(|&it| ws.model().kind(it).is_a(ElementKind::Connector))
         .expect("the connection is declared");
+    // An end is one thing, and SysML says so with a `Multiplicity` of the
+    // end's own that has no bounds: what it subsets -- `Base::exactlyOne`,
+    // where the library is loaded -- is where the `1..1` is. A range of
+    // two literal ones said the text had written `[1..1]`.
+    let mut ends = 0;
     for end in ws.model().owned(connector).to_vec() {
         if ws.model().maybe(end, "isEnd") != Some(&sysml_model::Value::Bool(true)) {
             continue;
         }
-        let range = ws
+        ends += 1;
+        let kinds: Vec<ElementKind> = ws
             .model()
-            .get(end, "multiplicity")
-            .and_then(sysml_model::Value::as_id)
-            .expect("an end counts one");
-        assert_eq!(ws.model().kind(range), ElementKind::MultiplicityRange);
-        // the bounds are its first owned members, in order, which is
-        // what `validateMultiplicityRangeBounds` asks for
-        let bounds: Vec<Option<&sysml_model::Value>> = ws
-            .model()
-            .owned(range)
+            .owned(end)
             .iter()
-            .map(|&it| ws.model().maybe(it, "value"))
+            .map(|&it| ws.model().kind(it))
+            .filter(|kind| kind.is_a(ElementKind::Multiplicity))
             .collect();
-        assert_eq!(
-            bounds,
-            [
-                Some(&sysml_model::Value::Int(1)),
-                Some(&sysml_model::Value::Int(1))
-            ]
-        );
-        assert_eq!(
-            ws.model()
-                .get(range, "lowerBound")
-                .and_then(sysml_model::Value::as_id),
-            ws.model().owned(range).first().copied()
-        );
+        assert_eq!(kinds, [ElementKind::Multiplicity]);
+        assert_eq!(sysml_model::declared_multiplicity(ws.model(), end), None);
     }
+    assert_eq!(ends, 2);
 }
 
 /// A binding binds the two ends written around its `=`.
@@ -3713,12 +3713,15 @@ fn an_end_redefines_the_one_at_its_position_in_what_its_type_specializes() {
     assert_eq!(redefined("K::Pair::one"), Vec::<String>::new());
 }
 
-/// `end` is written once. The corpus writes it on the outer feature and
-/// nests redefinitions of it without repeating the keyword, and the
-/// standard says as much: a feature redefining an end is one, and an
-/// end is not composite.
+/// `isEnd ?= 'end'` is the keyword and nothing else: a feature that
+/// redefines an end without writing it is not one, and
+/// `validateRedefinitionEndConformance` -- "if the redefinedFeature of a
+/// Redefinition has isEnd = true, then the redefiningFeature must have
+/// isEnd = true" -- is there to say so. Made an end for having redefined
+/// one, the feature could not break the rule that is about it; no file
+/// of the published corpus needs it made one.
 #[test]
-fn a_feature_that_redefines_an_end_is_an_end_and_is_not_composite() {
+fn a_feature_that_redefines_an_end_is_an_end_only_where_it_says_so() {
     let mut ws = Workspace::new();
     let file = ws.add_file(
         "e.kerml",
@@ -3730,35 +3733,36 @@ fn a_feature_that_redefines_an_end_is_an_end_and_is_not_composite() {
          \tassoc B specializes A {\n\
          \t\tfeature middle redefines outer;\n\
          \t}\n\
-         \tassoc D specializes B {\n\
-         \t\tfeature inner redefines middle;\n\
+         \tassoc D specializes A {\n\
+         \t\tend feature inner redefines outer;\n\
          \t}\n\
          }\n",
     );
     let stats = ws.resolve_all();
     assert_eq!(stats.unresolved, 0, "unresolved: {:?}", ws.unresolved());
     let root = ws.file_roots(file)[0];
-    let named = |want: &str| {
-        ws.model()
+    let is_end = |want: &str| {
+        let id = ws
+            .model()
             .descendants(root)
             .into_iter()
             .find(|&id| ws.model().name(id) == Some(want))
-            .unwrap_or_else(|| panic!("`{want}` is declared"))
+            .unwrap_or_else(|| panic!("`{want}` is declared"));
+        ws.model().flag(id, "isEnd")
     };
-    // written, redefining, and redefining a redefinition
-    for want in ["outer", "middle", "inner"] {
-        let id = named(want);
-        assert_eq!(
-            ws.model().maybe(id, "isEnd"),
-            Some(&sysml_model::Value::Bool(true)),
-            "`{want}` is an end"
-        );
-        assert_eq!(
-            ws.model().get(id, "isComposite"),
-            Some(&sysml_model::Value::Bool(false)),
-            "`{want}` is not composite"
-        );
-    }
+    assert!(is_end("outer") && is_end("inner"));
+    assert!(!is_end("middle"), "`middle` wrote no `end`");
+    // and with a library to ask it against, the constraint says so
+    ws.load_dir(&sysml_corpus::library())
+        .expect("the library loads");
+    ws.resolve_all();
+    let broken = ws
+        .check_rules(&[file])
+        .violations
+        .iter()
+        .filter(|it| it.rule == "validateRedefinitionEndConformance")
+        .count();
+    assert_eq!(broken, 1, "of `middle`, and not of `inner`");
 }
 
 /// `first x;` on its own is `InitialNodeMember : FeatureMembership =
@@ -5328,15 +5332,23 @@ fn an_end_written_as_a_declaration_is_counted_where_it_is_written() {
                     })
                     .collect();
                 assert!(crossing.len() <= 1, "one cross multiplicity at most");
-                (
-                    bounds(model, end),
-                    crossing.first().map(|&it| bounds(model, it)),
-                )
+                // what counts the end itself: nothing written, so a
+                // `Multiplicity` with no bounds where SysML writes the
+                // end and nothing where KerML does
+                let own: Vec<&str> = model
+                    .owned(end)
+                    .iter()
+                    .map(|&it| model.kind(it))
+                    .filter(|kind| kind.is_a(ElementKind::Multiplicity))
+                    .map(|kind| kind.name())
+                    .collect();
+                (own.join(" "), crossing.first().map(|&it| bounds(model, it)))
             })
             .collect();
         seen.push((model.name(connector).map(str::to_string), ends));
     }
-    let one = || "1..1".to_string();
+    let one = || "Multiplicity".to_string();
+    let none = String::new;
     let cross = |it: &str| Some(it.to_string());
     let named = |it: &str| Some(it.to_string());
     assert_eq!(
@@ -5345,8 +5357,8 @@ fn an_end_written_as_a_declaration_is_counted_where_it_is_written() {
             (named("c"), vec![(one(), cross("5")), (one(), cross("6"))]),
             (named("d"), vec![(one(), cross("1")), (one(), cross("2"))]),
             (named("f"), vec![(one(), cross("0..*")), (one(), None)]),
-            (named("h"), vec![(one(), cross("3")), (one(), cross("4"))]),
-            (named("i"), vec![(one(), cross("7")), (one(), None)]),
+            (named("h"), vec![(none(), cross("3")), (none(), cross("4"))]),
+            (named("i"), vec![(none(), cross("7")), (none(), None)]),
         ]
     );
 }

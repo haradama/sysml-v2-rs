@@ -13,13 +13,9 @@ fn document(name: &str, text: &str) -> Vec<Value> {
     let mut ws = sysml_semantics::Workspace::new();
     ws.add_file(name, text);
     ws.resolve_all();
-    let mut extras = sysml_interchange::Extras::default();
-    let ids: Vec<ElementId> = ws.model().ids().collect();
-    for id in ids {
-        if let Some(target) = ws.imported_alias(id).or_else(|| ws.import_of(id)) {
-            extras.import_targets.insert(id, target);
-        }
-    }
+    // what the resolver knows, as `sysml export` gathers it: what each
+    // import imports, and the order the text ran in
+    let extras = sysml_cli::exchange::extras(&mut ws, |_| false);
     match sysml_interchange::to_json_with(ws.model(), &extras) {
         Value::Array(all) => all,
         other => panic!("a document is an array, not {other}"),
@@ -121,7 +117,7 @@ fn what_plays_a_part_in_a_requirement_is_written_with_the_word_for_its_part() {
             "actor part u : A;",
             "subject sub : A;",
             "requirement R1 : R;",
-            "frame P::R1;",
+            "frame R1;",
             "return r : A;",
             "variation part def Vv {",
             "variant part a;",
@@ -320,8 +316,8 @@ fn a_kerml_feature_says_how_it_relates_to_the_others() {
             "feature o disjoint from f;",
             "feature fv = 3;",
             "feature fd default = 3;",
-            "var feature fi := 3;",
-            "var feature fdi default := 3;",
+            "feature fi := 3;",
+            "feature fdi default := 3;",
             "derived feature d : A;",
             "portion feature pf : A;",
             "var feature vf : A;",
@@ -423,8 +419,10 @@ fn a_connection_that_names_three_ends_has_them_in_its_body() {
         &[
             "connection k : Cn;",
             "connection n {",
-            "end ref u ::> a [1..1];",
-            "end ref w ::> c [1..1];",
+            // one thing each, which the text did not write and this
+            // does not either: an end is no `[1..1]` of literals
+            "end ref u ::> a;",
+            "end ref w ::> c;",
         ],
     );
 }
@@ -571,7 +569,8 @@ fn a_value_that_cannot_be_written_is_said_to_be_left_out() {
         let i = first(d, "LiteralInteger");
         d[i]["@type"] = json!("PartDefinition");
     });
-    says(&w.sysml, &["attribute x;"]);
+    // in the list, and in the text where the value would have stood
+    says(&w.sysml, &["attribute x //* not written: expression */;"]);
     assert_eq!(w.unwritten, [("expression".to_string(), "x".to_string())]);
 }
 
@@ -732,10 +731,12 @@ fn what_a_comment_names_as_its_subject_is_written_as_what_it_is_about() {
         model.set(comment, "annotatedElement", about);
         model.add_owned(package, comment);
     }
+    // a body with no white space before its end is closed hard against
+    // it: `/* both */` would be read back as `both ` (KerML 8.2.3.3.2)
     let w = write_with(&model, &[package], &HashMap::new(), true);
     says(
         &w.sysml,
-        &["comment about A, B /* both */", "comment about A /* one */"],
+        &["comment about A, B /* both*/", "comment about A /* one*/"],
     );
 }
 

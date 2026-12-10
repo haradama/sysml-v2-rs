@@ -251,6 +251,121 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
         "package P {\n\taction aa;\n\tpart def Exh {\n\t\texhibit aa;\n\t}\n}\n",
         &["validateExhibitStateUsageReference"],
     ),
+    // `validateSatisfyRequirementUsageReference`: "if a
+    // SatisfyRequirementUsage has an ownedReferenceSubsetting, then the
+    // featureTarget of its referencedFeature must be a RequirementUsage".
+    // A satisfaction is an asserted constraint too, and what that
+    // asserts must be a constraint.
+    (
+        "what is satisfied is a requirement, and this is an attribute",
+        "package P {\n\tpart host {\n\t\tattribute a;\n\t\tsatisfy a;\n\t}\n}\n",
+        &[
+            "validateAssertConstraintUsageReference",
+            "validateSatisfyRequirementUsageReference",
+        ],
+    ),
+    (
+        "and a requirement satisfied by the part it is written in",
+        "package P {\n\trequirement r;\n\tpart host {\n\t\tsatisfy r by host;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateStateDefinitionStateSubactionKind` and its usage twin:
+    // "a StateDefinition must not have more than one owned
+    // StateSubactionMembership of each kind", and the kind is the keyword
+    (
+        "two entry actions in one state definition",
+        "package P {\n\tstate def S {\n\t\tentry action e1;\n\t\tentry action e2;\n\t}\n}\n",
+        &["validateStateDefinitionStateSubactionKind"],
+    ),
+    (
+        "two do actions in one state",
+        "package P {\n\tstate s {\n\t\tdo action d1;\n\t\tdo action d2;\n\t}\n}\n",
+        &["validateStateUsageStateSubactionKind"],
+    ),
+    (
+        "one of each is what a state has",
+        "package P {\n\tstate s {\n\t\tentry action e;\n\t\tdo action d;\n\t\texit action x;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateStateDefinitionParallelSubactions`: "if a StateDefinition
+    // is parallel, then its ownedActions (which includes its substates)
+    // must not have any incomingTransitions or outgoingTransitions"
+    (
+        "a transition between the regions of a parallel state definition",
+        "package P {\n\tstate def S parallel {\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a then b;\n\t}\n}\n",
+        &["validateStateDefinitionParallelSubactions"],
+    ),
+    (
+        "and of a parallel state",
+        "package P {\n\tstate s parallel {\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a then b;\n\t}\n}\n",
+        &["validateStateUsageParallelSubactions"],
+    ),
+    (
+        "the same transition where the states take turns",
+        "package P {\n\tstate def S {\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a then b;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateTransitionUsageTriggerActions`: "if the source of a
+    // TransitionUsage is not a StateUsage, then the TransitionUsage must
+    // not have any triggerActions"
+    (
+        "a trigger on a transition that leaves an action",
+        "package P {\n\titem def Sig;\n\taction def A {\n\t\taction a1;\n\t\taction a2;\n\
+         \t\ttransition t first a1 accept Sig then a2;\n\t}\n}\n",
+        &["validateTransitionUsageTriggerActions"],
+    ),
+    // `validateFlowDefinitionFlowEnds`: "a FlowDefinition may not have
+    // more than two flowEnds", which are its association ends
+    (
+        "a flow definition with three ends",
+        "package P {\n\tpart def Q;\n\tflow def F {\n\t\tend a : Q;\n\t\tend b : Q;\n\t\tend c : Q;\n\t}\n}\n",
+        &["validateFlowDefinitionFlowEnds"],
+    ),
+    (
+        "and with the two a flow has",
+        "package P {\n\tpart def Q;\n\tflow def F {\n\t\tend a : Q;\n\t\tend b : Q;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateFeatureValueOverriding`: "all Features directly or
+    // indirectly redefined by the featureWithValue of a FeatureValue
+    // must have only default FeatureValues"
+    (
+        "a value given to a feature whose value is already bound",
+        "package P {\n\tpart def Q {\n\t\tattribute n = 1;\n\t}\n\
+         \tpart def R :> Q {\n\t\tattribute :>> n = 2;\n\t}\n}\n",
+        &["validateFeatureValueOverriding"],
+    ),
+    (
+        "and to one whose value was a default",
+        "package P {\n\tpart def Q {\n\t\tattribute n default 1;\n\t}\n\
+         \tpart def R :> Q {\n\t\tattribute :>> n = 2;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateClassSpecialization`: "a Class must not specialize a
+    // DataType", which the OCL beside it lets through
+    (
+        "a part definition that specializes an attribute definition",
+        "package P {\n\tattribute def D;\n\tpart def Q :> D;\n}\n",
+        &["validateClassSpecialization"],
+    ),
+    // `validateMetadataFeatureBody`: "each ownedFeature of a
+    // MetadataFeature must have no declared name, redefine a single
+    // Feature ..."
+    (
+        "a feature of its own in the body of an annotation",
+        "package P {\n\tmetadata def M {\n\t\tattribute tag default 0;\n\t}\n\
+         \tpart q {\n\t\t@M {\n\t\t\tattribute extra = 2;\n\t\t}\n\t}\n}\n",
+        &["validateMetadataFeatureBody"],
+    ),
+    (
+        "and one that sets what the definition declares",
+        "package P {\n\tmetadata def M {\n\t\tattribute tag default 0;\n\t}\n\
+         \tpart q {\n\t\t@M {\n\t\t\t:>> tag = 2;\n\t\t}\n\t}\n}\n",
+        &[],
+    ),
     // "The subject of a case definition or usage is modeled as its first
     // parameter" (SysML 7.22.2), and a parameter redefines the one at its
     // position in what its owner specializes: an actor declared first
@@ -295,6 +410,93 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
         "and one reached across its own types in another order",
         "package P {\n\tpart def A;\n\tpart def B;\n\tpart def R {\n\
          \t\tend part ea : A, B crosses eb.fa;\n\t\tend part eb : B { part fa : B, A; }\n\t}\n}\n",
+        &[],
+    ),
+    // `validateFeatureEndMultiplicity`: "if a Feature has isEnd = true,
+    // then it must have multiplicity 1..1". The `[2]` after an end's
+    // type is the end's own count; one written before the keyword is
+    // how many at this end go with one at the other, and is no business
+    // of the rule's. Asked only of an end that says how many it is: the
+    // ends of the published examples' three-ended connections inherit a
+    // count that is not one, and the reference implementation warns.
+    (
+        "an end that is two things",
+        "package P {\n\tpart def A;\n\tconnection def C {\n\
+         \t\tend part a : A [2];\n\t\tend part b : A;\n\t}\n}\n",
+        &["validateFeatureEndMultiplicity"],
+    ),
+    (
+        "an end that is one thing, and ends counted across",
+        "package P {\n\tpart def A;\n\tconnection def D {\n\
+         \t\tend part a : A [1];\n\t\tend [0..*] part b : A;\n\t}\n\
+         \tpart x : A;\n\tpart y : A;\n\
+         \tconnection c : D connect [2] x to [0..1] y;\n}\n",
+        &[],
+    ),
+    // `validateTransitionFeatureMembershipGuardExpression`: "its
+    // transitionFeature must be a kind of Expression whose result is a
+    // Boolean value". The OCL binds the guard to `oclIsKindOf`, a truth
+    // value, and could say nothing of it; read as the words say, a
+    // number is no guard and neither is a feature typed by one.
+    (
+        "a guard that is a number",
+        "package P {\n\tstate def S {\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a if 1 then b;\n\t}\n}\n",
+        &["validateTransitionFeatureMembershipGuardExpression"],
+    ),
+    (
+        "a guard that names a number",
+        "package P {\n\tstate def S {\n\t\tattribute x : ScalarValues::Integer;\n\
+         \t\tstate a;\n\t\tstate b;\n\t\ttransition first a if x then b;\n\
+         \t\ttransition first b if x + 1 then a;\n\t}\n}\n",
+        &["validateTransitionFeatureMembershipGuardExpression"],
+    ),
+    (
+        "guards that are truth values",
+        "package P {\n\tattribute def Sig;\n\tstate def S {\n\
+         \t\tattribute x : ScalarValues::Integer;\n\
+         \t\tattribute ok : ScalarValues::Boolean;\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a if x == 1 then b;\n\
+         \t\ttransition first a accept Sig if ok then b;\n\
+         \t\ttransition first a if ok and x > 2 then b;\n\
+         \t\ttransition first a if not ok then b;\n\
+         \t\ttransition first b if true then a;\n\t}\n}\n",
+        &[],
+    ),
+    // A guard written with a dot is what the dot arrives at: `q.n` is a
+    // `FeatureChainExpression`, and its result specializes its target.
+    (
+        "a guard that chains to a number",
+        "package P {\n\tpart def Q {\n\t\tattribute n : ScalarValues::Integer;\n\
+         \t\tattribute ok : ScalarValues::Boolean;\n\t}\n\tstate def S {\n\
+         \t\tref part q : Q;\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a if q.n then b;\n\t}\n}\n",
+        &["validateTransitionFeatureMembershipGuardExpression"],
+    ),
+    (
+        "a guard that chains to a truth value",
+        "package P {\n\tpart def Q {\n\t\tattribute n : ScalarValues::Integer;\n\
+         \t\tattribute ok : ScalarValues::Boolean;\n\t}\n\tstate def S {\n\
+         \t\tref part q : Q;\n\t\tstate a;\n\t\tstate b;\n\
+         \t\ttransition first a if q.ok then b;\n\
+         \t\ttransition first b if q.ok and q.n > 2 then a;\n\t}\n}\n",
+        &[],
+    ),
+    // `validateElementFilterMembershipConditionIsBoolean` is the same
+    // question of a filter. `@M | @N` is two truth values under an
+    // operator whose library function returns a `DataValue`, and is one
+    // all the same.
+    (
+        "a filter that is a number",
+        "package P {\n\tmetadata def M;\n\tpackage Q {\n\
+         \t\tprivate import P::*;\n\t\tfilter 1;\n\t}\n}\n",
+        &["validateElementFilterMembershipConditionIsBoolean"],
+    ),
+    (
+        "filters that are truth values",
+        "package P {\n\tmetadata def M;\n\tmetadata def N;\n\
+         \tpackage Q {\n\t\tprivate import P::*;\n\t\tfilter @M | @N;\n\t}\n\
+         \tpackage R {\n\t\tprivate import P::*;\n\t\tfilter not (@M) and @N;\n\t}\n}\n",
         &[],
     ),
 ];
@@ -544,12 +746,19 @@ const MUTATED: &[(&str, Break, &[&str])] = &[
     ),
     (
         "AnalysisIndividualExample.sysml",
+        // an initial value where nothing may vary: `:=` makes no usage
+        // variable (`deriveUsageMayTimeVary` says which are), so it is
+        // the value that is reported
         Swap(" = ", " := "),
-        &["validateFeatureIsVariable"],
+        &["validateFeatureValueIsInitial"],
     ),
     (
         "AnalysisIndividualExample.sysml",
-        Swap("part def ", "attribute def "),
+        // `individual part :>> engine : Engine_1` of an `Engine_1` that
+        // is no longer an individual. (`individual attribute def` is not
+        // a break of this kind: the grammar has no such definition, and
+        // it is the parser that says so.)
+        Swap("individual part def ", "part def "),
         &["validateOccurrenceUsageIndividualUsage"],
     ),
     (
@@ -805,14 +1014,6 @@ const LIBRARY_BROKEN: &[(&str, Break, &[&str])] = &[
         "Occurrences.kerml",
         Repeat(941),
         &["validateFeatureCrossFeatureType"],
-    ),
-    (
-        // a second `else arr.elements#(...);` is a succession on its own,
-        // to an expression that is no feature to run to -- its index is
-        // no multiplicity, which it must not be read as
-        "CollectionFunctions.kerml",
-        Repeat(66),
-        &["validateConnectorRelatedFeatures"],
     ),
     (
         "FeatureReferencingPerformances.kerml",

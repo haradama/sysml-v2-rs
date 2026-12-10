@@ -3717,7 +3717,7 @@ fn import_json_writes_back_what_exports_the_same() {
         "transition stopped first on if false then off;",
         "public import car::**[@Safety];",
         "private attribute color : Color = Color::red;",
-        "comment about Engine /* engines\n     *   burn fuel\n     */",
+        "comment about Engine /* engines\n     *   burn fuel */",
     ] {
         assert!(sysml.contains(said), "no `{said}` in\n{sysml}");
     }

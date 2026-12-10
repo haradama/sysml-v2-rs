@@ -42,6 +42,18 @@ const MARKERS: &[(&str, &str, &str)] = &[
         "<path class=\"hollow\" d=\"M4,0 L16,5 L4,10 z\"/><path class=\"tip\" d=\"M2,0 L2,10\"/>",
     ),
     (
+        "definition",
+        "viewBox=\"0 0 16 10\" refX=\"16\" refY=\"5\" markerWidth=\"16\" markerHeight=\"10\" orient=\"auto\"",
+        "<path class=\"hollow\" d=\"M6,0 L16,5 L6,10 z\"/><circle class=\"diamond\" cx=\"2\" cy=\"1.2\" r=\"1.2\"/><circle class=\"diamond\" cx=\"2\" cy=\"8.8\" r=\"1.2\"/>",
+    ),
+    (
+        // `reference-subsetting`: the triangle, and behind it the two
+        // pairs of dots the figure sets either side of the line
+        "reference-subsetting",
+        "viewBox=\"0 0 20 10\" refX=\"20\" refY=\"5\" markerWidth=\"20\" markerHeight=\"10\" orient=\"auto\"",
+        "<path class=\"hollow\" d=\"M10,0 L20,5 L10,10 z\"/><circle class=\"diamond\" cx=\"2\" cy=\"1.2\" r=\"1.2\"/><circle class=\"diamond\" cx=\"2\" cy=\"8.8\" r=\"1.2\"/><circle class=\"diamond\" cx=\"6\" cy=\"1.2\" r=\"1.2\"/><circle class=\"diamond\" cx=\"6\" cy=\"8.8\" r=\"1.2\"/>",
+    ),
+    (
         "reference",
         "viewBox=\"0 0 16 10\" refX=\"0\" refY=\"5\" markerWidth=\"16\" markerHeight=\"10\" orient=\"auto\"",
         "<path class=\"hollow\" d=\"M0,5 L8,0 L16,5 L8,10 z\"/>",
@@ -64,7 +76,10 @@ const MARKERS: &[(&str, &str, &str)] = &[
     (
         "portion",
         "viewBox=\"0 0 10 10\" refX=\"0\" refY=\"5\" markerWidth=\"10\" markerHeight=\"10\" orient=\"auto\"",
-        "<circle class=\"diamond\" cx=\"5\" cy=\"5\" r=\"4\"/>",
+        // the standard's figure is a disc with a wedge cut out of it where
+        // the line comes in, cut a little past the centre so that the stroke
+        // round it does not close it up
+        "<path class=\"diamond\" d=\"M4,5 L8.3,2 A4.5,4.5 0 1 0 8.3,8 z\"/>",
     ),
     (
         "membership",
@@ -153,6 +168,9 @@ struct Canvas<'a> {
     drawn: Vec<Leg>,
     /// And those names, held back until all the lines are down.
     asides: Vec<Aside>,
+    /// What a connection's ends say of themselves, each with the point
+    /// its line ends at and the point the line runs on to from there.
+    roles: Vec<(Leg, String)>,
     /// The names already written over the drawing -- the ones beside the
     /// ports and the ones along the lines alike -- so that no two of
     /// them are put on one another.
@@ -182,6 +200,7 @@ impl<'a> Canvas<'a> {
             wires: Vec::new(),
             drawn: Vec::new(),
             asides: Vec::new(),
+            roles: Vec::new(),
             written: Vec::new(),
         }
     }
@@ -245,29 +264,43 @@ impl<'a> Canvas<'a> {
 
     /// And the swimlanes, under everything but the frames.
     fn swimlanes(&mut self) {
-        // the swimlanes next, so every box and line sits on top of them
+        // the swimlanes next, so every box and line sits on top of them:
+        // `swimlane` is a dashed rectangle, and the standard's own rule
+        // off the performer under it is dashed with it
         for column in &self.layout.lanes {
             writeln!(
                 self.out,
                 "<rect class=\"lane\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" \
                  height=\"{:.1}\"/>\n\
-                 <line class=\"rule\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
+                 <line class=\"lane\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
                 column.x,
                 column.top,
                 column.width,
                 column.height,
                 column.x,
-                column.top + 2.0 * self.style.padding + self.style.line_height,
+                column.top + crate::layout::lane_head(self.style),
                 column.x + column.width,
-                column.top + 2.0 * self.style.padding + self.style.line_height,
+                column.top + crate::layout::lane_head(self.style),
             )
             .unwrap();
+            // the standard's own swimlanes are headed `«performer»` over
+            // `part0.part1`, with `perform actions` under the rule
+            // (Table 16, perform actions swimlanes)
+            let middle = column.x + column.width / 2.0;
+            let line = column.top + self.style.padding + 0.75 * self.style.line_height;
             writeln!(
                 self.out,
-                "<text class=\"name\" x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text>",
-                column.x + column.width / 2.0,
-                column.top + self.style.padding + 0.75 * self.style.line_height,
-                escape(&column.name)
+                "<text class=\"keyword\" x=\"{middle:.1}\" y=\"{line:.1}\" \
+                 text-anchor=\"middle\">{}</text>\n\
+                 <text class=\"name\" x=\"{middle:.1}\" y=\"{:.1}\" \
+                 text-anchor=\"middle\">{}</text>\n\
+                 <text class=\"compartment\" x=\"{middle:.1}\" y=\"{:.1}\" \
+                 text-anchor=\"middle\">{}</text>",
+                crate::layout::LANE_KEYWORD,
+                line + self.style.line_height,
+                escape(&column.name),
+                column.top + crate::layout::lane_head(self.style) + 0.85 * self.style.line_height,
+                crate::layout::LANE_COMPARTMENT,
             )
             .unwrap();
         }
@@ -283,6 +316,107 @@ impl<'a> Canvas<'a> {
             // the path the engine chose for this line, if it chose one: read
             // once, and the same answer for whichever way the line is drawn
             let routed = given(self.layout, index);
+            // A line that stops on a package stops on its frame: `import`
+            // runs between namespace nodes, and a package is drawn round
+            // what it holds rather than as a box. The engine routes it
+            // where it could be told of it; where a frame holds the other
+            // end there is no route to be had, and the line is the
+            // shortest one from border to border.
+            if edge.frames != (None, None) {
+                let rect = |node: usize, frame: Option<usize>| match frame {
+                    Some(frame) => self.layout.packages.get(frame).map(|frame| {
+                        let tab = self.style.package_tab();
+                        Placed {
+                            node,
+                            x: frame.x,
+                            y: frame.y + tab,
+                            width: frame.width,
+                            height: frame.height - tab,
+                        }
+                    }),
+                    None => Some(self.layout.placed[node]),
+                };
+                let (Some(one), Some(other)) =
+                    (rect(edge.from, edge.frames.0), rect(edge.to, edge.frames.1))
+                else {
+                    continue;
+                };
+                let mut walked = match routed {
+                    Some(walked) => walked.to_vec(),
+                    None => between(&one, &other),
+                };
+                // The engine ends a line on the node a package became,
+                // whose top is the top of the tab and whose border it
+                // reads its own way; the line is drawn to the frame as
+                // this crate draws it.
+                let tabs = |frame: Option<usize>| {
+                    frame
+                        .and_then(|frame| self.layout.packages.get(frame))
+                        .map_or(0.0, |frame| {
+                            self.style.name_width(&frame.name)
+                                + 2.0 * self.style.padding
+                                + self.style.package_slant()
+                        })
+                };
+                if edge.frames.0.is_some() {
+                    walked.reverse();
+                    land(
+                        &mut walked,
+                        &one,
+                        tabs(edge.frames.0),
+                        self.style.package_tab(),
+                    );
+                    walked.reverse();
+                }
+                if edge.frames.1.is_some() {
+                    land(
+                        &mut walked,
+                        &other,
+                        tabs(edge.frames.1),
+                        self.style.package_tab(),
+                    );
+                }
+                hold(
+                    &mut self.wires,
+                    &mut self.drawn,
+                    &walked,
+                    pen(edge.relation, &self.style.skin),
+                    walked.len() == 2,
+                );
+                if let Some(label) = &edge.label {
+                    let middle = walked.len() / 2;
+                    self.asides.push(Aside {
+                        run: (walked[middle - 1], walked[middle]),
+                        text: label.clone(),
+                    });
+                }
+                continue;
+            }
+            // `annotation-link` to an `element-inside-textual-compartment`:
+            // a note about a feature its owner lists stops at that line,
+            // on the side of the box the note is on. (A port is a line
+            // too, and has its square on the border to stop at.)
+            if edge.relation == Relation::Annotation {
+                let line = edge.ends.1.as_deref().and_then(|name| {
+                    port_at(&self.placements[edge.to], Some(name))
+                        .is_none()
+                        .then(|| line_height_of(&self.diagram.nodes[edge.to], to, name, self.style))
+                        .flatten()
+                });
+                if let Some(y) = line {
+                    let left = centre_of(from).0 < centre_of(to).0;
+                    let at = (if left { to.x } else { to.x + to.width }, y);
+                    let start = border_point(from, at);
+                    hold(
+                        &mut self.wires,
+                        &mut self.drawn,
+                        &[start, at],
+                        pen(edge.relation, &self.style.skin),
+                        true,
+                    );
+                    continue;
+                }
+            }
             match edge.relation {
                 // the layering already put the supertype above, so the line
                 // runs from the subtype's top edge to the supertype's bottom
@@ -435,9 +569,12 @@ impl<'a> Canvas<'a> {
                 | Relation::Reference
                 | Relation::Subsetting
                 | Relation::Redefinition
+                | Relation::ReferenceSubsetting
+                | Relation::Definition
                 | Relation::Connection
                 | Relation::Transition
                 | Relation::Succession
+                | Relation::StateSuccession
                 | Relation::Satisfy
                 | Relation::Binding
                 | Relation::Interface
@@ -450,11 +587,16 @@ impl<'a> Canvas<'a> {
                 | Relation::Require
                 | Relation::Perform
                 | Relation::Exhibit
+                | Relation::Verify
+                | Relation::Frame
+                | Relation::Include
                 | Relation::Dependency
                 | Relation::Portion
                 | Relation::Event
                 | Relation::Annotation
                 | Relation::Client
+                | Relation::Import
+                | Relation::Expose
                 | Relation::Membership => {
                     // A connection ends at the port it names, where the box declares one: the
                     // standard draws the port on the border, and a second square beside it
@@ -763,6 +905,16 @@ impl<'a> Canvas<'a> {
                             self.style,
                         );
                     }
+                    // `connection-graphical`: `rolename`, `multiplicity`
+                    // and `c-adornment` are written where the line ends
+                    for (role, at, toward) in [
+                        (&edge.roles.0, (x1, y1), first_toward),
+                        (&edge.roles.1, (x2, y2), second_toward),
+                    ] {
+                        if let Some(role) = role {
+                            self.roles.push(((at, toward), role.clone()));
+                        }
+                    }
                     if let Some(label) = &edge.label {
                         self.asides.push(Aside {
                             run,
@@ -811,6 +963,27 @@ impl<'a> Canvas<'a> {
         // is covered: a drawing gets dense enough that the spot opposite the
         // middle of a name's own run is taken -- by the leg of another
         // detour, or by a channel running the length of the page.
+        // What an end says of itself goes first, hard by the end it is
+        // said of: beside an upright stretch, and over a level one, a
+        // marker's length out from the border so that it is clear of the
+        // port or the arrowhead drawn there.
+        for ((at, toward), text) in std::mem::take(&mut self.roles) {
+            let (ux, uy) = heading(at, toward);
+            let out = 1.2 * self.style.line_height;
+            let gap = 0.4 * self.style.line_height;
+            let (put, anchor) = if uy.abs() >= ux.abs() {
+                ((at.0 + gap, at.1 + uy.signum() * out), "start")
+            } else if ux > 0.0 {
+                ((at.0 + out, at.1 - 0.7 * self.style.line_height), "start")
+            } else {
+                ((at.0 - out, at.1 - 0.7 * self.style.line_height), "end")
+            };
+            label_at(&mut self.out, put, anchor, &text);
+            let rect = text_box(put, anchor, &text, self.style);
+            self.floor = self.floor.max(rect.y + rect.height);
+            self.verge = self.verge.max(rect.x + rect.width);
+            self.written.push(rect);
+        }
         let mut taken: Vec<Placed> = self.layout.placed.clone();
         taken.extend(self.written.iter().copied());
         for aside in &self.asides {
@@ -1013,7 +1186,7 @@ pub(crate) fn with_room_for_labels(
 
 /// The glyph the standard gives a node that is not a box: the filled
 /// circle a flow starts at or an n-ary connection meets at, the bar it
-/// splits at, the diamond it chooses at, the cross it stops at. A box has
+/// splits at, the diamond it chooses at, the crossed circle it stops at. A box has
 /// no glyph -- it is drawn as a box.
 fn glyph_of(shape: Shape, placed: &Placed) -> Option<String> {
     let (cx, cy) = centre_of(placed);
@@ -1045,18 +1218,25 @@ fn glyph_of(shape: Shape, placed: &Placed) -> Option<String> {
             placed.y + h,
             placed.x
         ),
-        Shape::Cross => format!(
-            "<path class=\"rule\" d=\"M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} \
-             L {:.1} {:.1}\"/>\n",
-            placed.x,
-            placed.y,
-            placed.x + w,
-            placed.y + h,
-            placed.x + w,
-            placed.y,
-            placed.x,
-            placed.y + h
-        ),
+        // `terminate-node` is a circle with the cross inside it, corner
+        // to corner of the square the circle is drawn round
+        Shape::Cross => {
+            let reach = w / 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+            format!(
+                "<circle class=\"box\" cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{:.1}\"/>\n\
+                 <path class=\"rule\" d=\"M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} \
+                 L {:.1} {:.1}\"/>\n",
+                w / 2.0,
+                cx - reach,
+                cy - reach,
+                cx + reach,
+                cy + reach,
+                cx + reach,
+                cy - reach,
+                cx - reach,
+                cy + reach
+            )
+        }
     })
 }
 
@@ -1547,6 +1727,22 @@ fn through(rect: &Placed, (x1, y1): (f64, f64), (x2, y2): (f64, f64)) -> f64 {
     (leave - enter).max(0.0) * dx.hypot(dy)
 }
 
+/// Where the names written beside a border -- a port's, a parameter's --
+/// say `text`, as offsets of the closing `>` of each. The compartment line
+/// for the same feature says its name too, so the text alone no longer
+/// tells the two apart; the class they are written in does.
+#[cfg(test)]
+fn asides(svg: &str, text: &str) -> Vec<usize> {
+    svg.match_indices(&format!(">{text}</text>"))
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            svg[..at]
+                .rfind("<text ")
+                .is_some_and(|tag| svg[tag..].starts_with("<text class=\"aside\""))
+        })
+        .collect()
+}
+
 /// The marker a centre-to-centre relation carries, and on which end.
 /// A specialization never comes this way: it draws along the layering,
 /// with its own hollow-triangle marker.
@@ -1560,26 +1756,39 @@ fn marker_of(relation: Relation) -> (Option<&'static str>, bool) {
         // a redefinition a bar across the line with it
         Relation::Subsetting => (Some("subsetting"), false),
         Relation::Redefinition => (Some("redefinition"), false),
+        // and for what defines a usage the colon the notation writes
+        // between the two, as a dot either side of the line
+        Relation::Definition => (Some("definition"), false),
+        // and for what a usage references, two pairs of them
+        Relation::ReferenceSubsetting => (Some("reference-subsetting"), false),
         // what the owner refers to but is not made of: the same diamond,
         // left hollow, which is how a drawing has told the two apart
         // since long before SysML
         Relation::Reference => (Some("reference"), true),
-        // `aflow-succession` is dashed where `transition` is plain, and
-        // `binary-dependency` is the one dashed line in the notation;
-        // both carry the arrowhead a transition does. So do
-        // `allocate-relationship` and the six edges that are one figure
-        // with six keywords -- `assert`, `assume`, `require`, `perform`,
-        // `exhibit` and `satisfy`, which the specification draws solid.
+        // `aflow-succession` is dashed where `transition` and the
+        // `st-succession` of the state figures are plain, and
+        // `binary-dependency` is dashed too; all carry the arrowhead a
+        // transition does. So do `allocate-relationship` and the edges
+        // that are one figure with a keyword each -- `assert`, `assume`,
+        // `require`, `perform`, `exhibit`, `event`, `satisfy`, `verify`,
+        // `frame` and `include`, which the specification draws solid.
         Relation::Transition
         | Relation::Succession
+        | Relation::StateSuccession
         | Relation::Allocation
         | Relation::Assert
         | Relation::Assume
         | Relation::Require
         | Relation::Perform
         | Relation::Exhibit
+        | Relation::Verify
+        | Relation::Frame
+        | Relation::Include
         | Relation::Event
         | Relation::Satisfy
+        // `import` and `expose-r` are the dashed line with the same head
+        | Relation::Import
+        | Relation::Expose
         | Relation::Dependency => (Some("transition"), false),
         // `portion-relationship` marks the whole the way a composition
         // does, with a filled glyph of its own
@@ -1604,8 +1813,14 @@ fn marker_of(relation: Relation) -> (Option<&'static str>, bool) {
 /// a plain one, which is the notation's and not a skin's.
 fn line_class(relation: Relation) -> &'static str {
     match relation {
-        Relation::Succession => "succession",
-        Relation::Dependency | Relation::Annotation | Relation::Client => "dependency",
+        // `succession-flow` is the dashed line too, told from a
+        // succession by the filled head a flow carries
+        Relation::Succession | Relation::SuccessionFlow => "succession",
+        Relation::Dependency
+        | Relation::Annotation
+        | Relation::Client
+        | Relation::Import
+        | Relation::Expose => "dependency",
         _ => "edge",
     }
 }
@@ -1779,8 +1994,11 @@ fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &S
 
         writeln!(
             out,
-            "{}\n<rect class=\"box\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{}\"/>",
+            "{}\n<rect class=\"box{}\" x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{}\"/>",
             group_of(node, style).0,
+            // `part-ref`, `state-ref`, `action-ref`: the same figure
+            // with its border broken
+            if node.dashed { " ref" } else { "" },
             placed.x,
             placed.y,
             placed.width,
@@ -1819,10 +2037,12 @@ fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &S
                 placed.x + placed.width
             )
             .unwrap();
+            // every `*-compartment` figure sets its title in the middle
+            // of the compartment, over lines that start at the left
             writeln!(
                 out,
-                "<text class=\"compartment\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
-                placed.x + style.padding,
+                "<text class=\"compartment\" x=\"{centre:.1}\" y=\"{:.1}\" \
+                 text-anchor=\"middle\">{}</text>",
                 top + style.padding + 0.75 * style.line_height,
                 escape(compartment.label)
             )
@@ -2408,12 +2628,12 @@ fn marked(out: &mut String, written: &mut Vec<Placed>, mark: Marked<'_>, style: 
         rounded,
     } = mark;
     let side = port_side(style);
-    // `proxy-v`/`proxy-h` stand a circle in for what a name reaches
+    // `proxy-v`/`proxy-h` stand a filled disc in for what a name reaches
     // through the border rather than declares on it
     if name.contains('.') {
         writeln!(
             out,
-            "<circle class=\"port\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\"/>",
+            "<circle class=\"initial\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\"/>",
             at.0,
             at.1,
             side / 2.0
@@ -2688,6 +2908,125 @@ fn label_at(out: &mut String, (x, y): (f64, f64), anchor: &str, text: &str) {
     .unwrap();
 }
 
+/// How far down the canvas the line of a box that lists `name` is
+/// written, where one does: the middle of the text, as [`draw_box`] sets
+/// it.
+fn line_height_of(node: &Node, placed: &Placed, name: &str, style: &Style) -> Option<f64> {
+    let mut top = placed.y + style.padding + 2.0 * style.line_height;
+    for compartment in &node.compartments {
+        if let Some(row) = compartment.lines.iter().position(|line| line.name == name) {
+            return Some(top + style.padding + (row as f64 + 1.5) * style.line_height);
+        }
+        top += style.padding + (1 + compartment.lines.len()) as f64 * style.line_height;
+    }
+    None
+}
+
+/// Bring the last point of a square path onto the border of the frame it
+/// ends at: along the stretch it arrives by, to the side of the frame it
+/// arrives from. Over the tab, that is the top of the tab.
+fn land(walked: &mut [(f64, f64)], frame: &Placed, tab_width: f64, tab: f64) {
+    let [.., before, last] = walked else {
+        return;
+    };
+    let (right, bottom) = (frame.x + frame.width, frame.y + frame.height);
+    if upright(*before, *last) {
+        if before.1 <= frame.y {
+            let over_tab = last.0 <= frame.x + tab_width;
+            last.1 = if over_tab { frame.y - tab } else { frame.y };
+        } else if before.1 >= bottom {
+            last.1 = bottom;
+        }
+    } else if level(*before, *last) {
+        if before.0 <= frame.x {
+            last.0 = frame.x;
+        } else if before.0 >= right {
+            last.0 = right;
+        }
+    }
+}
+
+/// The shortest square path from the border of one rectangle to the
+/// border of another, for a line the engine routed nowhere.
+///
+/// Straight where the two face each other across a gap, one bend where
+/// they do not, and from the nearest side inwards where one holds the
+/// other -- a package importing from a package inside it.
+fn between(one: &Placed, other: &Placed) -> Vec<(f64, f64)> {
+    let holds = |outer: &Placed, inner: &Placed| {
+        outer.x <= inner.x
+            && outer.y <= inner.y
+            && outer.x + outer.width >= inner.x + inner.width
+            && outer.y + outer.height >= inner.y + inner.height
+    };
+    for (outer, inner, outward) in [(one, other, false), (other, one, true)] {
+        if !holds(outer, inner) {
+            continue;
+        }
+        let (cx, cy) = centre_of(inner);
+        // each side of the inner one, with how far the outer one's is
+        let sides = [
+            (inner.x - outer.x, (outer.x, cy), (inner.x, cy)),
+            (
+                outer.x + outer.width - inner.x - inner.width,
+                (outer.x + outer.width, cy),
+                (inner.x + inner.width, cy),
+            ),
+            (inner.y - outer.y, (cx, outer.y), (cx, inner.y)),
+            (
+                outer.y + outer.height - inner.y - inner.height,
+                (cx, outer.y + outer.height),
+                (cx, inner.y + inner.height),
+            ),
+        ];
+        let (_, from, to) = sides
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("a rectangle has four sides");
+        return if outward {
+            vec![to, from]
+        } else {
+            vec![from, to]
+        };
+    }
+    let across = (
+        one.x.max(other.x),
+        (one.x + one.width).min(other.x + other.width),
+    );
+    let down = (
+        one.y.max(other.y),
+        (one.y + one.height).min(other.y + other.height),
+    );
+    let below = other.y >= one.y + one.height;
+    let right = other.x >= one.x + one.width;
+    let (leaves, arrives) = (
+        if below { one.y + one.height } else { one.y },
+        if below {
+            other.y
+        } else {
+            other.y + other.height
+        },
+    );
+    if across.0 < across.1 {
+        let x = (across.0 + across.1) / 2.0;
+        return vec![(x, leaves), (x, arrives)];
+    }
+    let (out, into) = (
+        if right { one.x + one.width } else { one.x },
+        if right {
+            other.x
+        } else {
+            other.x + other.width
+        },
+    );
+    if down.0 < down.1 {
+        let y = (down.0 + down.1) / 2.0;
+        return vec![(out, y), (into, y)];
+    }
+    let (x, y) = (centre_of(one).0, centre_of(other).1);
+    vec![(x, leaves), (x, y), (into, y)]
+}
+
 fn centre_of(rect: &Placed) -> (f64, f64) {
     (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
 }
@@ -2760,6 +3099,217 @@ mod tests {
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
         render(&diagram, &Style::default())
     }
+
+    /// One definition of `source` drawn with nothing beside it, so that
+    /// what it owns is listed in it and set on its border: beside the
+    /// definition that types it, a feature is a node of its own.
+    fn alone(source: &str, name: &str) -> Diagram {
+        let ws = resolved(source);
+        let only = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == name)
+            .map(|(id, _)| id)
+            .unwrap();
+        definition_diagram(ws.model(), &[only])
+    }
+
+    /// The drawing of `source` with lines put in by hand, each from one
+    /// box to another by name and landing on the feature of the first it
+    /// names. How a line is routed past a box, round to itself or onto a
+    /// port's square is the renderer's whatever the line stands for, and
+    /// a general view no longer draws the lines these were first written
+    /// against -- a diamond from a definition to the definition typing
+    /// one of its features.
+    fn joined_by_hand(source: &str, lines: &[(&str, &str, Relation, Option<&str>)]) -> Diagram {
+        let ws = resolved(source);
+        let mut diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let at = |name: &str| {
+            diagram
+                .nodes
+                .iter()
+                .position(|node| node.name == name)
+                .unwrap_or_else(|| panic!("no box named {name}"))
+        };
+        let added: Vec<crate::Edge> = lines
+            .iter()
+            .map(|&(from, to, relation, end)| crate::Edge {
+                from: at(from),
+                to: at(to),
+                relation,
+                roles: (None, None),
+                frames: (None, None),
+                ends: (end.map(str::to_string), None),
+                label: None,
+            })
+            .collect();
+        diagram.edges.extend(added);
+        diagram
+    }
+
+    #[test]
+    fn an_import_is_a_dashed_arrow_that_stops_on_the_frame() {
+        // `import`: a dashed line, an open head, `'«' VisibilityIndicator?
+        // 'import' '»'` on it -- to the package's frame, which is the
+        // namespace node a package is
+        let mut ws = resolved(
+            "package Lib { part def L1; }\n\
+             package User { private import Lib::*; part def U1; }\n",
+        );
+        let found: Vec<_> = ws
+            .model()
+            .descendants(ws.root())
+            .into_iter()
+            .filter(|&id| ws.model().kind(id).is_a(sysml_model::ElementKind::Import))
+            .collect();
+        let imports = found
+            .into_iter()
+            .filter_map(|id| Some((id, ws.import_of(id)?)))
+            .collect();
+        let diagram = crate::definition_diagram_with_imports(ws.model(), &[ws.root()], &imports);
+        let style = Style::default();
+        let layout = layout(&diagram, &style);
+        let svg = to_svg(&diagram, &layout, &style);
+        assert!(svg.contains(">\u{ab}private import\u{bb}*</text>"), "{svg}");
+        let drawn = svg
+            .lines()
+            .find(|line| line.contains("class=\"dependency\""))
+            .unwrap_or_else(|| panic!("no dashed line in {svg}"));
+        assert!(drawn.contains("marker-end=\"url(#transition)\""), "{drawn}");
+        // both ends are on the frames' borders: the body of each, under
+        // its tab, or the top of the tab itself
+        let numbers: Vec<f64> = drawn
+            .split(['"', ' '])
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        let ends = [
+            (numbers[0], numbers[1]),
+            (numbers[numbers.len() - 2], numbers[numbers.len() - 1]),
+        ];
+        let on_a_frame = |(x, y): (f64, f64)| {
+            layout.packages.iter().any(|frame| {
+                let within = x >= frame.x - 0.1 && x <= frame.x + frame.width + 0.1;
+                let tab = style.package_tab();
+                within
+                    && [frame.y, frame.y + tab, frame.y + frame.height]
+                        .iter()
+                        .any(|border| (y - border).abs() < 0.1)
+            })
+        };
+        assert!(
+            ends.into_iter().all(on_a_frame),
+            "{drawn} {:?}",
+            layout.packages
+        );
+    }
+
+    #[test]
+    fn a_line_nobody_routed_runs_from_border_to_border() {
+        let rect = |x, y, width, height| place(0, x, y, width, height);
+        // facing across a gap: straight
+        assert_eq!(
+            between(
+                &rect(0.0, 0.0, 100.0, 50.0),
+                &rect(20.0, 200.0, 100.0, 50.0)
+            ),
+            [(60.0, 50.0), (60.0, 200.0)]
+        );
+        assert_eq!(
+            between(
+                &rect(0.0, 0.0, 100.0, 50.0),
+                &rect(300.0, 10.0, 100.0, 50.0)
+            ),
+            [(100.0, 30.0), (300.0, 30.0)]
+        );
+        // neither: one bend
+        assert_eq!(
+            between(
+                &rect(0.0, 0.0, 100.0, 50.0),
+                &rect(300.0, 200.0, 100.0, 50.0)
+            ),
+            [(50.0, 50.0), (50.0, 225.0), (300.0, 225.0)]
+        );
+        // one inside the other: from the nearest side in
+        assert_eq!(
+            between(
+                &rect(0.0, 0.0, 400.0, 400.0),
+                &rect(20.0, 100.0, 100.0, 50.0)
+            ),
+            [(0.0, 125.0), (20.0, 125.0)]
+        );
+        assert_eq!(
+            between(
+                &rect(20.0, 100.0, 100.0, 50.0),
+                &rect(0.0, 0.0, 400.0, 400.0)
+            ),
+            [(20.0, 125.0), (0.0, 125.0)]
+        );
+        // and a route the engine ended short of the frame is brought to it
+        let frame = rect(100.0, 100.0, 200.0, 100.0);
+        let mut walked = vec![(250.0, 0.0), (250.0, 60.0)];
+        land(&mut walked, &frame, 50.0, 20.0);
+        assert_eq!(walked[1], (250.0, 100.0));
+        let mut over_the_tab = vec![(120.0, 0.0), (120.0, 60.0)];
+        land(&mut over_the_tab, &frame, 50.0, 20.0);
+        assert_eq!(over_the_tab[1], (120.0, 80.0));
+    }
+
+    #[test]
+    fn what_an_end_says_of_itself_is_written_where_the_line_ends() {
+        // `connection-graphical`: `rolename` and `multiplicity` at each end
+        let ws = resolved(
+            "part def A;\npart def Sys {\n\tpart a1 : A; part a2 : A;\n\
+             \tconnect [1] src ::> a1 to [0..*] dst ::> a2;\n}\n",
+        );
+        let sys = ws
+            .named_elements()
+            .find(|(_, name)| *name == "Sys")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = interconnection_diagram(ws.model(), sys);
+        let svg = render(&diagram, &Style::default());
+        assert_eq!(super::asides(&svg, "src [1]").len(), 1, "{svg}");
+        assert_eq!(super::asides(&svg, "dst [0..*]").len(), 1, "{svg}");
+        // and no square is drawn for an end that names no port
+        assert!(!svg.contains("<rect class=\"port\""), "{svg}");
+    }
+
+    #[test]
+    fn a_note_about_a_line_of_a_box_stops_at_that_line() {
+        // `annotation-link` to an `element-inside-textual-compartment`
+        let ws = resolved(
+            "part def B { attribute u; attribute mass; }\n\
+             comment about B::mass /* the mass of it */\n",
+        );
+        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let style = Style::default();
+        let layout = layout(&diagram, &style);
+        let svg = to_svg(&diagram, &layout, &style);
+        let b = &layout.placed[0];
+        let y = line_height_of(&diagram.nodes[0], b, "mass", &style).expect("B lists mass");
+        // the second line of the one compartment, and inside the box
+        assert!(y > b.y && y < b.y + b.height);
+        assert!(
+            y > line_height_of(&diagram.nodes[0], b, "u", &style).unwrap(),
+            "{y}"
+        );
+        let link = svg
+            .lines()
+            .find(|line| line.contains("class=\"dependency\""))
+            .unwrap_or_else(|| panic!("no link in {svg}"));
+        assert!(link.contains(&format!("y2=\"{y:.1}\"")), "{link}");
+        assert!(
+            link.contains(&format!("x2=\"{:.1}\"", b.x))
+                || link.contains(&format!("x2=\"{:.1}\"", b.x + b.width)),
+            "{link}"
+        );
+    }
+
+    const BOLTED: &str = "part def LugBolt;\npart def Wheel;\npart def Chassis;\n";
+    const BOLTS: [(&str, &str, Relation, Option<&str>); 3] = [
+        ("Wheel", "LugBolt", Relation::Composition, None),
+        ("Chassis", "Wheel", Relation::Composition, None),
+        ("Chassis", "LugBolt", Relation::Composition, None),
+    ];
 
     /// A route that already ends at the square an earlier line settled is
     /// left as the engine drew it: there is nothing to bring round.
@@ -2848,7 +3398,7 @@ mod tests {
         // routes, swimlanes and package frames are all read in canvas
         // coordinates, so sliding the boxes clear of the corner has to
         // slide them too or the drawing comes apart
-        let ws = resolved("port def Fuel;\npart def Tank { port aVeryLongPortName : Fuel; }\n");
+        let ws = resolved("port def Fuel;\npart def Tank { port aVeryLongPortName; }\n");
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
         let tight = Layout {
@@ -2918,7 +3468,7 @@ mod tests {
     #[test]
     fn the_canvas_leaves_room_for_the_names_written_outside_the_boxes() {
         let source = "port def Fuel;\n\
-             part def Tank { port aVeryLongPortNameIndeed : Fuel; }\n";
+             part def Tank { port aVeryLongPortNameIndeed[1]; }\n";
         let ws = resolved(source);
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
@@ -3083,13 +3633,12 @@ mod tests {
     fn a_line_that_would_run_under_a_box_steps_around_it() {
         // `Chassis` is made of a wheel and of a bolt the wheel is made
         // of too, so the line to the bolt has a row to get past
-        let svg = svg_routed_here(
-            "part def LugBolt;\n\
-             part def Wheel { part lb : LugBolt; }\n\
-             part def Chassis {\n\
-             	part w : Wheel;\n\
-             	part lb : LugBolt;\n\
-             }\n",
+        let diagram = joined_by_hand(BOLTED, &BOLTS);
+        let style = Style::default();
+        let svg = to_svg(
+            &diagram,
+            &crate::tests::routed_here(&diagram, &style),
+            &style,
         );
         // the detour is a three-segment path, not a straight line
         assert!(svg.contains("<path class=\"edge\" fill=\"none\" d=\"M "));
@@ -3445,15 +3994,7 @@ mod tests {
 
     #[test]
     fn a_detour_is_kept_inside_the_canvas() {
-        let ws = resolved(
-            "part def LugBolt;\n\
-             part def Wheel { part lb : LugBolt; }\n\
-             part def Chassis {\n\
-             	part w : Wheel;\n\
-             	part lb : LugBolt;\n\
-             }\n",
-        );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let diagram = joined_by_hand(BOLTED, &BOLTS);
         let style = Style::default();
         let placed = crate::tests::routed_here(&diagram, &style);
         let svg = to_svg(&diagram, &placed, &style);
@@ -3529,7 +4070,8 @@ mod tests {
     fn anything_but_a_specialization_arrives_at_the_middle() {
         let ws = resolved("part def Engine;\npart def Vehicle { part eng : Engine; }\n");
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
-        assert_eq!(arrivals(&diagram), vec![0.5]);
+        // the diamond to the part, and the part's line to its definition
+        assert_eq!(arrivals(&diagram), vec![0.5, 0.5]);
     }
 
     #[test]
@@ -3691,13 +4233,13 @@ mod tests {
         // the name beside the glyph, the type in the compartment
         assert!(svg.contains(">cold</text>"), "{svg}");
         assert!(svg.contains(">hot</text>"), "{svg}");
-        assert!(svg.contains(">in item cold : Temp</text>"), "{svg}");
+        assert!(svg.contains(">^in cold : Temp</text>"), "{svg}");
     }
 
     #[test]
     fn a_name_that_reaches_through_the_border_is_a_proxy() {
-        // `proxy-v`/`proxy-h` stand a circle in for what a name reaches
-        // through the border, where a port it declares is a square
+        // `proxy-v`/`proxy-h` stand a filled disc in for what a name
+        // reaches through the border, where a port it declares is a square
         let mut out = String::new();
         port(
             &mut out,
@@ -3708,7 +4250,7 @@ mod tests {
             None,
             &Style::default(),
         );
-        assert!(out.contains("<circle class=\"port\""), "{out}");
+        assert!(out.contains("<circle class=\"initial\""), "{out}");
         let mut declared = String::new();
         port(
             &mut declared,
@@ -3846,12 +4388,13 @@ mod tests {
     }
 
     #[test]
-    fn a_named_transition_is_labelled_on_its_arrow() {
+    fn a_transition_is_labelled_with_what_it_waits_for_and_not_its_name() {
         let ws = resolved(
-            "state def Modes {\n\
+            "item def Pressed;\n\
+             state def Modes {\n\
              \tstate off;\n\
              \tstate on;\n\
-             \ttransition off_to_on first off then on;\n\
+             \ttransition off_to_on first off accept Pressed then on;\n\
              }\n",
         );
         let modes = ws
@@ -3863,7 +4406,8 @@ mod tests {
             &interconnection_diagram(ws.model(), modes),
             &Style::default(),
         );
-        assert!(svg.contains(">off_to_on</text>"), "{svg}");
+        assert!(svg.contains(">Pressed</text>"), "{svg}");
+        assert!(!svg.contains("off_to_on"), "{svg}");
     }
 
     #[test]
@@ -4092,8 +4636,26 @@ mod tests {
         let diagram = interconnection_diagram(ws.model(), power);
         let layout = crate::layout(&diagram, &Style::default());
         let svg = to_svg(&diagram, &layout, &Style::default());
-        assert_eq!(svg.matches("class=\"lane\"").count(), 2, "{svg}");
-        assert!(svg.contains(">Engine</text>"), "{svg}");
+        assert_eq!(svg.matches("<rect class=\"lane\"").count(), 2, "{svg}");
+        // Table 16 heads a swimlane as a name compartment is written --
+        // `«performer»` over the performer -- with `perform actions`
+        // under the rule
+        for line in [
+            "\u{ab}performer\u{bb}",
+            "Engine",
+            "Gearbox",
+            "perform actions",
+        ] {
+            assert!(svg.contains(&format!(">{line}</text>")), "{line}: {svg}");
+        }
+        assert_eq!(svg.matches(">perform actions</text>").count(), 2, "{svg}");
+        // `swimlane` is a dashed rectangle
+        assert!(
+            svg.contains(
+                ".lane { fill: none; stroke: #000000; stroke-width: 1; stroke-dasharray: 6 4; }"
+            ),
+            "{svg}"
+        );
 
         // the lanes touch on their vertical edges and are aligned along
         // the top and the bottom, the way the standard's note has it
@@ -4268,19 +4830,38 @@ mod tests {
              \tstate on;\n\
              \ttransition off_to_on first off then on;\n\
              \tsuccession on then off;\n\
+             }\n\
+             action def Steps {\n\
+             \taction a; action b; action c;\n\
+             \tfirst a then b;\n\
+             \tfirst a if true then c;\n\
+             \tsuccession flow from b to c;\n\
              }\n",
         );
-        let modes = ws
-            .named_elements()
-            .find(|(_, name)| *name == "Modes")
-            .map(|(id, _)| id)
-            .unwrap();
-        let svg = render(
-            &interconnection_diagram(ws.model(), modes),
-            &Style::default(),
-        );
-        assert_eq!(svg.matches("class=\"succession\"").count(), 1, "{svg}");
+        let drawn = |name: &str| {
+            let owner = ws
+                .named_elements()
+                .find(|(_, declared)| *declared == name)
+                .map(|(id, _)| id)
+                .unwrap();
+            render(
+                &interconnection_diagram(ws.model(), owner),
+                &Style::default(),
+            )
+        };
+        // `aflow-succession`, with or without its guard, and
+        // `succession-flow`, which is told from it by its filled head
+        let svg = drawn("Steps");
+        assert_eq!(svg.matches("class=\"succession\"").count(), 3, "{svg}");
+        assert_eq!(svg.matches("class=\"edge\"").count(), 0, "{svg}");
+        assert_eq!(svg.matches("url(#flow)").count(), 1, "{svg}");
+        assert!(svg.contains(">[true]</text>"), "{svg}");
         assert!(svg.contains("stroke-dasharray: 4 3"), "{svg}");
+        // and between states both the transition and the succession are
+        // the plain line every state figure of the standard draws
+        let svg = drawn("Modes");
+        assert_eq!(svg.matches("class=\"succession\"").count(), 0, "{svg}");
+        assert_eq!(svg.matches("class=\"edge\"").count(), 2, "{svg}");
     }
 
     #[test]
@@ -4352,22 +4933,24 @@ mod tests {
         // compartment-stack port-l* port-r* port-t* port-b*` -- a port
         // only listed in a compartment is one a reader cannot see
         // anything connect to.
-        let svg = svg_of(
+        let diagram = alone(
             "port def Fuel;\n\
              port def Air;\n\
              part def Engine {\n\
              \tport fuelIn : Fuel;\n\
              \tport airIn : Air;\n\
              }\n",
+            "Engine",
         );
+        let svg = render(&diagram, &Style::default());
         assert_eq!(svg.matches("<rect class=\"port\"").count(), 2, "{svg}");
         // each is named beside itself. The name alone: the compartment
         // an inch away says what it is typed by, and a second copy of
         // that only gives a line more to be drawn through
-        assert!(svg.contains(">fuelIn</text>"), "{svg}");
-        assert!(svg.contains(">airIn</text>"), "{svg}");
-        assert!(!svg.contains(">fuelIn : Fuel</text>"), "{svg}");
-        assert!(svg.contains(">port fuelIn : Fuel</text>"), "{svg}");
+        assert_eq!(super::asides(&svg, "fuelIn").len(), 1, "{svg}");
+        assert_eq!(super::asides(&svg, "airIn").len(), 1, "{svg}");
+        assert!(super::asides(&svg, "fuelIn : Fuel").is_empty(), "{svg}");
+        assert!(svg.contains(">fuelIn : Fuel</text>"), "{svg}");
         // and the two sit on opposite edges rather than on top of one
         // another
         let squares: Vec<&str> = svg.matches("<rect class=\"port\"").collect();
@@ -4383,8 +4966,10 @@ mod tests {
         // whichever border it chose. Placing the square by the straight
         // line to the other box instead leaves it on a border the line
         // never touches, with the diamond stranded somewhere else.
-        let ws = resolved("port def Fuel;\npart def Tank { port out1 : Fuel; }\n");
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let diagram = joined_by_hand(
+            "port def Fuel;\npart def Tank { port out1; }\n",
+            &[("Tank", "Fuel", Relation::Reference, Some("out1"))],
+        );
         let style = Style::default();
         let mut layout = crate::tests::routed_here(&diagram, &style);
         let at = diagram
@@ -4419,14 +5004,15 @@ mod tests {
         // the lines are held apart by a lane each; the squares they end
         // on have to be held apart by the same amount, or three lines
         // arrive at one square and two of them look unattached
-        let svg = svg_of(
-            "port def Sig;\n\
-             part def Box {\n\
-             \tport p : Sig;\n\
-             \tport q : Sig;\n\
-             \tport r : Sig;\n\
-             }\n",
+        let diagram = joined_by_hand(
+            "port def Sig;\npart def Box { port p; port q; port r; }\n",
+            &[
+                ("Box", "Sig", Relation::Reference, Some("p")),
+                ("Box", "Sig", Relation::Reference, Some("q")),
+                ("Box", "Sig", Relation::Reference, Some("r")),
+            ],
         );
+        let svg = render(&diagram, &Style::default());
         let squares: Vec<&str> = svg
             .match_indices("<rect class=\"port\"")
             .map(|(at, _)| &svg[at..at + 46])
@@ -4446,15 +5032,13 @@ mod tests {
     fn ports_facing_two_boxes_the_same_way_are_spread_along_the_border() {
         // two features can be typed by two definitions that lie the same
         // way, and the border point each faces is then the same point
-        let ws = resolved(
-            "port def One;\n\
-             port def Two;\n\
-             part def Box {\n\
-             \tport p : One;\n\
-             \tport q : Two;\n\
-             }\n",
+        let diagram = joined_by_hand(
+            "port def One;\nport def Two;\npart def Box { port p; port q; }\n",
+            &[
+                ("Box", "One", Relation::Reference, Some("p")),
+                ("Box", "Two", Relation::Reference, Some("q")),
+            ],
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
         let mut layout = layout(&diagram, &style);
         let box_at = diagram.edges[0].from;
@@ -4485,7 +5069,11 @@ mod tests {
         // there is no other box to face, so the border point works out
         // as the box's own middle -- inside it, on no border at all.
         // The loop leaves the bottom border, and the square goes there.
-        let svg = svg_of("port def Chain { port next : Chain; }\n");
+        let diagram = joined_by_hand(
+            "port def Chain { port next; }\n",
+            &[("Chain", "Chain", Relation::Reference, Some("next"))],
+        );
+        let svg = render(&diagram, &Style::default());
         let drawn = svg.split("d=\"M ").nth(1).expect("a loop is drawn");
         let start: Vec<f64> = drawn
             .split(' ')
@@ -4510,12 +5098,13 @@ mod tests {
         // `Tall` beside A puts the gap under the row below B, which sits
         // under A; turned there, the loop's legs ran down through B and
         // read as A composing B three times over.
-        let ws = resolved(
-            "part def A { part again : A; part b : B; }\n\
-             part def B { attribute x; }\n\
-             part def Tall { attribute a1; }\n",
+        let diagram = joined_by_hand(
+            "part def A;\npart def B { attribute x; }\npart def Tall { attribute a1; }\n",
+            &[
+                ("A", "A", Relation::Composition, None),
+                ("A", "B", Relation::Composition, None),
+            ],
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
         let named = |name: &str| {
             diagram
@@ -4581,12 +5170,10 @@ mod tests {
         // straight line would cross. The glyph an action's parameter is
         // drawn as has to go with it, or it is left on a border the
         // line never touches.
-        let ws = resolved(
-            "attribute def Millis;\n\
-             action def Wait { in millis : Millis; }\n\
-             part def Wall;\n",
+        let diagram = joined_by_hand(
+            "attribute def Millis;\naction def Wait { in millis; }\npart def Wall;\n",
+            &[("Wait", "Millis", Relation::Reference, Some("millis"))],
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
         let mut layout = crate::tests::routed_here(&diagram, &style);
         let at = diagram
@@ -4819,16 +5406,14 @@ mod tests {
         // both would leave the middle of the border it faces them
         // through, piling their markers -- and the square of any port
         // they name -- on the one point
-        let ws = resolved(
-            "attribute def One;\n\
-             attribute def Two;\n\
-             action def Act {\n\
-             \tin a : One;\n\
-             \tin b : Two;\n\
-             }\n\
-             part def Wall;\n",
+        let diagram = joined_by_hand(
+            "attribute def One;\nattribute def Two;\n\
+             action def Act { in a; in b; }\npart def Wall;\n",
+            &[
+                ("Act", "One", Relation::Reference, Some("a")),
+                ("Act", "Two", Relation::Reference, Some("b")),
+            ],
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
         let style = Style::default();
         let mut layout = layout(&diagram, &style);
         let act = diagram.edges[0].from;
@@ -4915,20 +5500,22 @@ mod tests {
 
     #[test]
     fn each_compartment_gets_a_rule_a_label_and_one_line_each() {
-        let svg = svg_of(
+        let diagram = alone(
             "part def FuelPort;\n\
              part def Engine {\n\
              	attribute power;\n\
              	port fuelIn : FuelPort;\n\
              }\n",
+            "Engine",
         );
+        let svg = render(&diagram, &Style::default());
         // one rule and one label per compartment: the standard names
         // every compartment after what it holds
         assert_eq!(svg.matches("<line class=\"rule\"").count(), 2);
         assert!(svg.contains(">attributes</text>"), "{svg}");
         assert!(svg.contains(">ports</text>"), "{svg}");
-        assert!(svg.contains(">attribute power</text>"));
-        assert!(svg.contains(">port fuelIn : FuelPort</text>"));
+        assert!(svg.contains(">power</text>"));
+        assert!(svg.contains(">fuelIn : FuelPort</text>"));
     }
 
     #[test]
@@ -4950,7 +5537,66 @@ mod tests {
         // the part and the sub-part it holds
         assert_eq!(svg.matches("<rect class=\"box\"").count(), 2);
         assert!(svg.contains(">w : Wheel</text>"));
-        assert!(svg.contains(">bolt : Bolt</text>"));
+        assert!(svg.contains(">^bolt : Bolt</text>"));
+    }
+
+    #[test]
+    fn a_flow_stops_at_a_crossed_circle() {
+        // `terminate-node` is a circle with the cross inside it, where a
+        // bare cross is no figure of the notation
+        let ws = resolved("action def A { action a; action stop terminate; first a then stop; }\n");
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "A")
+            .map(|(id, _)| id)
+            .unwrap();
+        let svg = render(
+            &interconnection_diagram(ws.model(), owner),
+            &Style::default(),
+        );
+        let glyph = svg
+            .lines()
+            .position(|line| line.starts_with("<circle class=\"box\""))
+            .expect("the circle");
+        assert!(
+            svg.lines()
+                .nth(glyph + 1)
+                .is_some_and(|line| line.starts_with("<path class=\"rule\" d=\"M ")),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn a_usage_referred_to_is_drawn_with_a_dashed_outline() {
+        // `part-ref`: the figure of `part` with its border dashed
+        let ws = resolved("part def E;\npart def Car { part e : E; ref part driver : E; }\n");
+        let car = ws
+            .named_elements()
+            .find(|(_, name)| *name == "Car")
+            .map(|(id, _)| id)
+            .unwrap();
+        let svg = render(&interconnection_diagram(ws.model(), car), &Style::default());
+        assert_eq!(svg.matches("<rect class=\"box\"").count(), 1, "{svg}");
+        assert_eq!(svg.matches("<rect class=\"box ref\"").count(), 1, "{svg}");
+        assert!(svg.contains(".ref { stroke-dasharray: 6 4; }"), "{svg}");
+        assert!(svg.contains(">\u{ab}ref part\u{bb}</text>"), "{svg}");
+    }
+
+    #[test]
+    fn a_compartment_is_titled_in_the_middle() {
+        // every `*-compartment` figure of the standard centres its title
+        // over lines that start at the left
+        let svg = svg_of("part def A { attribute mass; }\n");
+        let title = svg
+            .lines()
+            .find(|line| line.contains(">attributes</text>"))
+            .expect("the title");
+        assert!(title.contains("text-anchor=\"middle\""), "{title}");
+        let line = svg
+            .lines()
+            .find(|line| line.contains(">mass</text>"))
+            .expect("the line");
+        assert!(!line.contains("text-anchor"), "{line}");
     }
 
     #[test]
@@ -5000,7 +5646,9 @@ mod tests {
         let diagram = definition_diagram(&model, &[definition]);
         let svg = render(&diagram, &Style::default());
 
-        assert!(svg.contains("A&lt;B&gt;&amp;&quot;C&quot;&apos;D&apos;"));
+        // (in the quotes a name that is not a basic one is written in,
+        // with its own quotes escaped the way SysML escapes them)
+        assert!(svg.contains("&apos;A&lt;B&gt;&amp;&quot;C&quot;\\&apos;D\\&apos;&apos;"));
         assert!(!svg.contains("A<B>"));
     }
 
@@ -5033,18 +5681,22 @@ mod tests {
         model.set(
             definition,
             "declaredName",
-            Value::String(format!("Bel{dropped}l")),
+            Value::String(format!("Bel{dropped}l No. 5")),
         );
         let diagram = definition_diagram(&model, &[definition]);
         let svg = render(&diagram, &Style::default());
-        assert!(svg.contains("Bell"));
+        assert!(svg.contains("Bell No. 5"));
         assert!(svg.chars().all(xml_carries), "the SVG is not well-formed");
 
         // and the box is the size the name without them measures, since
         // that is the width it was laid out at
         let mut plain = Model::new();
         let same = plain.create(ElementKind::PartDefinition);
-        plain.set(same, "declaredName", Value::String("Bell".to_string()));
+        plain.set(
+            same,
+            "declaredName",
+            Value::String("Bell No. 5".to_string()),
+        );
         let plain = render(&definition_diagram(&plain, &[same]), &Style::default());
         assert_eq!(svg, plain);
     }
@@ -5124,7 +5776,7 @@ mod port_tests {
         let svg = to_svg(&diagram, &placed, &style);
 
         let y_of = |name: &str| -> f64 {
-            let at = svg.find(&format!(">{name}</text>")).unwrap();
+            let at = super::asides(&svg, name)[0];
             let head = &svg[..at];
             let start = head.rfind("y=\"").unwrap() + 3;
             head[start..].split('"').next().unwrap().parse().unwrap()
@@ -5132,7 +5784,7 @@ mod port_tests {
         // each name sits beside its own port, on the border of the box
         // that declares it, rather than beside the line between them
         let x_of = |name: &str| -> f64 {
-            let at = svg.find(&format!(">{name}</text>")).unwrap();
+            let at = super::asides(&svg, name)[0];
             let head = &svg[..at];
             let start = head.rfind("x=\"").unwrap() + 3;
             head[start..].split('"').next().unwrap().parse().unwrap()
@@ -5423,7 +6075,7 @@ pub(crate) mod anchor_tests {
         let svg = to_svg(&diagram, &layout, &style);
 
         // one vent square, and no line drawn through the tank to it
-        assert_eq!(svg.matches(">vent</text>").count(), 1, "{svg}");
+        assert_eq!(super::asides(&svg, "vent").len(), 1, "{svg}");
         let box_of = &layout.placed[tank];
         for d in svg
             .split("<path class=\"edge\" fill=\"none\" d=\"")

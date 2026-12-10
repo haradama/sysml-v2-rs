@@ -260,16 +260,18 @@ fn a_document_from_an_excluded_directory_is_read_with_the_files_beside_it() {
     assert_eq!(Client::messages(&found[usages.as_str()]), [] as [String; 0]);
 
     // the file alone declares no definition, so its own drawing is the
-    // tree; the folder it was written in declares one
+    // one usage, named for the type no box says; the folder it was
+    // written in declares that type
     let alone = client.request("sysml/diagram", json!({ "uri": usages }));
     let svg = alone["svg"].as_str().unwrap();
-    assert!(!svg.contains("<rect class=\"box\""), "{svg}");
+    assert_eq!(svg.matches("<rect class=\"box\"").count(), 1, "{svg}");
+    assert!(svg.contains(">w : Wheel<"), "{svg}");
     let folder = client.request(
         "sysml/diagram",
         json!({ "uri": usages, "scope": "directory" }),
     );
     let svg = folder["svg"].as_str().unwrap();
-    assert!(svg.contains("<rect class=\"box\""), "{svg}");
+    assert_eq!(svg.matches("<rect class=\"box\"").count(), 2, "{svg}");
     assert!(svg.contains(">Wheel<"), "{svg}");
 
     // What the document brought in, it takes away when it closes: the

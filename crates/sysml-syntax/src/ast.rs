@@ -409,6 +409,40 @@ pub fn is_name_chain(node: &SyntaxNode) -> bool {
     }
 }
 
+/// What a dotted expression chains from, and the names it chains through
+/// in the order they are written: `x` and `u`, `v` of `x.u.v`, and the
+/// parenthesised cast and `level` of `(m as T).level`.
+///
+/// `FeatureChainExpression = ownedRelationship +=
+/// NonFeatureChainPrimaryArgumentMember '.' ownedRelationship +=
+/// FeatureChainMember` -- one expression however many names follow the
+/// dot, since `FeatureChainMember` is a reference to one feature or an
+/// owned chain of several. The tree nests a node for every dot, so both
+/// what builds the expression and what resolves its names read the
+/// nesting back through here. A step into a body (`xs.{in x; ...}`) is a
+/// collect, and is where the walk stops.
+pub fn chain_base(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<crate::SyntaxToken>)> {
+    let mut base = node.clone();
+    let mut names = Vec::new();
+    while base.kind() == SyntaxKind::PATH_EXPR
+        && base.children().all(|it| it.kind() != SyntaxKind::BODY_EXPR)
+    {
+        let mut children = base.children();
+        let (Some(first), None) = (children.next(), children.next()) else {
+            break;
+        };
+        let name = base
+            .children_with_tokens()
+            .filter_map(|it| it.into_token())
+            .filter(|it| matches!(it.kind(), SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME))
+            .last()?;
+        names.push(name);
+        base = first;
+    }
+    names.reverse();
+    (!names.is_empty()).then_some((base, names))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +450,7 @@ mod tests {
 
     #[test]
     fn every_accessor_walks() {
-        let text = "doc /* file header */\nlibrary package L {\n  package Inner { }\n  doc /* body */\n  alias A for B;\n  import Q::X;\n  comment about B /* c */\n  abstract part def B :> C, D { }\n  part u : ~P [2] :> s :>> r = 1 { }\n}\n";
+        let text = "doc /* file header */\nlibrary package L {\n  package Inner { }\n  doc /* body */\n  alias A for B;\n  private import Q::X;\n  comment about B /* c */\n  abstract part def B :> C, D { }\n  part u : ~P [2] :> s :>> r = 1 { }\n}\n";
         let parse = crate::parse(text);
         let file = SourceFile::cast(parse.syntax()).unwrap();
         assert!(SourceFile::cast(parse.syntax().children().next().unwrap()).is_none());
@@ -501,7 +535,7 @@ mod tests {
 
     #[test]
     fn walk_a_small_model() {
-        let text = "doc /* file */\npackage P {\n  doc /* pkg */\n  import Q::*;\n  abstract part def Vehicle :> Thing {\n    doc /* v */\n    attribute mass : Real = 10.0;\n  }\n}\n";
+        let text = "doc /* file */\npackage P {\n  doc /* pkg */\n  private import Q::*;\n  abstract part def Vehicle :> Thing {\n    doc /* v */\n    attribute mass : Real = 10.0;\n  }\n}\n";
         let parse = parse(text);
         assert!(parse.ok());
 

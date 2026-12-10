@@ -399,7 +399,29 @@ fn a_metadata_annotation_takes_the_base_its_own_language_names() {
 /// forbids it.
 ///
 /// The corpus is sound, so this is the checker being wrong about what
-/// it wrote, and the number that says so is zero.
+/// it wrote, and the number that says so is zero -- but for one element
+/// of the library itself. `Interfaces::Interface` declares `ref port :>>
+/// participant : Port [2..*] nonunique ordered`, a port of a part
+/// definition, and `checkPortUsageOwnedPortSpecialization` has it
+/// subset `Parts::Part::ownedPorts`, which is unique:
+/// `validateSubsettingUniquenessConformance` -- "if the subsettedFeature
+/// of a Subsetting has isUnique = true, then the subsettingFeature must
+/// have isUnique = true". The reference implementation writes the same
+/// subsetting (`sysml.library.xmi.implied`, `Interfaces.sysmlx`), so
+/// the two constraints disagree about the library as published, and
+/// what is written here is what both the first of them and the
+/// reference say.
+///
+/// And but for one chain. `checkFeatureValueBindingConnector` has the
+/// binding of an initial value, `x := 1`, featured by a feature whose
+/// `chainingFeature = Sequence{Base::things::that, Occurrences::
+/// Occurrence::startShot}`, and `validateFeatureChainingFeature
+/// Conformance` -- "each chainingFeature (other than the first) must be
+/// featured within the previous" -- has `startShot`, a feature of
+/// `Occurrence`, within `that`, which is typed by `Anything`. The chain
+/// one constraint asks for is one the other refuses, of every initial
+/// value there is; what is written is what the first asks for and the
+/// reference implementation writes.
 #[test]
 fn the_implied_relationships_written_down_are_a_model_the_standard_accepts() {
     let Some(root) = vendor() else { return };
@@ -414,15 +436,32 @@ fn the_implied_relationships_written_down_are_a_model_the_standard_accepts() {
         );
 
         let checked = ws.check_rules(&(0..files).collect::<Vec<_>>());
+        let at_the_start = |element: sysml_model::ElementId| {
+            let steps: Vec<String> = ws
+                .model()
+                .chaining_feature(element)
+                .iter()
+                .map(|&step| ws.qualified_name_of(step))
+                .collect();
+            steps == ["Base::things::that", "Occurrences::Occurrence::startShot"]
+        };
         let said: Vec<String> = checked
             .violations
             .iter()
+            .filter(|violation| {
+                violation.rule != "validateFeatureChainingFeatureConformance"
+                    || !at_the_start(violation.element)
+            })
             .map(|violation| {
                 format!(
                     "{} of `{}`",
                     violation.rule,
                     ws.qualified_name_of(violation.element)
                 )
+            })
+            .filter(|it| {
+                it != "validateSubsettingUniquenessConformance of \
+                       `Interfaces::Interface::participant::?`"
             })
             .collect();
         assert!(said.is_empty(), "{examples}:\n{}", said.join("\n"));

@@ -177,7 +177,16 @@ impl<'a> Generator<'a> {
                 // model in the doc
                 && !model.flag(id, "isNegated")
             {
-                let satisfied = model.get(id, "satisfiedRequirement").and_then(Value::as_id);
+                // `satisfy requirement r : R by p;` declares the
+                // requirement it satisfies, which is itself; the stub that
+                // answers for it is the one of the definition it is typed by
+                let satisfied = model
+                    .get(id, "satisfiedRequirement")
+                    .and_then(Value::as_id)
+                    .and_then(|satisfied| match satisfied == id {
+                        true => model.type_of(id),
+                        false => Some(satisfied),
+                    });
                 let by = model
                     .get(id, "satisfyingFeature")
                     .and_then(Value::as_id)

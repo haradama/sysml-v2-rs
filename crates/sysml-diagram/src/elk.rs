@@ -141,15 +141,23 @@ impl Built {
     ) {
         let holder = within.map_or(self.graph.root, |at| self.groups[at]);
         for (at, edge) in diagram.edges.iter().enumerate() {
-            if owners[at] != within {
+            if owners[at] != within || !engine_routes(diagram, edge) {
                 continue;
             }
-            let (tail, head) = if points_upward(edge.relation) {
-                (edge.to, edge.from)
+            let ((tail, tail_frame), (head, head_frame)) = if points_upward(edge.relation) {
+                ((edge.to, edge.frames.1), (edge.from, edge.frames.0))
             } else {
-                (edge.from, edge.to)
+                ((edge.from, edge.frames.0), (edge.to, edge.frames.1))
             };
-            let (tail, head) = (self.at(tail), self.at(head));
+            // an end that is a package is the node the package became
+            let ends = (
+                tail_frame.map(|frame| self.groups[frame]),
+                head_frame.map(|frame| self.groups[frame]),
+            );
+            let (tail, head) = (
+                ends.0.unwrap_or_else(|| self.at(tail)),
+                ends.1.unwrap_or_else(|| self.at(head)),
+            );
             let id = self.graph.create_edge(Some(holder));
             // Each end leaves by a port of its own, on the border the
             // layering points it out of: the bottom of the box above, the
@@ -160,7 +168,9 @@ impl Built {
             // spread them in no order, and a box's three diamonds went
             // to the three boxes below it criss-crossed. A line from a
             // box to itself is the engine's own to place.
-            match tail == head {
+            match tail == head || ends != (None, None) {
+                // and so is a line to a package, which has no border of
+                // this crate's measuring to keep a port on
                 true => {
                     self.graph.add_edge_source(id, ShapeId::Node(tail));
                     self.graph.add_edge_target(id, ShapeId::Node(head));
@@ -311,7 +321,11 @@ impl Built {
             .iter()
             .enumerate()
             .map(|(at, id)| {
-                let edge = self.graph.edge(id.expect("every relation becomes an edge"));
+                // a line the engine was not told of has no route of its
+                let Some(id) = id else {
+                    return Vec::new();
+                };
+                let edge = self.graph.edge(*id);
                 edge.sections.first().map_or_else(Vec::new, |&section| {
                     let (left, top) = edge
                         .containing_node
@@ -391,6 +405,7 @@ fn widen(
     x: f64,
     room: f64,
 ) {
+    let frames_moved: Vec<bool> = packages.iter().map(|frame| frame.x >= x).collect();
     for frame in packages.iter_mut() {
         if frame.x >= x {
             frame.x += room;
@@ -399,13 +414,19 @@ fn widen(
         }
     }
     let moved: Vec<bool> = placed.iter().map(|placed| placed.x >= x).collect();
+    // an end on a frame goes where the frame went
+    let went = |node: usize, frame: Option<usize>| match frame {
+        Some(frame) => frames_moved[frame],
+        None => moved[node],
+    };
     for (placed, &moved) in placed.iter_mut().zip(&moved) {
         if moved {
             placed.x += room;
         }
     }
     for (route, edge) in routes.iter_mut().zip(&diagram.edges) {
-        let shifts = shifted(route, (moved[edge.from], moved[edge.to]), x);
+        let ends = (went(edge.from, edge.frames.0), went(edge.to, edge.frames.1));
+        let shifts = shifted(route, ends, x);
         for (point, shifts) in route.iter_mut().zip(shifts) {
             if shifts {
                 point.0 += room;
@@ -456,21 +477,46 @@ fn shifted(route: &[(f64, f64)], ends: (bool, bool), x: f64) -> Vec<bool> {
 /// The packages each edge is written in: the innermost one holding both
 /// of its ends, or the whole drawing where they are in different packages.
 fn edge_owners(diagram: &Diagram) -> Vec<Option<usize>> {
-    let holders: Vec<Vec<usize>> = (0..diagram.nodes.len())
-        .map(|node| holding(diagram, node))
-        .collect();
     diagram
         .edges
         .iter()
         .map(|edge| {
-            holders[edge.from]
-                .iter()
-                .zip(&holders[edge.to])
+            let (from, to) = end_holders(diagram, edge);
+            from.iter()
+                .zip(&to)
                 .take_while(|(one, other)| one == other)
                 .map(|(one, _)| *one)
                 .last()
         })
         .collect()
+}
+
+/// The packages each end of an edge is inside, outermost first: those
+/// round the box it ends on, or round the package where it ends on one.
+fn end_holders(diagram: &Diagram, edge: &crate::Edge) -> (Vec<usize>, Vec<usize>) {
+    let of = |node: usize, frame: Option<usize>| match frame {
+        Some(frame) => {
+            let mut chain: Vec<usize> =
+                std::iter::successors(enclosing(diagram, frame), |&at| enclosing(diagram, at))
+                    .collect();
+            chain.reverse();
+            chain
+        }
+        None => holding(diagram, node),
+    };
+    (of(edge.from, edge.frames.0), of(edge.to, edge.frames.1))
+}
+
+/// Whether the engine is told of an edge. One from a package to something
+/// inside that package is not: the engine lays a node's contents out
+/// within it, and a line from the node to its own inside is no edge of
+/// either graph.
+fn engine_routes(diagram: &Diagram, edge: &crate::Edge) -> bool {
+    let (from, to) = end_holders(diagram, edge);
+    let inside = |frame: Option<usize>, holders: &[usize], other: Option<usize>| {
+        frame.is_some_and(|frame| holders.contains(&frame) || other == Some(frame))
+    };
+    !inside(edge.frames.0, &to, edge.frames.1) && !inside(edge.frames.1, &from, edge.frames.0)
 }
 
 /// The packages a box is inside, outermost first.
@@ -719,13 +765,16 @@ mod tests {
         // the composition crosses between the two sub-packages, so `Outer`
         // is the node that holds it -- and its bends are `Outer`'s own,
         // which have to be read back onto the whole canvas
-        assert_eq!(diagram.edges.len(), 1);
-        let route = &layout.routes[0];
-        assert!(route.len() >= 2, "{route:?}");
+        // (the line from the part to what defines it; the diamond to the
+        // part is `Wholes`' own)
+        assert_eq!(diagram.edges.len(), 2);
         let outer = &layout.packages[0];
-        for &(x, y) in route {
-            assert!(x >= outer.x && x <= outer.x + outer.width, "{route:?}");
-            assert!(y >= outer.y && y <= outer.y + outer.height, "{route:?}");
+        for route in &layout.routes {
+            assert!(route.len() >= 2, "{route:?}");
+            for &(x, y) in route {
+                assert!(x >= outer.x && x <= outer.x + outer.width, "{route:?}");
+                assert!(y >= outer.y && y <= outer.y + outer.height, "{route:?}");
+            }
         }
     }
 

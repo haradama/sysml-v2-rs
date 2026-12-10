@@ -11,7 +11,7 @@
 //! what an end reached through a chain participates in.
 
 use sysml_model::{ElementId, ElementKind, Value};
-use sysml_syntax::{Dialect, SyntaxKind, SyntaxNode, TextRange};
+use sysml_syntax::{Dialect, SyntaxKind, SyntaxNode, TextRange, TextSize};
 
 use crate::syntax::*;
 use crate::{Reached, Reference, ResolveStats, Workspace};
@@ -81,6 +81,18 @@ impl Workspace {
         self.claimed.insert(made);
         made
     }
+    /// What `elem` declares, for [`relationship_for`]: a definition is a
+    /// classifier unless it is KerML's `type`.
+    fn declares(&self, elem: ElementId, is_definition: bool) -> Declares {
+        match (
+            is_definition,
+            self.model.kind(elem).is_a(ElementKind::Classifier),
+        ) {
+            (false, _) => Declares::Feature,
+            (true, true) => Declares::Classifier,
+            (true, false) => Declares::Type,
+        }
+    }
     /// Create the relationship element for one resolved target.
     pub(crate) fn reify(
         &mut self,
@@ -97,7 +109,8 @@ impl Workspace {
         // another name -- the metamodel redefines the one as the
         // other -- so both are kept, and whatever reads the type of a
         // typing reads this one too.
-        let (kind, source_prop, target_prop) = relationship_for(part, is_definition);
+        let (kind, source_prop, target_prop) =
+            relationship_for(part, self.declares(elem, is_definition));
         if kind == ElementKind::FeatureTyping
             && self.model.kind(target) == ElementKind::ConjugatedPortDefinition
         {
@@ -171,7 +184,18 @@ impl Workspace {
         // the steps are named from where the declaration is, not from
         // inside the relationship that will hold them
         let chain = self.chain_steps(elem, segments, steps);
-        let (kind, source_prop, target_prop) = relationship_for(part, is_definition);
+        let relationship = relationship_for(part, self.declares(elem, is_definition));
+        self.refers_through_chain(elem, relationship, chain);
+    }
+    /// [`Workspace::reify_through`], of a chain already resolved: the
+    /// relationship `elem` owns, and the chain it owns in turn.
+    fn refers_through_chain(
+        &mut self,
+        elem: ElementId,
+        relationship: (ElementKind, &'static str, &'static str),
+        chain: Vec<ElementId>,
+    ) {
+        let (kind, source_prop, target_prop) = relationship;
         // the one an earlier pass made, as `reified` takes it:
         // the same declaring end, and a chain of its own through the same
         // steps
@@ -232,7 +256,7 @@ impl Workspace {
     /// Give `feature` a `FeatureChaining` for each step of `chain`, which
     /// it owns: `ownedFeatureChaining` is what `chainingFeature` is derived
     /// from. Taken again on a later pass rather than made twice.
-    fn chainings(&mut self, feature: ElementId, chain: Vec<ElementId>) {
+    pub(crate) fn chainings(&mut self, feature: ElementId, chain: Vec<ElementId>) {
         for step in chain {
             self.reified(
                 feature,
@@ -365,7 +389,36 @@ impl Workspace {
         // the first go unwritten.
         let mut related = Vec::new();
         let mut reached: Vec<Reached> = Vec::new();
+        // and where each was written, since an end the source declared
+        // -- `connect a to x ::> b;` -- is the builder's, made before
+        // any of these, and stands among them where the text has it
+        let mut written_at: Vec<TextSize> = Vec::new();
+        // `bind a = y ::> b;` names its second end `y`, and what that
+        // end relates is written after the name
+        let named = end_named_after_eq(node);
+        let mut named_at = None;
         for operand in end_operands(node, self.model.kind(id)) {
+            if named.as_ref() == Some(&operand) {
+                let name = operand_segments(&operand).pop();
+                for t in relationship_parts(node)
+                    .into_iter()
+                    .filter(|(part, _)| *part == SyntaxKind::REFERENCES)
+                    .flat_map(|(_, targets)| targets)
+                {
+                    match self.resolve_from(id, &t.segments) {
+                        Some(target) => {
+                            stats.resolved += 1;
+                            self.record(id, file, t.range, t.name_range, &t.at, target);
+                            related.push(target);
+                            written_at.push(t.range.start());
+                            named_at = name.clone().map(|name| (t.range.start(), name));
+                            reached.push(Reached::Written(t.segments, t.chain, None));
+                        }
+                        None => self.record_miss(file, t.range, &t.segments, stats),
+                    }
+                }
+                continue;
+            }
             // an operand with no identifiers resolves to nothing, which the
             // `None` arm below reports like any other unresolved end
             let segments = operand_segments(&operand);
@@ -383,6 +436,7 @@ impl Workspace {
                         target,
                     );
                     related.push(target);
+                    written_at.push(range.start());
                     let cross = self.cross_multiplicity(id, &operand);
                     reached.push(Reached::Written(
                         segments,
@@ -400,11 +454,24 @@ impl Workspace {
         // enclosing scope rather than to the succession, so nothing an
         // operand search looks at holds it -- and a succession that
         // relates nothing is a step the model cannot say follows.
+        //
+        // `then q ::> b;` wraps a declaration too, and that one is the
+        // end itself rather than what an end reaches: `SuccessionAsUsage
+        // = ... 'then' ownedRelationship += ConnectorEndMember`, where
+        // the builder stands whatever is declared after `then` in the
+        // enclosing scope. It is the succession's own.
+        let adopted = self
+            .wrapped_declaration(id, node)
+            .filter(|&it| self.model.flag(it, "isEnd"));
         let mut beside = None;
-        if related.is_empty() && self.model.kind(id).is_a(ElementKind::ConnectorAsUsage) {
+        if related.is_empty()
+            && adopted.is_none()
+            && self.model.kind(id).is_a(ElementKind::ConnectorAsUsage)
+        {
             beside = self.declared_beside(id, node);
             if let Some(target) = self.wrapped_declaration(id, node).or(beside) {
                 related.push(target);
+                written_at.push(node.text_range().end());
                 reached.push(Reached::Beside(target));
             }
         }
@@ -413,7 +480,8 @@ impl Workspace {
         // start;` says the other. The answer is its neighbour in the same body.
         // Without it the model says a step follows nothing, and
         // `validateConnectorRelatedFeatures` is the specification saying so.
-        if related.len() == 1 && self.model.kind(id).is_a(ElementKind::SuccessionAsUsage) {
+        let named = related.len() + usize::from(adopted.is_some());
+        if named == 1 && self.model.kind(id).is_a(ElementKind::SuccessionAsUsage) {
             let written = |wanted: &[SyntaxKind]| {
                 node.children_with_tokens()
                     .filter_map(|it| it.into_token())
@@ -440,6 +508,7 @@ impl Workspace {
             if written(ends.1) && !written(ends.0) {
                 if let Some(source) = self.step_before(id) {
                     related.insert(0, source);
+                    written_at.insert(0, node.text_range().start());
                     reached.insert(0, Reached::Beside(source));
                 }
             }
@@ -463,6 +532,7 @@ impl Workspace {
             });
             if let Some(state) = leaves {
                 related.insert(0, state);
+                written_at.insert(0, node.text_range().start());
                 reached.insert(0, Reached::Beside(state));
             }
         }
@@ -482,6 +552,9 @@ impl Workspace {
         // unclaimed, it was the `ReferenceUsage` end the `b` looked for, and
         // the connector came to relate `b` through `e` and to have one end
         // instead of two.
+        if let Some(end) = adopted {
+            self.model.add_owned(holder, end);
+        }
         let declared: Vec<ElementId> = self
             .model
             .owned(holder)
@@ -489,16 +562,85 @@ impl Workspace {
             .copied()
             .filter(|&it| self.model.flag(it, "isEnd") && self.source.contains_key(&it))
             .collect();
-        self.claimed.extend(declared);
-        for step in reached {
-            match step {
-                Reached::Written(segments, steps, cross) => {
-                    self.reify_end(holder, &segments, &steps, cross)
-                }
-                Reached::Beside(target) => self.end_reaching(holder, vec![target], None),
+        self.claimed.extend(declared.iter().copied());
+        // the `Multiplicity` the builder gave an end written as a
+        // declaration is one as well
+        for &end in &declared {
+            let unwritten: Vec<ElementId> = self
+                .model
+                .owned(end)
+                .iter()
+                .copied()
+                .filter(|&it| self.model.kind(it) == ElementKind::Multiplicity)
+                .collect();
+            for one in unwritten {
+                self.claimed.insert(one);
+                self.subsets_exactly_one(one);
             }
         }
-        if !related.is_empty() {
+        let mut ends: Vec<(TextSize, ElementId)> = declared
+            .iter()
+            .map(|end| (self.source[end].text_range().start(), *end))
+            .collect();
+        // `then [1] occurrence c;` and `[1] then b;` count the end the
+        // succession runs from: `SourceEnd : ReferenceUsage = (
+        // ownedRelationship += OwnedMultiplicity )?`. The builder stood
+        // the range up under the succession, the end not being there
+        // yet; taken by its end on an earlier pass, it is under that end.
+        let mut counted = self.source_end_count(holder);
+        // `TransitionUsage = 'transition' ( UsageDeclaration 'first' )?
+        // ownedRelationship += FeatureChainMember ...` and
+        // `TransitionSuccession : Succession = ownedRelationship +=
+        // EmptyEndMember ownedRelationship += ConnectorEndMember`: what a
+        // transition leaves is named by a membership of the transition,
+        // and the end its succession runs from is empty. So the source
+        // is said there, first of what the transition owns, and that end
+        // refers to it only by implication -- as in the library's own
+        // `transition aTransition first start ... then done;`.
+        let leaves = holder != id;
+        // (both ends or neither: one that resolved to nothing leaves
+        // which of the two this is unsaid)
+        let both = leaves && reached.len() == 2;
+        if let (true, Some(Reached::Written(segments, steps, _))) = (both, reached.first()) {
+            let (segments, steps) = (segments.clone(), steps.clone());
+            self.names_its_source(id, &segments, &steps);
+        }
+        let mut first = true;
+        for (step, at) in reached.into_iter().zip(written_at) {
+            let empty = both && std::mem::take(&mut first);
+            let end = match step {
+                Reached::Written(segments, steps, cross) => {
+                    let mut chain = Vec::new();
+                    // the full path already resolved, so every prefix normally does too
+                    for &depth in &steps {
+                        if let Some(step) = self.resolve_from(holder, &segments[..depth]) {
+                            chain.push(step);
+                        }
+                    }
+                    self.end_reaching(holder, chain, cross, (!empty, counted.take()))
+                }
+                Reached::Beside(target) => {
+                    self.end_reaching(holder, vec![target], None, (false, counted.take()))
+                }
+            };
+            if let Some((_, name)) = named_at.as_ref().filter(|(named, _)| *named == at) {
+                self.model
+                    .set(end, "declaredName", Value::String(name.clone()));
+            }
+            ends.push((at, end));
+        }
+        // `ownedRelationship +=` once per end, in the order the ends are
+        // written: `connectorEnd->at(1)` is the one a connector runs
+        // from. The declared ones were all there first, whichever side
+        // of the keyword they stand on, and `connect a to x ::> b;` ran
+        // from `b` to `a`.
+        ends.sort_by_key(|&(at, _)| at);
+        let ends: Vec<ElementId> = ends.into_iter().map(|(_, end)| end).collect();
+        self.model.reorder_owned(holder, &ends);
+        // What a declared end refers to is resolved with the end, which
+        // may be after this, so a connector with one is related once
+        // both are: see `relate_named_ends`.
+        if !related.is_empty() && declared.is_empty() {
             self.try_set(holder, "relatedFeature", Value::RefList(related));
         }
         // How many things it relates says which library type it
@@ -742,7 +884,19 @@ impl Workspace {
                     _ => Vec::new(),
                 };
                 if let Some(window) = sysml_model::clause(node, opens) {
+                    // `do action1` performs an action declared
+                    // elsewhere: `TransitionPerformActionUsage :
+                    // PerformActionUsage = PerformActionUsageDeclaration`,
+                    // which is `ownedRelationship +=
+                    // OwnedReferenceSubsetting`. The effect the builder
+                    // stood up said nothing of which action it was, and
+                    // `do nope` passed.
+                    let performed = operand_after_in(node, SyntaxKind::DO_KW, window)
+                        .filter(|_| opens == SyntaxKind::DO_KW);
                     for action in carried {
+                        if let Some(operand) = &performed {
+                            self.refer_to(action, operand, stats);
+                        }
                         self.resolve_arguments_in(action, node, window, stats);
                     }
                 }
@@ -897,27 +1051,63 @@ impl Workspace {
                 && self.source.get(&member) == Some(node)
         })
     }
-    /// Reify one connector end as a `Feature` whose `chainingFeature` holds
-    /// what each segment of the operand resolved to.
-    ///
-    /// The final target alone cannot say which part an end belongs to --
-    /// `w1.hub` and `w2.hub` resolve to the same port of the same type --
-    /// so the chain is what an interconnection view needs.
-    fn reify_end(
-        &mut self,
-        connector: ElementId,
-        segments: &[String],
-        steps: &[usize],
-        cross: Option<ElementId>,
-    ) {
-        let mut chain = Vec::new();
-        // the full path already resolved, so every prefix normally does too
-        for &depth in steps {
-            if let Some(step) = self.resolve_from(connector, &segments[..depth]) {
-                chain.push(step);
+    /// Stand the membership that names what a transition leaves at the
+    /// head of what the transition owns: `FeatureChainMember : Membership
+    /// = FeatureReferenceMember | OwnedFeatureChainMember`, a reference to
+    /// the one feature `first a` names, or the chain `first a.b` writes,
+    /// which the transition owns as a member and not as a feature.
+    fn names_its_source(&mut self, transition: ElementId, segments: &[String], steps: &[usize]) {
+        let chain = self.chain_steps(transition, segments, steps);
+        let member = match chain.as_slice() {
+            [] => return,
+            [only] => self.reified(
+                transition,
+                ElementKind::Membership,
+                &[("memberElement", Value::Ref(*only))],
+            ),
+            _ => {
+                let feature = self.reified(
+                    transition,
+                    ElementKind::Feature,
+                    &[("chainingFeature", Value::RefList(chain.clone()))],
+                );
+                self.model.set_owning_member(feature);
+                self.chainings(feature, chain);
+                feature
             }
-        }
-        self.end_reaching(connector, chain, cross);
+        };
+        let mut order = vec![member];
+        order.extend(
+            self.model
+                .owned(transition)
+                .iter()
+                .copied()
+                .filter(|&it| it != member),
+        );
+        self.model.reorder_owned(transition, &order);
+    }
+    /// The range a succession wrote of the end it runs from, where it
+    /// wrote one: the builder's, built from the clause and held by the
+    /// succession, or by the end that took it on an earlier pass.
+    fn source_end_count(&self, succession: ElementId) -> Option<ElementId> {
+        let counts = |it: &ElementId| {
+            self.model.kind(*it) == ElementKind::MultiplicityRange
+                && self
+                    .source
+                    .get(it)
+                    .is_some_and(|clause| clause.kind() == SyntaxKind::MULTIPLICITY)
+        };
+        let owned = self.model.owned(succession);
+        owned
+            .iter()
+            .chain(
+                owned
+                    .iter()
+                    .filter(|&&end| self.model.flag(end, "isEnd"))
+                    .flat_map(|&end| self.model.owned(end)),
+            )
+            .copied()
+            .find(counts)
     }
     /// The cross multiplicity written before an end: the `[1]` of `connect
     /// [1] p1 to [0..*] p2`.
@@ -947,12 +1137,25 @@ impl Workspace {
     /// gives a feature either no chaining features or more than one, so
     /// an end naming a single feature refers to it through a subsetting
     /// instead. Read either way by [`sysml_model::end_reaches`].
+    ///
+    /// `said` is whether the text named what the end reaches, and the
+    /// multiplicity it wrote of the end where it wrote one. An end the
+    /// notation left out -- the source of `then b;`, both ends of `then
+    /// action b;`, the `EmptyEndMember` a transition's succession starts
+    /// from -- refers to what it relates by implication, and the reference
+    /// implementation's interchange files have its `ReferenceSubsetting`
+    /// only among the implied relationships.
     fn end_reaching(
         &mut self,
         connector: ElementId,
         chain: Vec<ElementId>,
         cross: Option<ElementId>,
-    ) {
+        said: (bool, Option<ElementId>),
+    ) -> ElementId {
+        let (written, counted) = said;
+        if self.is_message(connector) {
+            return self.message_event(connector, chain);
+        }
         // What a connector relates it relates through ends of its own:
         // `EndFeatureMembership` is how the standard owns one, which is also what
         // tells such a feature from a member the source wrote as a reference.
@@ -970,17 +1173,38 @@ impl Workspace {
         // being part of the connection. Which one is the file's to say,
         // not the connector's: the grammar gives a SysML transition's
         // `Succession` its target end through `ConnectorEndMember` too.
+        //
+        // An interface's is a port: `InterfaceEnd : PortUsage`, where
+        // every other SysML connector part writes `ConnectorEnd`.
         let sysml = Dialect::from_path(self.file_name(self.file_of(connector))) == Dialect::SysML;
+        let interface = self.model.kind(connector) == ElementKind::InterfaceUsage;
         let end = self.reified(
             connector,
             match (flowing, sysml) {
                 (true, _) => ElementKind::FlowEnd,
+                (false, true) if interface => ElementKind::PortUsage,
                 (false, true) => ElementKind::ReferenceUsage,
                 (false, false) => ElementKind::Feature,
             },
             &[("isEnd", Value::Bool(true))],
         );
-        self.counts_one(end);
+        // An end refers to what it relates and is no part of the
+        // relationship: `validateFeatureEndNotDerivedAbstractCompositeOrPortion`
+        // -- "a Feature with isEnd = true must have all of isDerived,
+        // isAbstract, isComposite, and isPortion = false". The builder
+        // says so of every feature the source declares, and an end only
+        // named has no declaration to say it of.
+        self.try_set(end, "isComposite", Value::Bool(false));
+        match counted {
+            Some(range) => {
+                if self.model.owner(range) != Some(end) {
+                    self.model.add_owned(end, range);
+                }
+                self.try_set(end, "multiplicity", Value::Ref(range));
+            }
+            None if sysml => self.counts_one(end),
+            None => {}
+        }
         // `ConnectorEnd = ( ownedRelationship +=
         // OwnedCrossMultiplicityMember )? ...`: how many at the far end go
         // with one here is the end's to say, through a feature of its own
@@ -1004,14 +1228,15 @@ impl Workspace {
             // naming a single feature refers to it instead.
             [only] => {
                 let only = *only;
-                self.reified(
-                    end,
-                    ElementKind::ReferenceSubsetting,
-                    &[
-                        ("referencingFeature", Value::Ref(end)),
-                        ("referencedFeature", Value::Ref(only)),
-                    ],
-                );
+                let mut props = vec![
+                    ("referencingFeature", Value::Ref(end)),
+                    ("referencedFeature", Value::Ref(only)),
+                ];
+                if !written {
+                    props.push(("isImplied", Value::Bool(true)));
+                    self.model.set(end, "isImpliedIncluded", Value::Bool(true));
+                }
+                self.reified(end, ElementKind::ReferenceSubsetting, &props);
             }
             // `connect a.x to b;` is an end chained through `a` to `x`, and
             // `chainingFeature` is derived from the `FeatureChaining`s the
@@ -1023,6 +1248,60 @@ impl Workspace {
                 self.chainings(end, chain);
             }
         }
+        end
+    }
+    /// Whether a flow usage is written `message`: `Message : FlowUsage =
+    /// OccurrenceUsagePrefix 'message' MessageDeclaration DefinitionBody {
+    /// isAbstract = true }`. An `abstract flow` is abstract as well, so it
+    /// is the keyword that says which.
+    fn is_message(&self, flow: ElementId) -> bool {
+        self.model.kind(flow) == ElementKind::FlowUsage
+            && self
+                .source
+                .get(&flow)
+                .is_some_and(|node| has_leading(node, SyntaxKind::MESSAGE_KW))
+    }
+    /// Stand one of the two events a message runs between up, referring
+    /// to what the notation named.
+    ///
+    /// `MessageEventMember : ParameterMembership = ownedRelatedElement +=
+    /// MessageEvent` and `MessageEvent : EventOccurrenceUsage =
+    /// ownedRelationship += OwnedReferenceSubsetting`: a message is handed
+    /// its two events as parameters, and has no ends. Built with the ends
+    /// a flow has -- a `FlowEnd` owning a feature that redefined `a` --
+    /// `message m from a to b;` said something flows out of `a`, which is
+    /// the one thing a message leaves unsaid. See
+    /// [`sysml_model::message_event`], which is how a reader knows one.
+    fn message_event(&mut self, message: ElementId, chain: Vec<ElementId>) -> ElementId {
+        let event = self.reified(
+            message,
+            ElementKind::EventOccurrenceUsage,
+            &[("direction", Value::EnumLit("in"))],
+        );
+        // `validateEventOccurrenceUsageIsReference`
+        self.try_set(event, "isComposite", Value::Bool(false));
+        match chain.as_slice() {
+            [only] => {
+                self.reified(
+                    event,
+                    ElementKind::ReferenceSubsetting,
+                    &[
+                        ("referencingFeature", Value::Ref(event)),
+                        ("referencedFeature", Value::Ref(*only)),
+                    ],
+                );
+            }
+            _ => self.refers_through_chain(
+                event,
+                (
+                    ElementKind::ReferenceSubsetting,
+                    "referencingFeature",
+                    "referencedFeature",
+                ),
+                chain,
+            ),
+        }
+        event
     }
     /// Stand the last step of what a flow end names up as the feature that
     /// flows through it.
@@ -1066,22 +1345,33 @@ impl Workspace {
     /// then it must have multiplicity 1..1" -- and the notation writes it
     /// nowhere. What stands before an end in `first [0..1] decide then [0..1]
     /// merge` is the cross multiplicity: how many at the far end go with one
-    /// here. Without the range, the constraints counting what a control
-    /// node is joined by have nothing to read.
+    /// here. So an end SysML writes owns a `Multiplicity` with no bounds of
+    /// its own that subsets `Base::exactlyOne` by implication, as the
+    /// reference implementation's interchange files have it, and that is
+    /// what the constraints counting what a control node is joined by read
+    /// (`multiplicityHasBounds` looks through `allSuperTypes()`).
     fn counts_one(&mut self, end: ElementId) {
-        let range = self.reified(end, ElementKind::MultiplicityRange, &[]);
-        if self.model.get(range, "upperBound").is_none() {
-            let mut one = || {
-                let bound = self.model.create(ElementKind::LiteralInteger);
-                self.model.add_owned(range, bound);
-                self.model.set(bound, "value", Value::Int(1));
-                bound
-            };
-            let (lower, upper) = (one(), one());
-            self.model.set(range, "lowerBound", Value::Ref(lower));
-            self.model.set(range, "upperBound", Value::Ref(upper));
-        }
-        self.try_set(end, "multiplicity", Value::Ref(range));
+        let one = self.reified(end, ElementKind::Multiplicity, &[]);
+        self.subsets_exactly_one(one);
+    }
+    /// Say of a multiplicity an end was given unwritten that it is
+    /// `Base::exactlyOne`, where the library is there to name it.
+    pub(crate) fn subsets_exactly_one(&mut self, multiplicity: ElementId) {
+        let Some(exactly_one) = self.named_globally("Base::exactlyOne") else {
+            return;
+        };
+        self.reified(
+            multiplicity,
+            ElementKind::Subsetting,
+            &[
+                ("subsettingFeature", Value::Ref(multiplicity)),
+                ("subsettedFeature", Value::Ref(exactly_one)),
+                ("isImplied", Value::Bool(true)),
+            ],
+        );
+        self.model
+            .set(multiplicity, "isImpliedIncluded", Value::Bool(true));
+        self.supertypes.remove(&multiplicity);
     }
     /// A transition's `accept x : T` writes a typing that belongs to the
     /// trigger it declares, not to the transition itself.
@@ -1160,13 +1450,30 @@ impl Workspace {
             }
         }
     }
-    /// Resolve what `satisfy r by p;` relates: the requirement named after
+    /// What `satisfy r by p;` relates: the requirement named after
     /// `satisfy` and the feature named after `by`.
+    ///
+    /// The requirement is the usage's reference subsetting, reified with
+    /// every other adapter's. What satisfies it is the value its subject
+    /// is bound to:
+    ///
+    /// ```text
+    /// SatisfactionSubjectMember : SubjectMembership =
+    ///     ownedRelatedElement += SatisfactionParameter
+    /// SatisfactionParameter : ReferenceUsage =
+    ///     ownedRelationship += SatisfactionFeatureValue
+    /// SatisfactionFeatureValue : FeatureValue =
+    ///     ownedRelatedElement += SatisfactionReferenceExpression
+    /// SatisfactionReferenceExpression : FeatureReferenceExpression =
+    ///     ownedRelationship += FeatureChainMember
+    /// ```
+    ///
+    /// `satisfiedRequirement` and `satisfyingFeature` are derived from
+    /// those, and kept beside them because that is where a drawing and
+    /// a generator look.
     ///
     /// `satisfy requirement r : R by p;` declares the requirement inline, so
     /// only the `by` side is a reference there.
-    /// Resolve an operand that may be the implicit `self` or `that` rather
-    /// than a declared name.
     pub(crate) fn resolve_satisfaction(
         &mut self,
         id: ElementId,
@@ -1174,64 +1481,106 @@ impl Workspace {
         stats: &mut ResolveStats,
     ) {
         let file = self.file_of(id);
-        for (keyword, property) in [
-            (SyntaxKind::SATISFY_KW, "satisfiedRequirement"),
-            (SyntaxKind::BY_KW, "satisfyingFeature"),
-        ] {
-            let Some(operand) = operand_after(node, keyword) else {
-                // `satisfy requirement req1 : Req1 by system;` declares
-                // the satisfaction rather than writing the requirement
-                // after the keyword, and names what is satisfied by
-                // typing it. That typing is reified by now, so the
-                // answer is already in the model. Where the keyword is
-                // there but the typing is not, nothing is satisfied.
-                if property == "satisfiedRequirement" {
-                    if let Some(typed) = self.model.type_of(id) {
-                        self.try_set(id, property, Value::Ref(typed));
-                    }
-                }
-                continue;
-            };
-            let segments = operand_segments(&operand);
-            let range = operand.text_range();
-            match self.resolve_operand(id, &segments) {
-                Some(target) => {
-                    stats.resolved += 1;
-                    self.record(id, file, range, range, &operand_ranges(&operand), target);
-                    self.try_set(id, property, Value::Ref(target));
-                }
-                None => {
-                    self.record_miss(file, range, &segments, stats);
-                }
+        match self.adapted(id) {
+            Some(requirement) => self.try_set(id, "satisfiedRequirement", Value::Ref(requirement)),
+            // `satisfy requirement req1 : Req1 by system;` declares the
+            // requirement it satisfies rather than naming one, and that
+            // requirement is the usage itself:
+            // `deriveAssertConstraintUsageAssertedConstraint` -- "if
+            // referencedFeatureTarget() = null then self" -- which
+            // `satisfiedRequirement` redefines. `Req1` is what it is
+            // typed by, and a definition is no `RequirementUsage` to be
+            // satisfied.
+            None if operand_after(node, SyntaxKind::SATISFY_KW).is_none() => {
+                self.try_set(id, "satisfiedRequirement", Value::Ref(id));
+            }
+            // a name that resolved to nothing, and was reported where
+            // the reference was read
+            None => {}
+        }
+        let Some(operand) = operand_after(node, SyntaxKind::BY_KW) else {
+            return;
+        };
+        let segments = operand_segments(&operand);
+        let range = operand.text_range();
+        match self.resolve_operand(id, &segments) {
+            Some(target) => {
+                stats.resolved += 1;
+                self.record(id, file, range, range, &operand_ranges(&operand), target);
+                self.try_set(id, "satisfyingFeature", Value::Ref(target));
+                self.bind_subject(id, target);
+            }
+            None => {
+                self.record_miss(file, range, &segments, stats);
             }
         }
     }
-    /// Resolve what `verify r;` names, and hang it on the case.
+    /// What a usage written with an adapter keyword refers to: the
+    /// feature its reference subsetting names, or the one a chain
+    /// written there ends at -- `referencedFeatureTarget()`.
+    fn adapted(&self, id: ElementId) -> Option<ElementId> {
+        let referenced = self
+            .model
+            .owned(id)
+            .iter()
+            .copied()
+            .find(|&it| self.model.kind(it) == ElementKind::ReferenceSubsetting)
+            .and_then(|it| self.model.referenced_feature(it))?;
+        Some(
+            self.model
+                .chaining_feature(referenced)
+                .last()
+                .copied()
+                .unwrap_or(referenced),
+        )
+    }
+    /// Stand the subject of a satisfaction up, bound to what satisfies
+    /// it: `by p` is a subject parameter whose value is a reference to
+    /// `p`, and `checkSatisfyRequirementUsageBindingConnector` reads the
+    /// binding off exactly that.
+    fn bind_subject(&mut self, satisfaction: ElementId, by: ElementId) {
+        let subject = self.reified(
+            satisfaction,
+            ElementKind::ReferenceUsage,
+            &[("direction", Value::EnumLit("in"))],
+        );
+        self.model
+            .set_member_role(subject, sysml_model::Role::Subject);
+        let value = self.reified(
+            subject,
+            ElementKind::FeatureValue,
+            &[("featureWithValue", Value::Ref(subject))],
+        );
+        let reference = self.reified(value, ElementKind::FeatureReferenceExpression, &[]);
+        self.model.set(value, "value", Value::Ref(reference));
+        // the membership first, since the referent is read off the first
+        // one that is not a parameter's, and then the result it comes to
+        self.reified(reference, ElementKind::Membership, &[]);
+        let result = self.reified(
+            reference,
+            ElementKind::Feature,
+            &[("direction", Value::EnumLit("out"))],
+        );
+        self.model
+            .set_member_role(result, sysml_model::Role::Return);
+        self.refers_to(reference, by);
+    }
+    /// What `verify r;` names, hung on the case.
     ///
     /// The requirement a verification case answers for is written inside
     /// its objective, several levels down from the case itself, and
     /// `verifiedRequirement` is the case's own property. Recording it
     /// there is what lets a reader of the model ask what verifies a
     /// requirement without walking back down through the objective.
-    pub(crate) fn resolve_verification(
-        &mut self,
-        id: ElementId,
-        node: &SyntaxNode,
-        stats: &mut ResolveStats,
-    ) {
-        let Some(operand) = operand_after(node, SyntaxKind::VERIFY_KW) else {
+    ///
+    /// The name is the usage's reference subsetting --
+    /// `RequirementVerificationUsage : RequirementUsage =
+    /// ownedRelationship += OwnedReferenceSubsetting` -- reified with
+    /// every other adapter's, and read back from there.
+    pub(crate) fn resolve_verification(&mut self, id: ElementId) {
+        let Some(target) = self.adapted(id) else {
             return;
         };
-        let file = self.file_of(id);
-        let segments = operand_segments(&operand);
-        let range = operand.text_range();
-        let Some(target) = self.resolve_operand(id, &segments) else {
-            self.record_miss(file, range, &segments, stats);
-            return;
-        };
-        stats.resolved += 1;
-        self.record(id, file, range, range, &operand_ranges(&operand), target);
-
         let mut scope = self.model.owner(id);
         while let Some(current) = scope {
             if matches!(
@@ -1258,18 +1607,42 @@ impl Workspace {
     }
 }
 
+/// What a declaration with a relationship clause declares, as far as the
+/// clause's metaclass turns on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Declares {
+    /// `classifier C`, `part def P`: a definition that is a classifier.
+    Classifier,
+    /// `type T`: a definition that is a type and no classifier.
+    Type,
+    /// A feature or a usage.
+    Feature,
+}
+
 /// The relationship a declaration clause writes, and which of its ends is
 /// the declaring element and which the one it names.
+///
+/// `:>` after a declaration is three relationships. `SuperclassingPart :
+/// Classifier = SPECIALIZES ownedRelationship += OwnedSubclassification`
+/// of a classifier; `SpecializationPart : Type = SPECIALIZES
+/// ownedRelationship += OwnedSpecialization` of a type that is none --
+/// KerML's `type T :> A;`, whose `OwnedSpecialization : Specialization =
+/// GeneralType` has a `general` and no `superclassifier`, since neither
+/// end need be a classifier; and a `Subsetting` of a feature.
 fn relationship_for(
     part: SyntaxKind,
-    is_definition: bool,
+    declares: Declares,
 ) -> (ElementKind, &'static str, &'static str) {
+    let is_definition = declares != Declares::Feature;
     match part {
-        SyntaxKind::SUBSETTING if is_definition => (
+        SyntaxKind::SUBSETTING if declares == Declares::Classifier => (
             ElementKind::Subclassification,
             "subclassifier",
             "superclassifier",
         ),
+        SyntaxKind::SUBSETTING if is_definition => {
+            (ElementKind::Specialization, "specific", "general")
+        }
         SyntaxKind::SUBSETTING => (
             ElementKind::Subsetting,
             "subsettingFeature",

@@ -5,17 +5,45 @@ use std::collections::{HashMap, HashSet};
 use crate::columns;
 use sysml_model::{ElementId, ElementKind, Model, Role, Value};
 
-/// One entry of a box's feature compartment, e.g. `attribute mass : Real`.
+/// One entry of a box's feature compartment, e.g. `mass : Real`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feature {
-    /// SysML keyword of the usage, e.g. `attribute` or `port`.
+    /// Whether the owner of the box inherits the feature rather than
+    /// declaring it: `el-prefix = '^' | '/'`, and the standard's tables
+    /// write `^attribute1 : Attribute1` in the box of a part whose
+    /// definition declares it.
+    pub inherited: bool,
+    /// What the declaration was prefixed with that the line keeps:
+    /// `derived`, `abstract` or `variation`, `constant`, `ref` and
+    /// `individual`, in the order `UsagePrefix` writes them, and the `not`
+    /// of a negated assertion. Every compartment element reads `el-prefix?
+    /// UsagePrefix usage-cp`, and the prefix is part of what was declared.
+    pub prefix: String,
+    /// The keyword the line is written under, where it has one. A feature
+    /// in a compartment named for its kind has none: the standard writes
+    /// `attributes-compartment-element = el-prefix? UsagePrefix usage-cp`
+    /// with `usage-cp = usageDeclaration ValuePart?`, so the word
+    /// `attribute` is the compartment's and not the line's. It is kept in
+    /// `features`, which holds every kind and says which only here, and
+    /// on the lines that name a relationship (`specializes Base`).
     pub keyword: String,
+    /// Whether the feature has no name of its own and redefines the one
+    /// it is called by, which the declaration writes `:>> mass`.
+    pub redefines: bool,
+    /// The short name the feature declares beside its name, as the
+    /// `Identification` of `usageDeclaration` writes it: `<e2> eng2`.
+    /// Empty where it declares none.
+    pub short_name: String,
     /// What the feature is called, which is what the compartment shows.
     pub name: String,
     /// Declared type, when the model reifies a `FeatureTyping` for it.
     pub ty: Option<String>,
     /// Declared multiplicity, rendered the way it was written: `[4]`.
     pub multiplicity: Option<String>,
+    /// What the feature subsets, redefines or references by name, as the
+    /// standard's compartments write it after the multiplicity: `subsets
+    /// eng, eng2`, `redefines eng2`. Empty where it names nothing.
+    pub specializes: String,
     /// Declared default or initial value, rendered as ` = 4` / ` := 4`.
     pub value: Option<String>,
     /// `in`, `out` or `inout`, when the feature declares a direction.
@@ -30,10 +58,15 @@ impl Feature {
     /// else about it: `\u{ab}satisfy\u{bb} massLimit`.
     pub(crate) fn named(keyword: String, name: String) -> Feature {
         Feature {
+            inherited: false,
+            prefix: String::new(),
             keyword,
+            redefines: false,
+            short_name: String::new(),
             name,
             ty: None,
             multiplicity: None,
+            specializes: String::new(),
             value: None,
             direction: None,
         }
@@ -47,13 +80,24 @@ impl Feature {
     /// The compartment line as it appears in the drawing.
     pub fn label(&self) -> String {
         let mut line = String::new();
+        if self.inherited {
+            line.push('^');
+        }
         if let Some(direction) = self.direction {
             line.push_str(direction);
             line.push(' ');
         }
-        if !self.keyword.is_empty() {
-            line.push_str(&self.keyword);
-            line.push(' ');
+        for word in [&self.prefix, &self.keyword] {
+            if !word.is_empty() {
+                line.push_str(word);
+                line.push(' ');
+            }
+        }
+        if self.redefines {
+            line.push_str(":>> ");
+        }
+        if !self.short_name.is_empty() {
+            line.push_str(&format!("<{}> ", self.short_name));
         }
         line.push_str(&self.name);
         if let Some(ty) = &self.ty {
@@ -61,6 +105,9 @@ impl Feature {
         }
         if let Some(multiplicity) = &self.multiplicity {
             line.push_str(multiplicity);
+        }
+        if !self.specializes.is_empty() {
+            line.push_str(&format!(" {}", self.specializes));
         }
         if let Some(value) = &self.value {
             line.push_str(value);
@@ -90,7 +137,7 @@ pub enum Shape {
     /// The diamond a flow chooses at or comes back together at
     /// (`decision-node`, `merge-node`, drawn alike).
     Diamond,
-    /// The cross a flow stops at (`terminate-node`).
+    /// The crossed circle a flow stops at (`terminate-node`).
     Cross,
     /// The folded-corner note a comment is written in (`comment-node`).
     Note,
@@ -98,7 +145,8 @@ pub enum Shape {
 
 /// The shape the standard draws an action- or state-flow node with. The
 /// control nodes are not boxes: `fork-node` and `join-node` are bars,
-/// `decision-node` and `merge-node` diamonds, `terminate-node` a cross.
+/// `decision-node` and `merge-node` diamonds, `terminate-node` a circle
+/// with a cross in it.
 fn shape_of(kind: ElementKind) -> Shape {
     match kind {
         ElementKind::ForkNode | ElementKind::JoinNode => Shape::Bar,
@@ -128,6 +176,11 @@ pub struct Node {
     /// The notation rounds the corners of usages and leaves definitions
     /// square.
     pub rounded: bool,
+    /// Whether the outline is dashed, which is how the standard draws a
+    /// usage its owner only refers to: `part-ref`, `item-ref`,
+    /// `occurrence-ref`, `action-ref` and `state-ref` are the figures of
+    /// `part`, `item` and the rest with the border broken.
+    pub dashed: bool,
     /// The figure it is drawn as, where the notation gives it one other than a box.
     pub shape: Shape,
     /// The parts this box is itself assembled from, drawn inside it. Only
@@ -178,6 +231,7 @@ impl EndsOfFlow {
                     compartments: Vec::new(),
                     is_abstract: is_abstract(model, target),
                     rounded: true,
+                    dashed: written_ref(model, target),
                     shape: Shape::Box,
                     children: Vec::new(),
                     links: Vec::new(),
@@ -251,6 +305,7 @@ fn initial_node(element: ElementId) -> Node {
         compartments: Vec::new(),
         is_abstract: false,
         rounded: false,
+        dashed: false,
         shape: Shape::Initial,
         children: Vec::new(),
         links: Vec::new(),
@@ -318,6 +373,10 @@ fn compartment_of(model: &Model, member: ElementId) -> &'static str {
             Role::Assume => "assume constraints",
             Role::Require => "require constraints",
             Role::Entry | Role::Do | Role::Exit => "state actions",
+            // an enumeration's literals are variants of it, and the
+            // standard gives them a compartment of their own:
+            // `enums-compartment`
+            Role::Variant if model.kind(member).is_a(ElementKind::EnumerationUsage) => "enums",
             Role::Variant => "variants",
             Role::Return | Role::Result => "result",
             Role::Render => "rendering",
@@ -337,9 +396,14 @@ fn compartment_of(model: &Model, member: ElementId) -> &'static str {
     // by what owns it: a behaviour's are its `parameters`, and anything
     // else's are `directed features`.
     if model.maybe(member, "direction").is_some() && !kind.is_a(ElementKind::PortUsage) {
-        let behaviour = model
-            .owner(member)
-            .is_some_and(|owner| model.kind(owner).is_a(ElementKind::Behavior));
+        // (`action a1 : Sub { in x; out y; }` is a step and not a
+        // behaviour in the metamodel, and its `in x` is as much a
+        // parameter as the definition's: `parameters-compartment` is on
+        // `action` and `action-def` alike)
+        let behaviour = model.owner(member).is_some_and(|owner| {
+            model.kind(owner).is_a(ElementKind::Behavior)
+                || model.kind(owner).is_a(ElementKind::Step)
+        });
         return if behaviour {
             "parameters"
         } else {
@@ -349,15 +413,18 @@ fn compartment_of(model: &Model, member: ElementId) -> &'static str {
     // `individuals-compartment` and the two portion compartments come
     // from the flags the notation writes, not from a metaclass of their
     // own: `individual`, `snapshot` and `timeslice` are all occurrences.
-    if model.flag(member, "isIndividual") {
+    // An individual that is more than an occurrence stays with its kind:
+    // `individual part :>> battery : BatteryA` is one of the parts, and
+    // the `individual` its line begins with is what says the rest.
+    if model.flag(member, "isIndividual") && kind == ElementKind::OccurrenceUsage {
         return "individuals";
     }
     // a portion says which it is; everything else is not a portion,
     // which is an answer and not a missing property
-    match model.maybe(member, "portionKind") {
-        Some(Value::EnumLit("snapshot")) => return "snapshots",
-        Some(Value::EnumLit("timeslice")) => return "timeslices",
-        _ => {}
+    match portion_kind(model, member) {
+        Some("snapshot") => return "snapshots",
+        Some(_) => return "timeslices",
+        None => {}
     }
     for (metaclass, label) in COMPARTMENTS {
         if kind.is_a(metaclass) {
@@ -418,12 +485,15 @@ pub enum Relation {
     /// `from` specializes `to` (`part def Engine :> PowerSource`). Drives
     /// the layering: the supertype is drawn above its subtypes.
     Specialization,
-    /// `from` declares a part typed by `to` (`part def Vehicle { part eng
-    /// : Engine; }`), so `to` is one of the things `from` is made of.
+    /// `from` declares the part `to` (`part def Vehicle { part eng :
+    /// Engine; }`), so `to` is one of the things `from` is made of:
+    /// `composite-feature-membership`, the filled diamond at the type
+    /// and the usage node at the other end.
     Composition,
-    /// `from` declares a feature typed by `to` that it does not own
-    /// (`part def Trip { ref part driver : Driver; }`), so `to` is
-    /// something `from` refers to rather than something it is made of.
+    /// `from` declares the feature `to` and does not own what it stands
+    /// for (`part def Trip { ref part driver : Driver; }`), so `to` is
+    /// something `from` refers to rather than something it is made of:
+    /// `noncomposite-feature-membership`, the same diamond left hollow.
     Reference,
     /// `from` subsets `to` (`part big :> engine`). The standard draws it
     /// with the same hollow triangle a subclassification carries.
@@ -431,6 +501,14 @@ pub enum Relation {
     /// `from` redefines `to` (`part redefines mcu`). The same triangle
     /// again, with a bar across the line.
     Redefinition,
+    /// `from` references `to` (`part b2 references b1`, `::>`). The
+    /// `reference-subsetting` figure: the hollow triangle again, with two
+    /// pairs of dots behind it.
+    ReferenceSubsetting,
+    /// `from` is defined by `to` (`part plug : PlugHead`, where both are
+    /// boxes). The triangle again, with the two dots of the colon the
+    /// textual notation writes between a usage and its definition.
+    Definition,
     /// `from` and `to` are wired together (`connect w.hub to a.mount`).
     /// Undirected: which end is `from` only reflects declaration order.
     Connection,
@@ -440,8 +518,16 @@ pub enum Relation {
     Transition,
     /// One step follows another (`first a then b`, `succession a then b`).
     /// `aflow-succession` draws it dashed, which is what tells a step
-    /// following a step from a state machine changing state.
+    /// following a step from a state machine changing state. A guarded
+    /// succession and a branch out of a `decide` are the same figure with
+    /// `guard-expression` or `else` written on it (`else-branch`).
     Succession,
+    /// One state follows another with nothing waited for (`entry; then
+    /// off;`, `first on then done;`). `st-succession` has a plain figure
+    /// and a dashed one and says nothing of when each applies; every
+    /// state figure of the standard -- Table 17 and the vehicle states of
+    /// Annex A -- draws the plain one, so a state transition view does too.
+    StateSuccession,
     /// `from` satisfies the requirement `to` (`satisfy r by p`). Drawn the
     /// SysML way (`satisfy-edge`): a plain line with an open arrowhead,
     /// keyworded `\u{ab}satisfy\u{bb}` and pointing at the requirement.
@@ -477,13 +563,24 @@ pub enum Relation {
     Perform,
     /// `from` exhibits the state `to` (`exhibit s`), the `exhibit-edge`.
     Exhibit,
+    /// `from` verifies the requirement `to` (`verify r` in the objective
+    /// of a verification case), keyworded `\u{ab}verify\u{bb}`
+    /// (`verify-relationship`).
+    Verify,
+    /// `from` frames the concern `to` (`frame concern c`), keyworded
+    /// `\u{ab}frame\u{bb}` (`frame-edge`).
+    Frame,
+    /// The use case `from` includes the use case `to` (`include u`),
+    /// keyworded `\u{ab}include\u{bb}` (`include-use-case-relationship`).
+    Include,
     /// `from` depends on `to` (`dependency use from A to B`). The one
     /// dashed line in the notation (`binary-dependency`), with an open
     /// arrowhead and the dependency's own name on it.
     Dependency,
     /// `to` is a portion of `from` (`snapshot s : O`, `timeslice t : O`).
     /// The `portion-relationship`: a plain line with the filled marker at
-    /// the whole, the way a composition carries its diamond.
+    /// the whole, the way a composition carries its diamond, and the
+    /// `timeslice-or-snapshot-node` at the other end.
     Portion,
     /// `from` is an event of `to` (`event occurrence ev;`), keyworded
     /// `\u{ab}event\u{bb}` (`event-edge`).
@@ -500,6 +597,16 @@ pub enum Relation {
     /// with the circled plus at the namespace that owns it. Drawn side by
     /// side with nothing between them, the two read as unrelated.
     Membership,
+    /// The namespace `from` imports `to`, or what is in it (`private
+    /// import Lib::*;`). The `import` figure: a dashed line with an open
+    /// arrowhead at what is imported, keyworded `\u{ab}import\u{bb}` with
+    /// the visibility written before the word and `*` or `**` after the
+    /// guillemets (`top-level-import`, `recursive-import`).
+    Import,
+    /// The view `from` exposes `to` (`expose Lib::*;`), the same line
+    /// keyworded `\u{ab}expose\u{bb}` (`expose-r`, `toplevel-expose-r`,
+    /// `recursive-expose-r`).
+    Expose,
 }
 impl Relation {
     /// The word a skin names this relation by: what a reader would call
@@ -511,9 +618,12 @@ impl Relation {
             Relation::Reference => "reference",
             Relation::Subsetting => "subsetting",
             Relation::Redefinition => "redefinition",
+            Relation::ReferenceSubsetting => "reference subsetting",
+            Relation::Definition => "definition",
             Relation::Connection => "connection",
             Relation::Transition => "transition",
             Relation::Succession => "succession",
+            Relation::StateSuccession => "state succession",
             Relation::Satisfy => "satisfy",
             Relation::Binding => "binding",
             Relation::Interface => "interface",
@@ -526,12 +636,17 @@ impl Relation {
             Relation::Require => "require",
             Relation::Perform => "perform",
             Relation::Exhibit => "exhibit",
+            Relation::Verify => "verify",
+            Relation::Frame => "frame",
+            Relation::Include => "include",
             Relation::Dependency => "dependency",
             Relation::Portion => "portion",
             Relation::Event => "event",
             Relation::Annotation => "annotation",
             Relation::Client => "client",
             Relation::Membership => "membership",
+            Relation::Import => "import",
+            Relation::Expose => "expose",
         }
     }
 
@@ -543,9 +658,12 @@ impl Relation {
         Relation::Reference,
         Relation::Subsetting,
         Relation::Redefinition,
+        Relation::ReferenceSubsetting,
+        Relation::Definition,
         Relation::Connection,
         Relation::Transition,
         Relation::Succession,
+        Relation::StateSuccession,
         Relation::Satisfy,
         Relation::Binding,
         Relation::Interface,
@@ -558,12 +676,17 @@ impl Relation {
         Relation::Require,
         Relation::Perform,
         Relation::Exhibit,
+        Relation::Verify,
+        Relation::Frame,
+        Relation::Include,
         Relation::Dependency,
         Relation::Portion,
         Relation::Event,
         Relation::Annotation,
         Relation::Client,
         Relation::Membership,
+        Relation::Import,
+        Relation::Expose,
     ];
 }
 
@@ -581,8 +704,24 @@ pub struct Edge {
     /// line attaches to (`hub`, `mount`), which is what tells two
     /// connections between the same pair apart. `None` where there is
     /// nothing to name -- a transition, or an end that is the box itself,
-    /// as in `allocate tank to eng`.
+    /// as in `allocate tank to eng`. On an annotation link it is the line
+    /// of the box's compartment the note is about, where it is about one
+    /// (`element-inside-textual-compartment`).
     pub ends: (Option<String>, Option<String>),
+    /// What the connection's own ends say of themselves, written at each
+    /// end of the line: `connection-graphical` sets `rolename` there, and
+    /// `multiplicity` and `c-adornment` beside it -- `src [0..1]` for `end
+    /// [0..1] part src;`, or for `connect [0..1] src ::> a to b`. Apart
+    /// from `ends`, which names the feature of the box the line lands on
+    /// and so decides where on the border it lands.
+    pub roles: (Option<String>, Option<String>),
+    /// Where an end is a package rather than a box: the index into
+    /// [`Diagram::groups`] of the frame the line stops on. `import` and
+    /// `expose` run between namespace nodes, and a package is the one
+    /// namespace drawn as a frame round what it holds. `from` or `to` is
+    /// then a box inside that package, there for a reader that follows
+    /// only boxes.
+    pub frames: (Option<usize>, Option<usize>),
     /// A name for the relationship itself, drawn beside the line. Only a
     /// transition carries one: `transition subscribing first ... then ...`.
     pub label: Option<String>,
@@ -633,6 +772,23 @@ pub struct Diagram {
 /// leave the diagram anyway -- but it is not lost either: the standard's
 /// `relationships-compartment` says it in words instead.
 pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
+    definition_diagram_with_imports(model, roots, &HashMap::new())
+}
+
+/// [`definition_diagram`], told what each import and each `expose`
+/// reaches so that it can be drawn as the line the notation has for it.
+///
+/// What an import names is settled by name resolution and is no property
+/// of the model resolved from text, so whoever resolved it says: one
+/// entry per `Import` element, to the namespace or the element it brings
+/// in. An import with no entry is read from the model where a document
+/// stored `importedNamespace` or `importedMembership` on it, and is
+/// otherwise not drawn.
+pub fn definition_diagram_with_imports(
+    model: &Model,
+    roots: &[ElementId],
+    imports: &HashMap<ElementId, ElementId>,
+) -> Diagram {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<ElementId, usize> = HashMap::new();
 
@@ -661,13 +817,16 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
             index.insert(id, nodes.len());
             nodes.push(Node {
                 id,
-                name: format!("{name}{}", parallel(model, id)),
+                name: format!("{}{}", identified(model, id, name), parallel(model, id)),
                 keyword: box_keyword(model, id),
-                compartments: into_compartments(name, features_of(model, id)),
+                // what it holds waits for the usages that get a box of
+                // their own, which are not listed in it as well
+                compartments: Vec::new(),
                 is_abstract: is_abstract(model, id),
                 // only a usage is drawn with rounded corners, and every
                 // box here stands for a classifier
                 rounded: false,
+                dashed: false,
                 shape: Shape::Box,
                 children: Vec::new(),
                 links: Vec::new(),
@@ -675,13 +834,118 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
         }
     }
 
-    let mut edges = Vec::new();
-    for (from, node) in nodes.iter().enumerate() {
-        for &rel in model.owned(node.id) {
-            if model.kind(rel) != ElementKind::Subclassification {
+    // A usage declared beside the definitions is a node of the view as
+    // much as they are: `general-view` holds usage nodes too, and a model
+    // written as usages -- `part charger { ... } part ukCharger :> charger;`
+    // -- drew as whatever definitions it happened to name and nothing of
+    // itself. So is a usage nested in one of those where it declares
+    // something of its own, which a line in its owner's compartment has no
+    // room to say; one that declares nothing stays that line.
+    let mut usages: Vec<ElementId> = Vec::new();
+    for &root in roots {
+        for id in model.descendants(root) {
+            if index.contains_key(&id) || !is_usage_node(model, id, &index) {
                 continue;
             }
-            let Some(Value::Ref(target)) = model.maybe(rel, "superclassifier") else {
+            let Some(name) = called(model, id) else {
+                continue;
+            };
+            index.insert(id, nodes.len());
+            usages.push(id);
+            nodes.push(Node {
+                id,
+                // what it is called and what it holds both depend on which
+                // other boxes there are, so both wait for all of them
+                name: name.to_string(),
+                // with the direction it was declared with, which
+                // `RefPrefix` begins with and its line would have said:
+                // `in item supply : Fuel` is an `«in item»`
+                keyword: match direction_of(model, id) {
+                    Some(direction) => format!("{direction} {}", box_keyword(model, id)),
+                    None => box_keyword(model, id),
+                },
+                compartments: Vec::new(),
+                is_abstract: is_abstract(model, id),
+                rounded: true,
+                dashed: written_ref(model, id),
+                shape: shape_of(model.kind(id)),
+                children: Vec::new(),
+                links: Vec::new(),
+            });
+        }
+    }
+    let boxed: HashSet<ElementId> = usages.iter().copied().collect();
+    for node in &mut nodes {
+        // a usage with a box of its own is not listed again in the box
+        // that owns it: the notation draws a feature in a compartment or
+        // as a node, and both at once is the feature twice
+        let held = features_except(model, node.id, &boxed);
+        if boxed.contains(&node.id) {
+            node.compartments = into_compartments(&node.name, held);
+            node.name = usage_label(model, node.id, &node.name, &index);
+        } else {
+            let name = called(model, node.id).unwrap_or_default();
+            node.compartments = into_compartments(name, held);
+        }
+    }
+
+    let mut edges = Vec::new();
+    for (from, node) in nodes.iter().enumerate() {
+        if boxed.contains(&node.id) {
+            // the usage that owns this one is what it is a part of: the
+            // same diamond a definition carries to what its features are
+            // typed by, here to the feature itself
+            //
+            // One its owner performs, exhibits, asserts or includes is
+            // joined to it by the line that says so (`perform-edge =
+            // &performer-node ... &action`), which `annotations_of` draws
+            // from the owner; a diamond beside it would say the same
+            // membership twice.
+            if let Some(&owner) = model
+                .owner(node.id)
+                .and_then(|owner| index.get(&owner))
+                .filter(|_| annotation_relation(model, node.id).is_none())
+            {
+                edges.push(Edge {
+                    from: owner,
+                    to: from,
+                    relation: feature_membership(model, node.id).unwrap_or(Relation::Composition),
+                    roles: (None, None),
+                    frames: (None, None),
+                    ends: (None, None),
+                    label: None,
+                });
+            }
+            // and what it is typed by is what defines it
+            for ty in model.types_of(node.id) {
+                let Some(&to) = index.get(&original_port(model, ty)) else {
+                    continue;
+                };
+                let edge = Edge {
+                    from,
+                    to,
+                    relation: Relation::Definition,
+                    roles: (None, None),
+                    frames: (None, None),
+                    ends: (None, None),
+                    label: None,
+                };
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+            annotations_of(model, node.id, from, &index, &mut edges);
+            continue;
+        }
+        for &rel in model.owned(node.id) {
+            // `type T :> A;` is a `Specialization` with a `general`: a
+            // KerML type is no classifier
+            let general = match model.kind(rel) {
+                ElementKind::Subclassification => "superclassifier",
+                ElementKind::Specialization => "general",
+                _ => continue,
+            };
+            let Some(Value::Ref(target)) = model.maybe(rel, general) else {
                 continue;
             };
             // `part def C :> C;` parses and resolves, and a line from a
@@ -694,6 +958,8 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
                 from,
                 to,
                 relation: Relation::Specialization,
+                roles: (None, None),
+                frames: (None, None),
                 ends: (None, None),
                 label: None,
             };
@@ -708,11 +974,12 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
                 from: owner,
                 to: from,
                 relation: Relation::Membership,
+                roles: (None, None),
+                frames: (None, None),
                 ends: (None, None),
                 label: None,
             });
         }
-        compositions_of(model, node.id, from, &index, &mut edges);
         annotations_of(model, node.id, from, &index, &mut edges);
         // `connection def D { end a : A; end b : B; }` relates the
         // definitions its ends are typed by, which is the only thing
@@ -726,17 +993,22 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
                     from,
                     to,
                     relation: Relation::Connection,
+                    roles: (None, None),
+                    frames: (None, None),
                     ends: (None, None),
                     label: Some(format!("{}{}", end.role, end.adornment)),
                 });
             }
         }
     }
-    // What the dependencies and the notes are looked for in. Roots may
-    // overlap or nest, and one reached from two of them would be drawn
-    // twice; the owner of each root is looked in as well, because a
-    // dependency or a `comment about` is written beside what it is
-    // about rather than inside it, and the CLI's roots are a file's
+    // `part ukCharger :> charger;` is one of what `charger` is, and a
+    // redeclaration with a box of its own redefines the box it replaces
+    specializations_of(model, &usages, &index, &mut edges);
+    // What the connectors, the dependencies and the notes are looked for
+    // in. Roots may overlap or nest, and one reached from two of them
+    // would be drawn twice; the owner of each root is looked in as well,
+    // because a dependency or a `comment about` is written beside what it
+    // is about rather than inside it, and the CLI's roots are a file's
     // top-level elements.
     let mut seen: HashSet<ElementId> = HashSet::new();
     let mut scope: Vec<ElementId> = Vec::new();
@@ -747,6 +1019,94 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
             }
         }
     }
+    // A general view may hold what an interconnection view does
+    // (`general-view =| interconnection-view`), and what that holds
+    // between two usage nodes is a line here too: `connection`,
+    // `binding-connection`, `interface`, `flow`, `succession-flow` and
+    // `message` are its elements, and `general-relationship =|
+    // allocate-relationship` names the allocation outright. Between two
+    // lines of one compartment there is nothing to join, so only what
+    // reaches a box at both ends is drawn.
+    //
+    // A plain succession is drawn with them: `then timeslice dayShift {
+    // ... }` comes after the snapshot before it. Neither
+    // `general-relationship` nor `interconnection-element` lists one, and
+    // the only figures for it belong to the action flow, state transition
+    // and sequence views. What it is drawn on is 7.13.1 -- "bindings and
+    // successions are special kinds of connections", which "can be used
+    // to assert the ordering of any kind of occurrences in time" -- and
+    // `usage-edge =| succession`, the grammar's own list of what runs
+    // between two usage nodes, with `aflow-succession` the figure. Left
+    // out, the order the model gives its portions is nowhere in the view.
+    for &child in &scope {
+        // the succession a transition owns is how it relates its two
+        // states, and is drawn as the transition or not at all
+        if !model.kind(child).is_a(ElementKind::Connector)
+            || model
+                .owner(child)
+                .is_some_and(|owner| model.kind(owner).is_a(ElementKind::TransitionUsage))
+        {
+            continue;
+        }
+        let ends = connector_ends(model, child);
+        let relation = connector_relation(model, child);
+        let directed = relation == Relation::Succession;
+        if ends.len() > 2 && !directed {
+            push_n_ary(
+                model, child, &ends, &index, relation, &mut nodes, &mut edges,
+            );
+            continue;
+        }
+        let [first, second] = &ends[..] else { continue };
+        let (Some(&from), Some(&to)) = (index.get(&first.target), index.get(&second.target)) else {
+            continue;
+        };
+        if from != to {
+            edges.push(Edge {
+                from,
+                to,
+                relation,
+                roles: if directed {
+                    (None, None)
+                } else {
+                    (end_role(first), end_role(second))
+                },
+                frames: (None, None),
+                ends: if directed {
+                    (None, None)
+                } else {
+                    (rolename(model, first), rolename(model, second))
+                },
+                label: connector_label(model, child, relation),
+            });
+        }
+    }
+    // `satisfy-edge` and `verify-relationship` are general relationships
+    // as well, each from whatever answers for the requirement to the
+    // requirement, where both have a box.
+    for &id in &scope {
+        if model.kind(id).is_a(ElementKind::SatisfyRequirementUsage) {
+            push_satisfaction(model, id, &index, &mut edges);
+        }
+        let Some(&from) = index.get(&id) else {
+            continue;
+        };
+        for requirement in verified(model, id) {
+            let Some(&to) = index.get(&requirement).filter(|&&to| to != from) else {
+                continue;
+            };
+            edges.push(Edge {
+                from,
+                to,
+                relation: Relation::Verify,
+                roles: (None, None),
+                frames: (None, None),
+                ends: (None, None),
+                label: Some(keyworded("verify", None)),
+            });
+        }
+    }
+    say_who_satisfies(model, &mut nodes, &index);
     // most dependencies are written in a package rather than inside a
     // definition, and a package is not one of the boxes
     for &id in &scope {
@@ -764,12 +1124,61 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
             });
         }
     }
+    // `definition-name-with-alias` and `usage-name-with-alias` end
+    // `('«alias»' QualifiedName (',' QualifiedName)*)?`: what else a box
+    // answers to is written after its name
+    for &id in &scope {
+        if model.kind(id) != ElementKind::Membership {
+            continue;
+        }
+        let (Some(alias), Some(target)) = (
+            model.name(id),
+            model.maybe(id, "memberElement").and_then(Value::as_id),
+        ) else {
+            continue;
+        };
+        let Some(&at) = index.get(&target) else {
+            continue;
+        };
+        let qualified: Vec<String> = enclosing_packages(model, id)
+            .into_iter()
+            .map(|(_, package)| spelled(package))
+            .chain([spelled(alias)])
+            .collect();
+        let name = &mut nodes[at].name;
+        let already = name.contains("\u{ab}alias\u{bb}");
+        name.push_str(if already { ", " } else { " \u{ab}alias\u{bb} " });
+        name.push_str(&qualified.join("::"));
+    }
     // a comment is a node of the drawing too, joined to what it is about
     for &id in &scope {
         notes_of(model, id, &index, &mut nodes, &mut edges);
     }
+    // What a package documents about itself is a `documentation-node`
+    // inside it: a package is a frame and has no compartment to write
+    // prose in. Only a package that is drawn has an inside to hold one.
+    let framed: HashSet<ElementId> = nodes
+        .iter()
+        .flat_map(|node| enclosing_packages(model, node.id))
+        .map(|(package, _)| package)
+        .collect();
+    for &id in &scope {
+        let documents = model.kind(id) == ElementKind::Documentation
+            && model.owner(id).is_some_and(|owner| framed.contains(&owner));
+        if let Some(note) = note_of(model, id).filter(|_| documents) {
+            nodes.push(note);
+        }
+    }
 
-    let groups = packages_of(model, &nodes);
+    let (groups, framed) = packages_of(model, &nodes);
+    imports_of(
+        model,
+        &scope,
+        imports,
+        &index,
+        (&groups, &framed),
+        &mut edges,
+    );
 
     Diagram {
         nodes,
@@ -779,15 +1188,259 @@ pub fn definition_diagram(model: &Model, roots: &[ElementId]) -> Diagram {
     }
 }
 
+/// The imports and the exposes written in `scope`, each as the dashed
+/// arrow from the namespace that owns it to what it brings in.
+///
+/// `import`, `top-level-import` and `recursive-import` run `&namespace-node`
+/// to `&namespace-node`, and `expose-r` and its two twins `&view` to
+/// `&element`. A namespace is drawn as a box where it is a type and as a
+/// frame where it is a package, so either end may be either; an end that
+/// is neither -- the standard library, a package nothing drawn is in --
+/// leaves no line to draw.
+fn imports_of(
+    model: &Model,
+    scope: &[ElementId],
+    imports: &HashMap<ElementId, ElementId>,
+    index: &HashMap<ElementId, usize>,
+    (groups, framed): (&[Group], &[ElementId]),
+    edges: &mut Vec<Edge>,
+) {
+    // a box, or a frame and a box inside it for whoever follows only boxes
+    let drawn_as = |element: ElementId| -> Option<(usize, Option<usize>)> {
+        if let Some(&at) = index.get(&element) {
+            return Some((at, None));
+        }
+        let frame = framed.iter().position(|&package| package == element)?;
+        let held = groups[frame..]
+            .iter()
+            .enumerate()
+            .take_while(|(below, group)| *below == 0 || group.depth > groups[frame].depth)
+            .find_map(|(_, group)| group.nodes.first().copied())?;
+        Some((held, Some(frame)))
+    };
+    for &id in scope {
+        let kind = model.kind(id);
+        if !kind.is_a(ElementKind::Import) {
+            continue;
+        }
+        let stored = || {
+            let said = ["importedNamespace", "importedMembership"]
+                .iter()
+                .find_map(|property| model.maybe(id, property).and_then(Value::as_id))?;
+            // an imported membership stands for the member it holds
+            match model.kind(said).is_a(ElementKind::Membership) {
+                true => model.maybe(said, "memberElement").and_then(Value::as_id),
+                false => Some(said),
+            }
+        };
+        let Some(target) = imports.get(&id).copied().or_else(stored) else {
+            continue;
+        };
+        let (Some(owner), Some(to)) = (model.owner(id), drawn_as(target)) else {
+            continue;
+        };
+        let Some(from) = drawn_as(owner) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let exposes = matches!(
+            kind,
+            ElementKind::MembershipExpose | ElementKind::NamespaceExpose
+        );
+        // `'«' VisibilityIndicator? 'import' '»'`, then `*` where it is
+        // the members that are imported and `**` where it is everything
+        // under them as well
+        let reach = if model.flag(id, "isRecursive") {
+            "**"
+        } else if kind.is_a(ElementKind::NamespaceImport) {
+            "*"
+        } else {
+            ""
+        };
+        let label = match (exposes, model.member_visibility(id)) {
+            (true, _) => format!("\u{ab}expose\u{bb}{reach}"),
+            (false, Some(visibility)) => {
+                format!("\u{ab}{} import\u{bb}{reach}", visibility.keyword())
+            }
+            (false, None) => format!("\u{ab}import\u{bb}{reach}"),
+        };
+        let edge = Edge {
+            from: from.0,
+            to: to.0,
+            relation: if exposes {
+                Relation::Expose
+            } else {
+                Relation::Import
+            },
+            roles: (None, None),
+            frames: (from.1, to.1),
+            ends: (None, None),
+            label: Some(label),
+        };
+        if !edges.contains(&edge) {
+            edges.push(edge);
+        }
+    }
+}
+
+/// Whether a usage gets a box of its own in a definition diagram, given
+/// the boxes there already are.
+///
+/// One declared outside any type does, whatever kind of usage it is: it
+/// is a member of a package, and there is no box whose compartment could
+/// list it.
+///
+/// One a drawn type owns may be either -- the notation lets a feature be a
+/// line of its owner's compartment or a node joined to its owner -- and is
+/// a node where there is something to join it to or something for it to
+/// hold: where what defines it has a box, or where it declares something
+/// of its own. `composite-feature-membership` and its hollow twin run
+/// from `&type-node` to `&usage-node`, and `portion-relationship` to a
+/// `timeslice-or-snapshot-node`, so a diamond has a usage to end on and
+/// never the definition that types it; that definition is reached from
+/// the usage, by the line that says it is defined by it.
+///
+/// One that only says what it is, typed by nothing drawn, stays the line
+/// its owner's compartment says it in, and so does every feature of the
+/// standard library. So does a member with a role of
+/// its own -- a subject, an actor, a variant, an `entry` action -- which
+/// is no feature membership and has its own compartment.
+fn is_usage_node(model: &Model, usage: ElementId, index: &HashMap<ElementId, usize>) -> bool {
+    let Some(owner) = model.owner(usage) else {
+        return false;
+    };
+    // `usage-node =| attribute | enumeration | occurrence | item |
+    // port-usage | ...`: a usage of any kind is a node of the view. What
+    // relates two others is the line between them, and a metadata usage
+    // the note on what it annotates.
+    let kind = model.kind(usage);
+    // (`usage-node` has no bare reference in it: `in pin : PinNumber` is
+    // a parameter, on the border and in its compartment)
+    let node = kind.is_a(ElementKind::Usage)
+        && kind != ElementKind::ReferenceUsage
+        && !kind.is_a(ElementKind::ConnectorAsUsage)
+        && !kind.is_a(ElementKind::TransitionUsage)
+        && !kind.is_a(ElementKind::SatisfyRequirementUsage)
+        && !kind.is_a(ElementKind::MetadataFeature);
+    let packaged = node && model.kind(owner).is_a(ElementKind::Package);
+    // what a drawn type owns as a feature of it, and nothing a keyworded
+    // line already joins to it (`perform action a : A;`)
+    //
+    // And nothing the standard library declares: drawn at all, it is
+    // drawn whole -- a document that carries it, read back -- and a node
+    // for each of its two thousand typed features is a page nobody can
+    // read and an hour to lay out. Its definitions keep their lines.
+    let featured = node
+        && !library_feature(model, usage)
+        && index.contains_key(&owner)
+        && model.member_role(usage).is_none()
+        && !model.flag(usage, "isEnd")
+        && annotation_relation(model, usage).is_none();
+    let defined = featured
+        && feature_membership(model, usage).is_some()
+        && model
+            .types_of(usage)
+            .any(|ty| index.contains_key(&original_port(model, ty)));
+    if defined {
+        return true;
+    }
+    // `timeslice-or-snapshot-node` is a usage node whatever it is a
+    // portion of: `snapshot delivered { ... }` is a plain occurrence, and
+    // what it says of its moment has no other box to be written in
+    if !is_box(model, usage) && portion_kind(model, usage).is_none() && !packaged {
+        return false;
+    }
+    if !model.kind(owner).is_a(ElementKind::Type) {
+        return true;
+    }
+    index.contains_key(&owner)
+        && model.member_role(usage).is_none()
+        && !features_of(model, usage).is_empty()
+}
+
+/// `snapshot` or `timeslice` for a portion, and nothing for what is not
+/// one -- which is an answer and not a missing property.
+fn portion_kind(model: &Model, usage: ElementId) -> Option<&'static str> {
+    match model.maybe(usage, "portionKind") {
+        Some(Value::EnumLit("snapshot")) => Some("snapshot"),
+        Some(Value::EnumLit("timeslice")) => Some("timeslice"),
+        _ => None,
+    }
+}
+
+/// What a usage's box is called in a definition diagram.
+///
+/// `plug : PlugHead` where nothing else says what defines it, and `plug`
+/// where the line to `PlugHead` does: the box and the line would say the
+/// same thing twice. Likewise `ukCharger` beside the `charger` it subsets,
+/// rather than named for a type neither of them wrote.
+fn usage_label(
+    model: &Model,
+    usage: ElementId,
+    name: &str,
+    index: &HashMap<ElementId, usize>,
+) -> String {
+    let mut declared = model.types_of(usage).peekable();
+    let drawn = if declared.peek().is_some() {
+        declared.all(|ty| index.contains_key(&original_port(model, ty)))
+    } else {
+        model.owned(usage).iter().any(|&rel| {
+            let names = match model.kind(rel) {
+                ElementKind::Subsetting => "subsettedFeature",
+                ElementKind::Redefinition => "redefinedFeature",
+                _ => return false,
+            };
+            model
+                .maybe(rel, names)
+                .and_then(Value::as_id)
+                .is_some_and(|target| index.contains_key(&target))
+        })
+    };
+    // what it references is the `reference-subsetting` line where that
+    // has a box to reach, and part of the declaration where it has not
+    let referenced = declared_reference(model, usage)
+        .filter(|_| referenced_feature(model, usage).is_some_and(|to| !index.contains_key(&to)));
+    let typed = declared_type(model, usage).filter(|_| !drawn);
+    let mut label = declared_label(model, usage, name, typed, referenced);
+    // `usage-name-with-alias` is the `UsageDeclaration`; the value a
+    // compartment line would end in (`usage-cp = usageDeclaration
+    // ValuePart?`) is kept beside it, or a feature drawn as a node would
+    // say less than the same feature listed
+    if let Some(value) = value_of(model, usage) {
+        label.push_str(&value);
+    }
+    label
+}
+
+/// How a feature belongs to what owns it: a portion of it, a part it is
+/// made of, or something it refers to.
+///
+/// Asked of every member, so both are properties the member may not have
+/// at all -- a comment is neither a portion nor composite, and that is an
+/// answer rather than a gap. `isComposite` keeps three cases: written
+/// false is a reference, unwritten is nothing to draw.
+fn feature_membership(model: &Model, feature: ElementId) -> Option<Relation> {
+    if model.flag(feature, "isPortion") {
+        return Some(Relation::Portion);
+    }
+    match model.maybe(feature, "isComposite") {
+        Some(&Value::Bool(true)) => Some(Relation::Composition),
+        Some(&Value::Bool(false)) => Some(Relation::Reference),
+        _ => None,
+    }
+}
+
 /// The packages the drawn definitions belong to, as frames to draw round
-/// them.
+/// them, and the package each frame is drawn for.
 ///
 /// `package-node` holds a `general-view` of what the package contains, so
 /// a definition is drawn inside the package that owns it. A sub-package
 /// counts its enclosing ones as depth and holds only what it owns
 /// directly; a package whose members are all sub-packages still gets a
 /// frame.
-fn packages_of(model: &Model, nodes: &[Node]) -> Vec<Group> {
+fn packages_of(model: &Model, nodes: &[Node]) -> (Vec<Group>, Vec<ElementId>) {
     let mut groups: Vec<Group> = Vec::new();
     // what each group is a frame for, so the same package is found again
     let mut framed: Vec<ElementId> = Vec::new();
@@ -829,7 +1482,7 @@ fn packages_of(model: &Model, nodes: &[Node]) -> Vec<Group> {
             .expect("the chain's own packages were just made sure of");
         groups[holder].nodes.push(at);
     }
-    groups
+    (groups, framed)
 }
 
 /// The named packages above an element, outermost first.
@@ -891,7 +1544,23 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                 | ElementKind::WhileLoopActionUsage
                 | ElementKind::ForLoopActionUsage
         ) || unnamed_step_of_the_flow(model, definition, child);
-        let Some(name) = model.effective_name(child).or(anonymous.then_some("")) else {
+        // `state-transition-node =| entry-action | do-action | exit-action`:
+        // each is a node of the view, `entry-action-name-comp` over a
+        // `state-subaction-body` that is `state-subaction-declaration?
+        // ('{' ActionBodyItem* '}')?` -- the send, the accept or the
+        // assignment written in place, which has no name to be a node by
+        // and is the whole of what the node says. A bare `entry;` is
+        // still the dot the machine starts from.
+        let in_place = matches!(
+            model.member_role(child),
+            Some(Role::Entry | Role::Do | Role::Exit)
+        ) && model.owner(child) == Some(definition)
+            && model.effective_name(child).is_none()
+            && model.kind(child) != ElementKind::ActionUsage;
+        let Some(name) = model
+            .effective_name(child)
+            .or((anonymous || in_place).then_some(""))
+        else {
             continue;
         };
         // A specialization that redeclares an inherited part names it
@@ -907,7 +1576,21 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             drawn.insert(name, nodes.len());
         }
         // a part is read as `role : Type`, unlike a definition's bare name
-        let label = box_label(model, child, name);
+        let label = if in_place {
+            effect_label(model, child)
+        } else {
+            // `usage-name-with-alias = '^'? UsageDeclaration ...`: what the
+            // view holds because a supertype or the usage's definition
+            // declares it is marked inherited, as the boxes nested a
+            // level in are -- the standard's `«part» ^part1 : PartDef1`
+            let own = name.is_empty()
+                || model.owner(child) == Some(definition)
+                || model
+                    .owner(child)
+                    .is_some_and(|owner| body_parameters(model, definition).contains(&owner));
+            let inherited = if own { "" } else { "^" };
+            format!("{inherited}{}", box_label(model, child, name))
+        };
         let children = nested_parts(model, child);
         let links = links_between(model, child, &children);
         let mut features = features_with_type(model, child);
@@ -925,6 +1608,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             name: label,
             is_abstract: is_abstract(model, child),
             rounded: model.kind(child).is_a(ElementKind::Usage),
+            dashed: written_ref(model, child),
             shape: shape_of(model.kind(child)),
             children,
             links,
@@ -936,6 +1620,11 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
     // `action A1; then J;` continues from whatever came before it, so a
     // succession that names only where it goes needs its source remembered
     let mut previous: Option<usize> = None;
+    // An `entry` on its own is one action however many successions leave
+    // it -- `entry; if x > 0 then a; if x <= 0 then b;` -- and
+    // `state-transition-node` is one node per action, so the dot it is
+    // drawn as is made once and every one of them leaves it.
+    let mut entry: Option<usize> = None;
     let mut ends_of_flow = EndsOfFlow::default();
     for &child in &members {
         if let Some(&at) = index.get(&child) {
@@ -960,15 +1649,20 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                     .copied()
                     .or_else(|| ends_of_flow.at(model, &members, only.target, &mut nodes));
                 if let Some(to) = to {
-                    let from = previous.unwrap_or(nodes.len());
-                    if previous.is_none() {
+                    let from = previous.or(entry).unwrap_or_else(|| {
                         nodes.push(initial_node(child));
+                        nodes.len() - 1
+                    });
+                    if previous.is_none() {
+                        entry = Some(from);
                     }
                     if from != to {
                         edges.push(Edge {
                             from,
                             to,
-                            relation: Relation::Succession,
+                            relation: flow_relation(model, child),
+                            roles: (None, None),
+                            frames: (None, None),
                             ends: (None, None),
                             label: None,
                         });
@@ -980,8 +1674,11 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             }
             continue;
         }
-        let relation = connector_relation(model, child);
-        let directed = matches!(relation, Relation::Transition | Relation::Succession);
+        let relation = flow_relation(model, child);
+        let directed = matches!(
+            relation,
+            Relation::Transition | Relation::Succession | Relation::StateSuccession
+        );
         // `n-ary-connection = n-ary-connection-dot n-ary-segment+`: three
         // or more ends meet at a dot, with one segment running out to
         // each. Fanning them out from whichever end was written first
@@ -1005,10 +1702,11 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             // `entry; then off;` runs from the empty action an `entry`
             // on its own declares. That action is the filled circle a
             // machine starts at rather than a box of its own.
-            None if model.member_role(first.target) == Some(Role::Entry) => {
-                nodes.push(initial_node(child));
-                nodes.len() - 1
-            }
+            None if model.member_role(first.target) == Some(Role::Entry) => *entry
+                .get_or_insert_with(|| {
+                    nodes.push(initial_node(child));
+                    nodes.len() - 1
+                }),
             None => continue,
         };
         for second in rest {
@@ -1024,7 +1722,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             // was never handled. Anything else joining a box to itself is
             // a box standing for two declarations that redefine one
             // another, which is no line to draw.
-            if from == to && relation != Relation::Transition {
+            if from == to && !model.kind(child).is_a(ElementKind::TransitionUsage) {
                 continue;
             }
             edges.push(Edge {
@@ -1033,6 +1731,12 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                 relation,
                 // a transition names its states twice over; only a
                 // connection's port labels add anything
+                roles: if directed {
+                    (None, None)
+                } else {
+                    (end_role(first), end_role(second))
+                },
+                frames: (None, None),
                 ends: if directed {
                     (None, None)
                 } else {
@@ -1047,27 +1751,8 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
     // a `part big :> engine` whose `engine` is not one of the boxes says
     // it in words, the same way a definition does
     let performed = performers(model);
-    let satisfied = satisfiers(model);
+    say_who_satisfies(model, &mut nodes, &index);
     for node in &mut nodes {
-        // what satisfies a requirement is drawn as a line where both ends
-        // are on the canvas, and said in the compartment where they are
-        // not
-        let lines: Vec<Feature> = satisfied
-            .get(&node.id)
-            .into_iter()
-            .flatten()
-            // one already on the canvas is joined to the requirement by
-            // the line the standard draws, and saying it twice adds
-            // nothing
-            .filter(|(by, _)| !index.contains_key(by))
-            .map(|(_, name)| Feature::prose(name.clone()))
-            .collect();
-        if !lines.is_empty() {
-            node.compartments.push(Compartment {
-                label: "satisfies",
-                lines,
-            });
-        }
         // the lane a node is drawn in is headed by the first performer,
         // so the compartment only has something left to say when there
         // is more than one
@@ -1112,17 +1797,29 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                 }
                 nodes.push(Node {
                     id: definition,
-                    name: name.to_string(),
-                    keyword: keyword(model.kind(definition)),
+                    name: identified(model, definition, name),
+                    keyword: box_keyword(model, definition),
                     compartments,
                     is_abstract: is_abstract(model, definition),
                     rounded: model.kind(definition).is_a(ElementKind::Usage),
+                    dashed: false,
                     shape: Shape::Box,
                     children: Vec::new(),
                     links: Vec::new(),
                 });
             }
         }
+    }
+    // `interconnection-view` holds `(dependencies-and-annotations-element)*`
+    // as a general view does: a comment written in the definition about
+    // one of its parts, or inside one of them, is a note of this view.
+    // One about the definition itself is about the page and has no box to
+    // be joined to.
+    for scope in nesting_owners(model, definition)
+        .into_iter()
+        .chain(members.iter().copied())
+    {
+        notes_of(model, scope, &index, &mut nodes, &mut edges);
     }
     // `perform-actions-swimlanes = (swimlane)*`: the view is partitioned
     // by who carries each node out, in the order the performers first
@@ -1178,6 +1875,26 @@ pub(crate) fn connector_relation(model: &Model, connector: ElementId) -> Relatio
     }
 }
 
+/// [`connector_relation`], as the view the statement is declared in draws
+/// it.
+///
+/// A flow of actions has no `transition` edge: `first a if g then b;` and
+/// the branches out of a `decide` are `aflow-succession` with a
+/// `guard-expression`, or `else-branch`, both dashed. A state transition
+/// view has `transition` for those and `st-succession` for a succession,
+/// which every state figure of the standard draws plain.
+fn flow_relation(model: &Model, connector: ElementId) -> Relation {
+    let among_states = model.owner(connector).is_some_and(|owner| {
+        model.kind(owner).is_a(ElementKind::StateDefinition)
+            || model.kind(owner).is_a(ElementKind::StateUsage)
+    });
+    match connector_relation(model, connector) {
+        Relation::Succession if among_states => Relation::StateSuccession,
+        Relation::Transition if !among_states => Relation::Succession,
+        relation => relation,
+    }
+}
+
 /// Draw an n-ary connection the way the standard does: a dot carrying the
 /// connection's own name, and a segment out to each end it names.
 ///
@@ -1208,6 +1925,7 @@ fn push_n_ary(
         compartments: Vec::new(),
         is_abstract: false,
         rounded: false,
+        dashed: false,
         shape: Shape::ConnectionDot,
         children: Vec::new(),
         links: Vec::new(),
@@ -1217,20 +1935,35 @@ fn push_n_ary(
             from: dot,
             to: index[&end.target],
             relation,
+            roles: (None, end_role(end)),
+            frames: (None, None),
             ends: (None, rolename(model, end)),
             label: None,
         });
     }
 }
 
-/// The `rolename` to write at one end of a line: the feature it attaches
-/// to, and nothing at all when that feature is the box itself. `allocate
-/// tank to eng` attaches to the whole of `tank`, and a square labelled
-/// `tank` on the box already labelled `tank` says nothing twice.
+/// The feature of the box one end of a line attaches to, and nothing at
+/// all when that feature is the box itself. `allocate tank to eng`
+/// attaches to the whole of `tank`, and a square labelled `tank` on the
+/// box already labelled `tank` says nothing twice.
 fn rolename(model: &Model, end: &End) -> Option<String> {
     let named = !end.role.is_empty() && model.effective_name(end.target) != Some(&end.role);
-    (named || !end.adornment.is_empty())
-        .then(|| format!("{}{}", end.role, end.adornment).trim().to_string())
+    named.then(|| end.role.clone())
+}
+
+/// What the connection's own end says of itself, written where the line
+/// ends: `connection-graphical` sets `rolename` there with `multiplicity`
+/// and `c-adornment` beside it, and `rolename = Identification?` is the
+/// end's own name -- the `src` of `connect src ::> a to dst ::> b` --
+/// rather than the feature it reaches. An end that declares neither a
+/// name nor anything after one writes nothing.
+fn end_role(end: &End) -> Option<String> {
+    // an end declared with a type lends its name to the line already
+    let name = end.name.as_deref().filter(|&name| name != end.role);
+    let written = format!("{}{}", name.map(spelled).unwrap_or_default(), end.adornment);
+    let written = written.trim();
+    (!written.is_empty()).then(|| written.to_string())
 }
 
 /// What the standard writes on a two-ended line.
@@ -1255,9 +1988,26 @@ pub(crate) fn connector_label(
         }
         // a flow and a message write what they carry and nothing else
         Relation::Flow | Relation::Message => carries(model, child)?,
+        // `aflow-succession` carries the `guard-expression` of `first a if
+        // g then b;`, and `else-branch` the word
+        Relation::Succession if model.kind(child).is_a(ElementKind::TransitionUsage) => {
+            return transition_label(model, child)
+        }
         // `succession S first A1 then A2;` is named so it can be referred
         // to, and the line is the only place the drawing has to say so
-        Relation::Succession => model.name(child)?.to_string(),
+        Relation::Succession | Relation::StateSuccession => model.name(child)?.to_string(),
+        // `connection-label = UsageDeclaration`, which the standard's
+        // table writes `«connection» connection1 : ConnectionDef1`. A
+        // bare `connect a to b;` declares nothing to write.
+        Relation::Connection if model.kind(child).is_a(ElementKind::ConnectionUsage) => {
+            let declared = match (model.name(child), declared_type(model, child)) {
+                (Some(name), Some(ty)) => format!("{} : {ty}", spelled(name)),
+                (Some(name), None) => spelled(name),
+                (None, Some(ty)) => format!(": {ty}"),
+                (None, None) => return None,
+            };
+            keyworded("connection", Some(&declared))
+        }
         _ => return None,
     };
     Some(written)
@@ -1304,38 +2054,114 @@ fn payload_label(model: &Model, payload: ElementId) -> Option<String> {
     Some(written)
 }
 
-/// What to write beside a transition, after the UML reading of `trigger /
-/// effect`: its own name, the payload it waits for, and the action it
-/// performs on the way across, as far as it declares each.
+/// What to write beside a transition: `transition-label =
+/// trigger-expression '/' ActionUsage`, with `trigger-expression =
+/// AcceptParameterPart (guard-expression)?` -- what it waits for, the
+/// guard, and the action it performs on the way across, as far as it
+/// declares each. The production has no place for the transition's own
+/// name, so `transition t1 first a accept Sig then b` is labelled `Sig`.
 fn transition_label(model: &Model, transition: ElementId) -> Option<String> {
     let mut head: Vec<String> = Vec::new();
-    if let Some(name) = model.name(transition) {
-        head.push(name.to_string());
-    }
     if let Some(trigger) = first_reference(model, transition, "triggerAction") {
-        head.push(trigger_label(model, trigger));
+        let waits = trigger_label(model, trigger);
+        if !waits.is_empty() {
+            head.push(waits);
+        }
     }
     if let Some(guard) = guard_text(model, transition) {
         head.push(format!("[{guard}]"));
     }
-    let effect = first_reference(model, transition, "effectAction").map(|a| keyword(model.kind(a)));
+    let effect = first_reference(model, transition, "effectAction").map(|a| effect_label(model, a));
     match (head.is_empty(), effect) {
-        (true, effect) => effect,
+        // `else-branch`: the branch out of a decision that asks nothing
+        // is the one taken otherwise, and only `else` declares one --
+        // unlabelled, it read as one more branch always taken
+        (true, None) => connector_ends(model, transition)
+            .first()
+            .is_some_and(|source| model.kind(source.target) == ElementKind::DecisionNode)
+            .then(|| "else".to_string()),
+        // the slash is what says the words after it are done and not
+        // waited for, whether or not anything is written before it
+        (true, effect) => effect.map(|effect| format!("/ {effect}")),
         (false, Some(effect)) => Some(format!("{} / {effect}", head.join(" "))),
         (false, None) => Some(head.join(" ")),
     }
 }
 
-/// What a transition waits for, as `accept` writes it.
+/// What a transition does on the way across, as its declaration says it:
+/// the standard's own state figures write `/ action1` and `/ send
+/// StartSignal to Controller` after the slash, the `ActionUsage` of
+/// `transition-label` being the effect as declared and not its kind.
 ///
-/// `TriggerAction : AcceptActionUsage = AcceptParameterPart` -- what the
-/// transition waits for is the accept action's first parameter, and the
-/// action itself is written with no name. It is written as a flow's
-/// payload is: `accept Sig` waits for a `Sig` and names nothing, `accept s
-/// : Sig` names it too. Or the parameter is bound to a time or a change,
-/// `accept after 5 [SI::s]` and `accept when n == 3`, which is all such a
-/// trigger says; and the second parameter is the port it is accepted
-/// `via`. Written as a bare `accept`, a timeout and a message read alike.
+/// A send is written from its three parameters -- what is sent, what it
+/// is sent `via` and what it is sent `to` -- and a declared action by its
+/// name and the type it declares. Where the model keeps neither, the
+/// kind is what is left to say.
+fn effect_label(model: &Model, effect: ElementId) -> String {
+    if model.kind(effect).is_a(ElementKind::SendActionUsage) {
+        let mut parameters = model
+            .owned(effect)
+            .iter()
+            .copied()
+            .filter(|&child| model.maybe(child, "direction").is_some())
+            .map(|parameter| {
+                bound_value(model, parameter).and_then(|bound| text_beneath(model, bound))
+            });
+        let mut written = "send".to_string();
+        for word in ["", " via", " to"] {
+            if let Some(text) = parameters.next().flatten() {
+                written.push_str(&format!("{word} {text}"));
+            }
+        }
+        if written != "send" {
+            return written;
+        }
+    }
+    // `assign t := 0` names what it assigns to through a membership and
+    // hands the value over as its second parameter
+    if model.kind(effect).is_a(ElementKind::AssignmentActionUsage) {
+        let target = model.owned(effect).iter().find_map(|&member| {
+            (model.kind(member) == ElementKind::Membership)
+                .then(|| model.name(model.maybe(member, "memberElement")?.as_id()?))
+                .flatten()
+        });
+        let value = model
+            .owned(effect)
+            .iter()
+            .copied()
+            .filter(|&child| model.maybe(child, "direction").is_some())
+            .nth(1)
+            .and_then(|parameter| bound_value(model, parameter))
+            .and_then(|bound| text_beneath(model, bound));
+        if let (Some(target), Some(value)) = (target, value) {
+            return format!("assign {target} := {value}");
+        }
+    }
+    let declared: Vec<&str> = model
+        .types_of(effect)
+        .filter_map(|ty| called(model, ty))
+        .collect();
+    match model.name(effect) {
+        // the builder calls an effect that declares no name `effect`
+        Some(name) if !declared.is_empty() => format!("{name} : {}", declared.join(", ")),
+        Some(name) if name != "effect" => name.to_string(),
+        _ => keyword(model.kind(effect)),
+    }
+}
+
+/// What a transition waits for: the `AcceptParameterPart` its `accept`
+/// is followed by.
+///
+/// `TriggerActionMember = 'accept' TriggerAction` and `TriggerAction :
+/// AcceptActionUsage = AcceptParameterPart` -- the keyword belongs to the
+/// membership and not to the part the label is made of, so it is not
+/// written. What the transition waits for is the accept action's first
+/// parameter, written as a flow's payload is: `accept Sig` reads `Sig`
+/// and `accept s : Sig` reads `s : Sig`. Or the parameter is bound to a
+/// time or a change, `after 5 [SI::s]` and `when n == 3`, where the word
+/// is part of the parameter and tells a timeout from a message; and the
+/// second parameter is the port it is accepted `via`. An `accept` that
+/// names nothing leaves nothing to write.
 fn trigger_label(model: &Model, trigger: ElementId) -> String {
     let mut parameters = model
         .owned(trigger)
@@ -1345,12 +2171,11 @@ fn trigger_label(model: &Model, trigger: ElementId) -> String {
     let waits = parameters.next().unwrap_or(trigger);
     let invoked = bound_value(model, waits).and_then(|bound| {
         let kind = model.maybe(bound, "kind")?.as_str()?;
-        Some(format!("accept {kind} {}", text_beneath(model, bound)?))
+        Some(format!("{kind} {}", text_beneath(model, bound)?))
     });
-    let mut written = invoked.unwrap_or_else(|| match payload_label(model, waits) {
-        Some(payload) => format!("accept {payload}"),
-        None => "accept".to_string(),
-    });
+    let mut written = invoked
+        .or_else(|| payload_label(model, waits))
+        .unwrap_or_default();
     if let Some(via) = parameters
         .next()
         .and_then(|receiver| bound_value(model, receiver))
@@ -1358,7 +2183,7 @@ fn trigger_label(model: &Model, trigger: ElementId) -> String {
     {
         written.push_str(&format!(" via {via}"));
     }
-    written
+    written.trim_start().to_string()
 }
 
 /// The expression a feature is bound to, where it is bound to one.
@@ -1394,14 +2219,13 @@ fn text_beneath(model: &Model, element: ElementId) -> Option<String> {
     }
 }
 
-/// The condition a transition is guarded by, as it was written. The model
-/// keeps it as a textual representation of the guard expression, since the
-/// expression tree itself is not made of elements.
+/// The condition a transition is guarded by, as it was written. The guard
+/// is the expression itself -- `GuardExpressionMember = 'if' ...
+/// ownedRelatedElement += OwnedExpression` -- and keeps its text beside
+/// whatever else it owns; a literal is its own text.
 fn guard_text(model: &Model, transition: ElementId) -> Option<String> {
     let guard = first_reference(model, transition, "guardExpression")?;
-    // the representation is the only thing the reified guard owns
-    let written = *model.owned(guard).first()?;
-    model.maybe(written, "body")?.as_str().map(str::to_string)
+    sysml_model::expression_text(model, guard)
 }
 
 /// The first element a `RefList` property points at.
@@ -1437,7 +2261,7 @@ fn push_satisfaction(
         Some(named) if !is_box(model, assertion) => named,
         _ => assertion,
     };
-    let Some(satisfier) = single_reference(model, assertion, "satisfyingFeature") else {
+    let Some(satisfier) = satisfier_of(model, assertion) else {
         return;
     };
     let (Some(&to), Some(&from)) = (index.get(&requirement), index.get(&satisfier)) else {
@@ -1448,9 +2272,76 @@ fn push_satisfaction(
             from,
             to,
             relation: Relation::Satisfy,
+            roles: (None, None),
+            frames: (None, None),
             ends: (None, None),
             label: Some(keyworded("satisfy", None)),
         });
+    }
+}
+
+/// What a satisfaction says satisfies the requirement: the feature after
+/// `by`, and where there is none, whatever the assertion is written in.
+/// `part part1 { satisfy requirement1; }` binds the requirement's subject
+/// to `part1` itself, and the standard's own table draws that as
+/// `satisfy-edge` from the part.
+fn satisfier_of(model: &Model, assertion: ElementId) -> Option<ElementId> {
+    single_reference(model, assertion, "satisfyingFeature").or_else(|| {
+        model
+            .owner(assertion)
+            .filter(|&owner| model.kind(owner).is_a(ElementKind::Type))
+    })
+}
+
+/// The requirements a verification case answers for: what the `verify`
+/// lines of its objective name.
+fn verified(model: &Model, case: ElementId) -> Vec<ElementId> {
+    match model.maybe(case, "verifiedRequirement") {
+        Some(Value::RefList(requirements)) => requirements.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Say in words what a line could not: a requirement satisfied by
+/// something that is not on the canvas keeps a `satisfies-compartment`
+/// naming it, and a verification case whose requirement is not there a
+/// `verifies-compartment`.
+fn say_who_satisfies(model: &Model, nodes: &mut [Node], index: &HashMap<ElementId, usize>) {
+    let satisfied = satisfiers(model);
+    for node in nodes {
+        // what satisfies a requirement is drawn as a line where both ends
+        // are on the canvas, and said in the compartment where they are
+        // not
+        let lines: Vec<Feature> = satisfied
+            .get(&node.id)
+            .into_iter()
+            .flatten()
+            // one already on the canvas is joined to the requirement by
+            // the line the standard draws, and saying it twice adds
+            // nothing
+            .filter(|(by, _)| !index.contains_key(by))
+            .map(|(_, name)| Feature::prose(name.clone()))
+            .collect();
+        if !lines.is_empty() {
+            node.compartments.push(Compartment {
+                label: "satisfies",
+                lines,
+            });
+        }
+        // `verifies-compartment-element = el-prefix? MemberPrefix
+        // RequirementVerificationUsage`, which is written `verify r`
+        let lines: Vec<Feature> = verified(model, node.id)
+            .into_iter()
+            .filter(|requirement| !index.contains_key(requirement))
+            .filter_map(|requirement| called(model, requirement))
+            .map(|name| Feature::named("verify".to_string(), spelled(name)))
+            .collect();
+        if !lines.is_empty() {
+            node.compartments.push(Compartment {
+                label: "verifies",
+                lines,
+            });
+        }
     }
 }
 
@@ -1491,8 +2382,11 @@ fn typed_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
 fn is_box(model: &Model, element: ElementId) -> bool {
     let kind = model.kind(element);
     if kind.is_a(ElementKind::SatisfyRequirementUsage) {
-        return model.type_of(element).is_some()
-            || single_reference(model, element, "satisfiedRequirement").is_none();
+        // one that declares its requirement is the requirement it
+        // satisfies: `assertedConstraint` is the usage itself where it
+        // refers to no other
+        return single_reference(model, element, "satisfiedRequirement")
+            .is_none_or(|satisfied| satisfied == element);
     }
     is_structure_box(kind)
 }
@@ -1552,6 +2446,7 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
             Some(End {
                 target,
                 role,
+                name: model.name(end).map(str::to_string),
                 adornment: end_adornment(model, end),
             })
         })
@@ -1563,6 +2458,8 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
 struct End {
     target: ElementId,
     role: String,
+    /// The name the end itself declares, where it declares one.
+    name: Option<String>,
     adornment: String,
 }
 
@@ -1698,6 +2595,7 @@ fn dependencies_of(
                 compartments: Vec::new(),
                 is_abstract: false,
                 rounded: false,
+                dashed: false,
                 shape: Shape::ConnectionDot,
                 children: Vec::new(),
                 links: Vec::new(),
@@ -1715,6 +2613,8 @@ fn dependencies_of(
                     from,
                     to,
                     relation,
+                    roles: (None, None),
+                    frames: (None, None),
                     ends: (None, None),
                     label: None,
                 });
@@ -1728,6 +2628,8 @@ fn dependencies_of(
                         from,
                         to,
                         relation: Relation::Dependency,
+                        roles: (None, None),
+                        frames: (None, None),
                         ends: (None, None),
                         label: named.clone(),
                     });
@@ -1737,11 +2639,12 @@ fn dependencies_of(
     }
 }
 
-/// One edge per thing a definition asserts, assumes, requires, performs
-/// or exhibits.
+/// One edge per thing a definition or usage asserts, assumes, requires,
+/// frames, performs, exhibits or includes.
 ///
 /// The standard draws each of these as a line of its own -- `assert-edge`,
-/// `assume-edge`, `require-edge`, `perform-edge`, `exhibit-edge` -- and
+/// `assume-edge`, `require-edge`, `frame-edge`, `perform-edge`,
+/// `exhibit-edge`, `include-use-case-relationship`, `event-edge` -- and
 /// listing them only in a compartment says the definition mentions them,
 /// not that it answers for them.
 fn annotations_of(
@@ -1756,10 +2659,27 @@ fn annotations_of(
         let Some(relation) = annotation_relation(model, child) else {
             continue;
         };
+        // `assert not constraint c` says the constraint does not hold,
+        // and `assert-edge` has no figure for that: the same line would
+        // say the opposite of the model
+        if model.flag(child, "isNegated") {
+            continue;
+        }
+        // Each of these runs to a usage node -- `perform-edge` to
+        // `&action`, `exhibit-edge` to `&state`, `assert-edge` to
+        // `&constraint` -- so the line reaches the usage the member
+        // names where that is on the canvas (`perform action1;`), or the
+        // member itself where it declares what it performs and has a box.
+        // Only where neither is drawn does it fall back on the
+        // definition, which is at least what the member is one of:
         // `assert constraint c;` references the constraint rather than
-        // declaring a typing of its own, so what it is about is a
-        // reference or two away
-        let Some(&to) = resolved_type(model, child).and_then(|ty| index.get(&ty)) else {
+        // declaring a typing of its own, so that is a reference or two
+        // away.
+        let Some(&to) = referenced_feature(model, child)
+            .and_then(|named| index.get(&named))
+            .or_else(|| index.get(&child))
+            .or_else(|| resolved_type(model, child).and_then(|ty| index.get(&ty)))
+        else {
             continue;
         };
         // one line per pair: `assert constraint a; assert constraint b;`
@@ -1772,6 +2692,8 @@ fn annotations_of(
             from,
             to,
             relation,
+            roles: (None, None),
+            frames: (None, None),
             ends: (None, None),
             label: Some(keyworded(annotation_keyword(relation), None)),
         });
@@ -1786,15 +2708,35 @@ fn annotation_relation(model: &Model, member: ElementId) -> Option<Relation> {
     match model.member_role(member) {
         Some(Role::Assume) => return Some(Relation::Assume),
         Some(Role::Require) => return Some(Relation::Require),
+        Some(Role::Frame) => return Some(Relation::Frame),
+        // an `entry`, `do` or `exit` action is its state's own, whether or
+        // not it is written as a `perform`
+        Some(Role::Entry | Role::Do | Role::Exit) => return None,
         _ => {}
     }
     match model.kind(member) {
         ElementKind::AssertConstraintUsage => Some(Relation::Assert),
         ElementKind::PerformActionUsage => Some(Relation::Perform),
         ElementKind::ExhibitStateUsage => Some(Relation::Exhibit),
+        ElementKind::IncludeUseCaseUsage => Some(Relation::Include),
         ElementKind::EventOccurrenceUsage => Some(Relation::Event),
         _ => None,
     }
+}
+
+/// The feature a member names instead of declaring one: the `action1` of
+/// `perform action1;`, read off its reference subsetting. `perform
+/// flow.step;` names the step at the end of the chain.
+fn referenced_feature(model: &Model, member: ElementId) -> Option<ElementId> {
+    let named = model.owned(member).iter().find_map(|&rel| {
+        (model.kind(rel) == ElementKind::ReferenceSubsetting)
+            .then(|| model.get(rel, "referencedFeature")?.as_id())
+            .flatten()
+    })?;
+    Some(match model.maybe(named, "chainingFeature") {
+        Some(Value::RefList(chain)) => chain.last().copied().unwrap_or(named),
+        _ => named,
+    })
 }
 
 /// The keyword the standard writes on each of those lines.
@@ -1803,94 +2745,11 @@ fn annotation_keyword(relation: Relation) -> &'static str {
         Relation::Event => "event",
         Relation::Assume => "assume",
         Relation::Require => "require",
+        Relation::Frame => "frame",
+        Relation::Include => "include",
         Relation::Perform => "perform",
         Relation::Exhibit => "exhibit",
         _ => "assert",
-    }
-}
-
-/// One composition edge per distinct part type a definition declares.
-///
-/// Two parts of the same type would draw the same line twice, so the
-/// target is only linked once. A definition holding a feature of its own
-/// type is drawn like any other membership, back onto the box it left: the
-/// standard exempts no feature from being drawn, and a recursive structure
-/// is something a reader has to be able to see.
-///
-/// A port is the exception, because it is drawn: it sits on the border of
-/// what declares it, as its own square, and the line leaves from that
-/// square -- so two ports of one type get a line each.
-fn compositions_of(
-    model: &Model,
-    definition: ElementId,
-    from: usize,
-    index: &HashMap<ElementId, usize>,
-    edges: &mut Vec<Edge>,
-) {
-    let mut linked: Vec<(usize, Relation, Option<String>)> = Vec::new();
-    for &child in model.owned(definition) {
-        // Every feature a type owns is drawn from the type to what the feature is
-        // typed by: the standard's `type-relationship` reads `composite-feature-
-        // membership | noncomposite-feature-membership`, the same diamond filled
-        // or hollow, and the model says which on `isComposite`.
-        //
-        // A connector is left out: it is drawn as the edge between the two things
-        // it relates, so a diamond per end would say that again. So is a feature
-        // drawn as a keyworded edge of its own -- `perform action b : B` -- since
-        // the «perform» line already says it.
-        //
-        // What a feature subsets or redefines is drawn where both are on the
-        // canvas: the standard has `subsetting` and `redefinition` among its type
-        // relationships, and a `part big :> engine` joined to nothing reads as
-        // unrelated to the engine it is one of.
-        if model.kind(child).is_a(ElementKind::ConnectorAsUsage)
-            || model.flag(child, "isEnd")
-            || annotation_relation(model, child).is_some()
-        {
-            continue;
-        }
-        // A portion is composite too, and the standard draws it differently: a
-        // timeslice is part of an occurrence in a way a wheel is not part of a
-        // car.
-        // Asked of every member, so both are properties the member may not have
-        // at all -- a comment is neither a portion nor composite, and that is an
-        // answer rather than a gap. `isComposite` keeps three cases: written
-        // false is a reference, unwritten is nothing to draw.
-        let relation = match model.flag(child, "isPortion") {
-            true => Relation::Portion,
-            false => match model.maybe(child, "isComposite") {
-                Some(&Value::Bool(true)) => Relation::Composition,
-                Some(&Value::Bool(false)) => Relation::Reference,
-                _ => continue,
-            },
-        };
-        // naming the end is what puts the line on the port's square
-        // rather than on the box's border somewhere else, which would
-        // leave the square attached to nothing. A behaviour's parameters
-        // are drawn on the border too -- rounded rather than square --
-        // so the two compartments the renderer draws from are the two
-        // that name an end.
-        let end = matches!(compartment_of(model, child), "ports" | "parameters")
-            .then(|| model.name(child))
-            .flatten()
-            .map(str::to_string);
-        // `part p : B, C;` is made of both, and a line to each says so
-        for ty in model.types_of(child) {
-            let Some(&to) = index.get(&original_port(model, ty)) else {
-                continue;
-            };
-            if linked.contains(&(to, relation, end.clone())) {
-                continue;
-            }
-            linked.push((to, relation, end.clone()));
-            edges.push(Edge {
-                from,
-                to,
-                relation,
-                ends: (end.clone(), None),
-                label: None,
-            });
-        }
     }
 }
 
@@ -1931,6 +2790,16 @@ fn specializations_of(
             let (relation, names) = match model.kind(rel) {
                 ElementKind::Subsetting => (Relation::Subsetting, "subsettedFeature"),
                 ElementKind::Redefinition => (Relation::Redefinition, "redefinedFeature"),
+                // `part b2 references b1;` -- `reference-subsetting`, a
+                // type relationship like the other two. What a keyworded
+                // line already runs to (`perform action1;`) is not
+                // joined to it a second time.
+                ElementKind::ReferenceSubsetting
+                    if annotation_relation(model, child).is_none()
+                        && !model.kind(child).is_a(ElementKind::SatisfyRequirementUsage) =>
+                {
+                    (Relation::ReferenceSubsetting, "referencedFeature")
+                }
                 _ => continue,
             };
             let Some(&Value::Ref(target)) = model.maybe(rel, names) else {
@@ -1952,6 +2821,8 @@ fn specializations_of(
                 from,
                 to,
                 relation,
+                roles: (None, None),
+                frames: (None, None),
                 ends: (None, None),
                 label: None,
             });
@@ -1980,16 +2851,58 @@ pub(crate) fn assembled_from(model: &Model, definition: ElementId) -> Vec<Elemen
 /// What a box calls itself: `wheels : Wheel[4]`, the way the model
 /// declares it. A drawing that leaves the multiplicity off says there
 /// is one of something the model said there are four of.
+///
+/// And nothing the model did not declare: `part big :> engine;` names no
+/// type, and `big : Engine` would write a typing nobody wrote. What it
+/// subsets is drawn as the line to it, or said in the box's
+/// `relationships` where that is off the canvas.
 fn box_label(model: &Model, usage: ElementId, name: &str) -> String {
-    let mut label = match type_name(model, usage) {
+    declared_label(
+        model,
+        usage,
+        name,
+        declared_type(model, usage),
+        declared_reference(model, usage),
+    )
+}
+
+/// [`box_label`], given the type and the reference to write -- either of
+/// which a line of the drawing may already say.
+fn declared_label(
+    model: &Model,
+    usage: ElementId,
+    name: &str,
+    typed: Option<String>,
+    referenced: Option<String>,
+) -> String {
+    let name = identified(model, usage, name);
+    let mut label = match typed {
+        Some(ty) if name.is_empty() => format!(": {ty}"),
         Some(ty) => format!("{name} : {ty}"),
-        None => name.to_string(),
+        None => name,
     };
     if let Some(many) = multiplicity_and_order(model, usage) {
         label.push_str(&many);
     }
+    if let Some(referenced) = referenced {
+        label.push_str(&format!(" references {referenced}"));
+    }
     label.push_str(parallel(model, usage));
     label
+}
+
+/// What a usage that declares its own name says it `references`, which
+/// is part of its `UsageDeclaration` and so of its name compartment:
+/// `part q references p1;` is `q references p1`. The relationships
+/// compartment has no word for it (`relationship-name` stops at
+/// `subsets`), so off the canvas this is the only place it is said.
+fn declared_reference(model: &Model, usage: ElementId) -> Option<String> {
+    model.name(usage)?;
+    let written = model.owned(usage).iter().any(|&rel| {
+        model.kind(rel) == ElementKind::ReferenceSubsetting && !model.flag(rel, "isImplied")
+    });
+    let named = referenced_feature(model, usage).filter(|_| written)?;
+    model.name(named).map(spelled)
 }
 
 /// `«parallel»` after the name of a state that runs its states at once:
@@ -2019,10 +2932,12 @@ fn itself_and_supertypes(model: &Model, ty: ElementId) -> Vec<ElementId> {
         }
         out.push(current);
         for &rel in model.owned(current) {
-            if model.kind(rel) != ElementKind::Subclassification {
-                continue;
-            }
-            if let Some(&Value::Ref(target)) = model.maybe(rel, "superclassifier") {
+            let general = match model.kind(rel) {
+                ElementKind::Subclassification => "superclassifier",
+                ElementKind::Specialization => "general",
+                _ => continue,
+            };
+            if let Some(&Value::Ref(target)) = model.maybe(rel, general) {
                 queue.push_back(target);
             }
         }
@@ -2033,28 +2948,249 @@ fn itself_and_supertypes(model: &Model, ty: ElementId) -> Vec<ElementId> {
 /// The keyword a box writes above its name, with the role the membership
 /// gave it: `entry-action-name-comp = '\u{ab}' 'entry' OccurrenceUsagePrefix
 /// 'action' '\u{bb}'`, so a state's entry action says which of the three it
-/// is rather than reading as any other action.
+/// is rather than reading as any other action -- and says `action`,
+/// whatever kind of action was written after `entry`.
 ///
 /// And with the prefix the declaration was written with, where the name
 /// compartment has room for one: `'«' DefinitionPrefix 'part' 'def' '»'`
-/// and `'«' OccurrenceUsagePrefix 'state' '»'` take `variation` and
-/// `individual`. (`abstract` is the other, and is drawn in italic.) An
-/// enumeration is a variation by definition and is never written as one.
+/// and `'«' OccurrenceUsagePrefix 'state' '»'` take `abstract` or
+/// `variation`, `ref` and `individual`, in that order, and after them the
+/// extension keywords (`#Sem`). An enumeration is a variation by
+/// definition and is never written as one.
 fn box_keyword(model: &Model, element: ElementId) -> String {
     let kind = model.kind(element);
-    let mut written = keyword(kind);
+    let role = match model.member_role(element) {
+        Some(Role::Entry) => Some("entry"),
+        Some(Role::Do) => Some("do"),
+        Some(Role::Exit) => Some("exit"),
+        _ => None,
+    };
+    let mut written = match role {
+        Some(_) => "action".to_string(),
+        None => keyword(kind),
+    };
+    // `DefinitionPrefix = BasicDefinitionPrefix? DefinitionExtensionKeyword*`
+    // and its usage twin: `#Sem part def Tagged;` is a `«#Sem part def»`
+    let extensions = extension_keywords(model, element);
+    // `timeslice-name-compartment = '«timeslice»' usage-name-with-alias`:
+    // the portion kind stands where `occurrence` would, and before the
+    // kind of anything more than an occurrence -- `timeslice part`
+    written = match portion_kind(model, element) {
+        Some(portion) if kind == ElementKind::OccurrenceUsage => {
+            format!("{portion} {extensions}").trim_end().to_string()
+        }
+        Some(portion) => format!("{portion} {extensions}{written}"),
+        None => format!("{extensions}{written}"),
+    };
     let enumeration = kind == ElementKind::EnumerationDefinition;
-    for (flag, prefix) in [("isIndividual", "individual"), ("isVariation", "variation")] {
-        if model.flag(element, flag) && !(enumeration && prefix == "variation") {
+    let usage = kind.is_a(ElementKind::Usage);
+    let prefixed = [
+        (model.flag(element, "isIndividual"), "individual"),
+        // `part-ref`, `«ref part»` in the standard's own tables
+        (written_ref(model, element), "ref"),
+        // `UsagePrefix` has `constant` and `derived` in it too, and a
+        // feature drawn as a node keeps what its line would have said
+        (usage && model.flag(element, "isConstant"), "constant"),
+        (
+            model.flag(element, "isVariation") && !enumeration,
+            "variation",
+        ),
+        // `'«' DefinitionPrefix 'part' 'def' '»'`: the standard's tables
+        // write `«abstract part def»`. A variation is abstract by being
+        // one and says `variation`; an enumeration definition is a
+        // variation.
+        (is_abstract(model, element), "abstract"),
+        (usage && model.flag(element, "isDerived"), "derived"),
+    ];
+    for (said, prefix) in prefixed {
+        if said {
             written = format!("{prefix} {written}");
         }
     }
-    match model.member_role(element) {
-        Some(Role::Entry) => format!("entry {written}"),
-        Some(Role::Do) => format!("do {written}"),
-        Some(Role::Exit) => format!("exit {written}"),
-        _ => written,
+
+    match role {
+        Some(role) => format!("{role} {written}"),
+        None => written,
     }
+}
+
+/// The `#Name` keywords a declaration is extended with, each followed by
+/// a space: the metadata usages it owns whose definition is, directly or
+/// not, a `SemanticMetadata`.
+///
+/// The standard's note under `extended-def-name-compartment` has it: the
+/// production holds only where the keyword "names a MetadataDefinition
+/// that is a direct or indirect specialization of KerML metaclass
+/// SemanticMetadata". Any other metadata is the note beside the box and
+/// nothing in its name compartment.
+fn extension_keywords(model: &Model, element: ElementId) -> String {
+    let mut written = String::new();
+    for &member in model.owned(element) {
+        if !model.kind(member).is_a(ElementKind::MetadataFeature) {
+            continue;
+        }
+        let Some(definition) = model.type_of(member) else {
+            continue;
+        };
+        let semantic = itself_and_supertypes(model, definition)
+            .into_iter()
+            .any(|ty| model.name(ty) == Some("SemanticMetadata") && library_feature(model, ty));
+        if let Some(name) = called(model, definition).filter(|_| semantic) {
+            written.push_str(&format!("#{} ", spelled(name)));
+        }
+    }
+    written
+}
+
+/// Whether a usage is one its owner only refers to, where it would have
+/// been part of it: what the notation writes `ref` for.
+///
+/// The model keeps `isComposite`, and most of what is not composite is so
+/// without anybody writing `ref` -- an attribute, a parameter, an end, a
+/// port on a part, whatever a `perform` or an `exhibit` names, anything
+/// declared in a package. Those are the cases `validateUsageIsReferential`
+/// and its kin decide; a usage none of them covers is referential only
+/// because its declaration said so.
+fn written_ref(model: &Model, usage: ElementId) -> bool {
+    // The one place the drawing asks. A usage declared `ref` in a package
+    // is referential like every other usage there, and nothing else the
+    // model holds tells it from one that is not, so the builder's record
+    // of the keyword is asked first. A model read from an interchange
+    // document has no such record, and is worked out as before.
+    model.written_ref(usage) || inferred_ref(model, usage)
+}
+
+/// [`written_ref`], worked out from what the model holds: a usage that is
+/// not composite where nothing but the keyword could have made it so.
+fn inferred_ref(model: &Model, usage: ElementId) -> bool {
+    let kind = model.kind(usage);
+    if !kind.is_a(ElementKind::Usage)
+        || model.maybe(usage, "isComposite") != Some(&Value::Bool(false))
+    {
+        return false;
+    }
+    let Some(owning) = model.owner(usage).map(|owner| model.kind(owner)) else {
+        return false;
+    };
+    let implied = kind == ElementKind::ReferenceUsage
+        || kind.is_a(ElementKind::AttributeUsage)
+        || kind.is_a(ElementKind::EventOccurrenceUsage)
+        || kind.is_a(ElementKind::PerformActionUsage)
+        || kind.is_a(ElementKind::ExhibitStateUsage)
+        || kind.is_a(ElementKind::IncludeUseCaseUsage)
+        || kind.is_a(ElementKind::ConnectorAsUsage)
+        || kind.is_a(ElementKind::MetadataFeature)
+        || model.maybe(usage, "direction").is_some()
+        || model.flag(usage, "isEnd")
+        || referenced_feature(model, usage).is_some()
+        || owning.is_a(ElementKind::DataType)
+        || owning.is_a(ElementKind::AttributeUsage)
+        // a port owns nothing composite but its nested ports, and a port
+        // on anything else is a place to connect and not a part
+        || (owning.is_a(ElementKind::PortDefinition) || owning.is_a(ElementKind::PortUsage))
+            != kind.is_a(ElementKind::PortUsage);
+    !implied && sysml_model::membership_kind(model, usage) == ElementKind::FeatureMembership
+}
+
+/// A name as the notation writes it: bare where it is a basic name, and
+/// in single quotes where it is not -- the standard's tables keep them,
+/// `'occurrence1-1' : 'OccurrenceDef1-1'`.
+fn spelled(name: &str) -> String {
+    let mut letters = name.chars();
+    let basic = letters
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && letters.all(|ch| ch.is_alphanumeric() || ch == '_');
+    if basic {
+        return name.to_string();
+    }
+    let mut out = String::from("'");
+    for ch in name.chars() {
+        if matches!(ch, '\'' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    out
+}
+
+/// What an element is called in its name compartment: its
+/// `Identification`, `<short> name` where it declares both and `<short>`
+/// where the short name is all it declares. `name` is what the drawing
+/// already calls it, which for a nameless node is nothing.
+fn identified(model: &Model, element: ElementId, name: &str) -> String {
+    if name.is_empty() {
+        return String::new();
+    }
+    let short = model
+        .maybe(element, "declaredShortName")
+        .and_then(Value::as_str);
+    match short {
+        Some(short) if model.name(element).is_none() => format!("<{}>", spelled(short)),
+        Some(short) => format!("<{}> {}", spelled(short), spelled(name)),
+        None => spelled(name),
+    }
+}
+
+/// The types a usage declares after its colon, and nothing where it
+/// declares none: what it subsets or redefines is typed, but that typing
+/// is not something its own declaration wrote.
+fn declared_type(model: &Model, usage: ElementId) -> Option<String> {
+    let declared: Vec<String> = model
+        .types_of(usage)
+        .filter_map(|ty| called(model, ty))
+        .map(spelled)
+        .collect();
+    (!declared.is_empty()).then(|| declared.join(", "))
+}
+
+/// What a feature says it subsets, redefines and references, in the words
+/// the standard's compartments write after the declaration: `part6S :
+/// PartDef6S [m] subsets part6`, `part3R : PartDef3R redefines part3`.
+///
+/// Only what the declaration wrote -- an implied relationship is the
+/// language's and not the author's -- and not the one a nameless feature
+/// is called after, which `:>> mass` and `perform step` already say.
+fn declared_specializations(model: &Model, feature: ElementId) -> String {
+    let named = model.name(feature).is_some();
+    let mut said: Vec<(&str, Vec<String>)> = Vec::new();
+    for &rel in model.owned(feature) {
+        if model.flag(rel, "isImplied") {
+            continue;
+        }
+        let (word, property) = match model.kind(rel) {
+            ElementKind::Subsetting => ("subsets", "subsettedFeature"),
+            ElementKind::Redefinition if named => ("redefines", "redefinedFeature"),
+            ElementKind::ReferenceSubsetting if named => ("references", "referencedFeature"),
+            _ => continue,
+        };
+        let Some(target) = model.maybe(rel, property).and_then(Value::as_id) else {
+            continue;
+        };
+        // `subsets a.b` names a chain, which has no name but its steps'
+        let name = match (model.name(target), model.maybe(target, "chainingFeature")) {
+            (Some(name), _) => spelled(name),
+            (None, Some(Value::RefList(chain))) => chain
+                .iter()
+                .filter_map(|&step| model.name(step))
+                .map(spelled)
+                .collect::<Vec<_>>()
+                .join("."),
+            _ => continue,
+        };
+        if name.is_empty() {
+            continue;
+        }
+        match said.iter_mut().find(|(already, _)| *already == word) {
+            Some((_, names)) => names.push(name),
+            None => said.push((word, vec![name])),
+        }
+    }
+    said.into_iter()
+        .map(|(word, names)| format!("{word} {}", names.join(", ")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The SysML keyword a metaclass is written with: `PartDefinition` becomes
@@ -2186,12 +3322,21 @@ fn links_between(model: &Model, usage: ElementId, children: &[Node]) -> Vec<Edge
             if from == to {
                 continue;
             }
-            let relation = connector_relation(model, child);
-            let directed = matches!(relation, Relation::Transition | Relation::Succession);
+            let relation = flow_relation(model, child);
+            let directed = matches!(
+                relation,
+                Relation::Transition | Relation::Succession | Relation::StateSuccession
+            );
             links.push(Edge {
                 from,
                 to,
                 relation,
+                roles: if directed {
+                    (None, None)
+                } else {
+                    (end_role(first), end_role(second))
+                },
+                frames: (None, None),
                 ends: if directed {
                     (None, None)
                 } else {
@@ -2271,6 +3416,7 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
     let mut drawn: HashSet<&str> = HashSet::new();
     let mut replaced: HashSet<ElementId> = HashSet::new();
     let mut otherwise_last: Vec<Node> = Vec::new();
+    let bodies = body_parameters(model, usage);
     for owner in nesting_owners(model, usage) {
         for &part in model.owned(owner) {
             // an action's steps and a state's states nest the same way a
@@ -2295,7 +3441,14 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
             if replaced.contains(&part) || (!otherwise && !drawn.insert(name)) {
                 continue;
             }
-            let label = box_label(model, part, name);
+            // `usage-name-with-alias = '^'? UsageDeclaration ...`: a part
+            // the box holds because its definition declares it is marked
+            // inherited, as the standard's `«part» ^part1 : PartDef1` is.
+            // What an `if` or a loop runs is written in the body it was
+            // handed, which is its own.
+            let own = owner == usage || name.is_empty() || bodies.contains(&owner);
+            let inherited = if own { "" } else { "^" };
+            let label = format!("{inherited}{}", box_label(model, part, name));
             let (compartments, children) = if otherwise {
                 (
                     into_compartments(&label, features_of(model, part)),
@@ -2311,6 +3464,7 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
                 compartments,
                 is_abstract: is_abstract(model, part),
                 rounded: model.kind(part).is_a(ElementKind::Usage),
+                dashed: written_ref(model, part),
                 shape: shape_of(model.kind(part)),
                 children,
                 links: Vec::new(),
@@ -2349,7 +3503,11 @@ fn features_with_type(model: &Model, usage: ElementId) -> Vec<(&'static str, Fea
         .flat_map(|member| redefined(model, member))
         .collect();
     for ty in types {
-        for (label, inherited) in features_except(model, ty, &replaced) {
+        for (label, mut inherited) in features_except(model, ty, &replaced) {
+            // `el-prefix = '^'`: what the usage has because its
+            // definition declares it, as the standard's `«part» part1`
+            // lists `^attribute1 : Attribute1`
+            inherited.inherited = true;
             match out
                 .iter_mut()
                 .map(|(_, own)| own)
@@ -2426,22 +3584,148 @@ fn features_except(
         if model.name(child).is_none() && model.flag(child, "isEnd") {
             continue;
         }
-        let Some(name) = model.effective_name(child) else {
+        let compartment = compartment_of(model, child);
+        // `state-actions-compartment-element = EntryActionMember |
+        // DoActionMember | ExitActionMember`, each the word and then what
+        // was declared after it: `entry action1`, `do send S() via cp`.
+        // The word is what says which of the three a line is, and an
+        // action written in place has no name to be listed by.
+        let state_action = match model.member_role(child) {
+            Some(Role::Entry) => Some("entry"),
+            Some(Role::Do) => Some("do"),
+            Some(Role::Exit) => Some("exit"),
+            _ => None,
+        };
+        if let Some(word) = state_action {
+            let declared = match model.effective_name(child) {
+                Some(name) => Some(match declared_type(model, child) {
+                    Some(ty) => format!("{} : {ty}", spelled(name)),
+                    None => spelled(name),
+                }),
+                // `entry;` on its own declares the empty action a machine
+                // starts from, which is the dot and no line of the box
+                None if model.kind(child) == ElementKind::ActionUsage => None,
+                None => Some(effect_label(model, child)),
+            };
+            if let Some(declared) = declared {
+                out.push((compartment, Feature::named(word.to_string(), declared)));
+            }
+            continue;
+        }
+        // `objective-compartment-element = comp-prefix? MemberPrefix
+        // ConstraintUsageDeclaration RequirementBody`: an objective is
+        // seldom given a name, and what it says is its body -- the
+        // standard's own compartments read `doc This is the objective
+        // description.` and `require requirement1` under `objective`.
+        if model.member_role(child) == Some(Role::Objective) && model.name(child).is_none() {
+            for &said in model.owned(child) {
+                let word = match (model.kind(said), model.member_role(said)) {
+                    (ElementKind::Documentation, _) => "doc",
+                    (_, Some(Role::Verify)) => "verify",
+                    (_, Some(Role::Require)) => "require",
+                    (_, Some(Role::Assume)) => "assume",
+                    _ => continue,
+                };
+                let text = match word {
+                    "doc" => model
+                        .maybe(said, "body")
+                        .and_then(Value::as_str)
+                        .map(|body| wrapped(body, PROSE)),
+                    _ => model
+                        .effective_name(said)
+                        .or_else(|| model.name(referenced_feature(model, said)?))
+                        .map(|name| vec![spelled(name)]),
+                };
+                let mut text = text.unwrap_or_default().into_iter();
+                if let Some(first) = text.next() {
+                    out.push((compartment, Feature::named(word.to_string(), first)));
+                }
+                out.extend(text.map(|more| (compartment, Feature::prose(more))));
+            }
+            continue;
+        }
+        let Some(name) = model.effective_name(child).or_else(|| {
+            // `satisfy requirement1;` names the requirement through the
+            // assertion rather than by a reference of its own
+            called(
+                model,
+                single_reference(model, child, "satisfiedRequirement")?,
+            )
+        }) else {
             continue;
         };
+        let redefines = model.name(child).is_none() && redefined(model, child).next().is_some();
+        let short_name = model
+            .maybe(child, "declaredShortName")
+            .and_then(Value::as_str)
+            .filter(|_| model.name(child).is_some())
+            .map(spelled)
+            .unwrap_or_default();
         out.push((
-            compartment_of(model, child),
+            compartment,
             Feature {
-                keyword: keyword(model.kind(child)),
-                name: name.to_string(),
-                ty: type_name(model, child),
+                inherited: false,
+                prefix: usage_prefix(model, child),
+                // only the compartment that holds every kind has to say
+                // which kind a line is
+                keyword: match compartment {
+                    "features" => keyword(model.kind(child)),
+                    _ => String::new(),
+                },
+                redefines,
+                short_name,
+                name: spelled(name),
+                // only a type the line declares itself is written after
+                // it: `:>> serialNumber = "FL-2207"` is typed by what it
+                // redefines and `a9 :>> d1` by `d1`, and the line says
+                // which rather than a typing nobody wrote
+                ty: declared_type(model, child),
                 multiplicity: multiplicity_and_order(model, child),
+                specializes: declared_specializations(model, child),
                 value: value_of(model, child),
-                direction: direction_of(model, child),
+                // `subject-compartment-element = MemberPrefix usage-cp`,
+                // and the same of an actor and a stakeholder: each is a
+                // parameter, `in` by being one, and the standard's
+                // compartments write no direction on the line
+                direction: match model.member_role(child) {
+                    Some(Role::Subject | Role::Actor | Role::Stakeholder) => None,
+                    _ => direction_of(model, child),
+                },
             },
         ));
     }
     out
+}
+
+/// The prefix a compartment line keeps of its declaration, in the order
+/// `UsagePrefix` writes it: `derived`, `abstract` or `variation`,
+/// `constant`, `ref`, `individual`. A variation is abstract by definition
+/// and is written as the one word. The standard's tables write `ref part9
+/// : PartDef9` in a `parts` compartment, and `not` before the constraint
+/// an `assert not` denies (`assert-constraints-compartment-element`).
+fn usage_prefix(model: &Model, usage: ElementId) -> String {
+    let mut words = Vec::new();
+    if model.flag(usage, "isNegated") {
+        words.push("not");
+    }
+    if model.flag(usage, "isDerived") {
+        words.push("derived");
+    }
+    if model.flag(usage, "isVariation") {
+        words.push("variation");
+    } else if model.flag(usage, "isAbstract") {
+        words.push("abstract");
+    }
+    if model.flag(usage, "isConstant") {
+        words.push("constant");
+    }
+    if written_ref(model, usage) {
+        words.push("ref");
+    }
+    if model.flag(usage, "isIndividual") {
+        words.push("individual");
+    }
+    words.join(" ")
 }
 
 /// The compartment the condition of an `if` or a loop goes in, named for
@@ -2499,9 +3783,12 @@ fn notes_of(
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
 ) {
+    // what an element documents about itself is its own
+    // `documentation-compartment`, and no note beside it
     let written = model
         .owned(scope)
         .iter()
+        .filter(|&&child| model.kind(child) != ElementKind::Documentation)
         .filter_map(|&child| Some((child, note_of(model, child)?)));
     for (child, note) in written {
         let named: Vec<ElementId> = model
@@ -2510,9 +3797,23 @@ fn notes_of(
             .filter(|&&rel| model.kind(rel) == ElementKind::Annotation)
             .filter_map(|&rel| model.get(rel, "annotatedElement")?.as_id())
             .collect();
-        let mut about: Vec<usize> = named
+        // What a note is about is a box, or a line of one:
+        // `annotation-link` may end on an
+        // `element-inside-textual-compartment`, the feature where its
+        // owner's box lists it. `comment about B::u` with `u` a line of
+        // `B` is joined to that line and not left out for want of a box.
+        let mut about: Vec<(usize, Option<String>)> = named
             .iter()
-            .filter_map(|target| index.get(target).copied())
+            .filter_map(|target| match index.get(target) {
+                Some(&at) => Some((at, None)),
+                None => {
+                    let at = *index.get(&model.owner(*target)?)?;
+                    let line = spelled(model.effective_name(*target)?);
+                    lines(&nodes[at])
+                        .any(|listed| listed.name == line)
+                        .then_some((at, Some(line)))
+                }
+            })
             .collect();
         // `#Safety part def Boiler;` -- `PrefixMetadataAnnotation :
         // Annotation = '#' annotatingElement = PrefixMetadataUsage`, so
@@ -2521,28 +3822,28 @@ fn notes_of(
         // is about `u`, and with `u` off the canvas it is about nothing
         // drawn, not about `A`.
         if named.is_empty() {
-            about.extend(model.owner(child).and_then(|owner| index.get(&owner)));
+            let owner = model.owner(child).and_then(|owner| index.get(&owner));
+            about.extend(owner.map(|&at| (at, None)));
         }
         if about.is_empty() {
             continue;
         }
         let from = nodes.len();
-        // a comment's note holds only its prose, so its name goes on the
-        // line (`(rel-name)?`); a metadata note already says what it was
-        // declared as
-        let named = note
-            .keyword
-            .is_empty()
-            .then(|| model.name(child).map(str::to_string))
-            .flatten();
         nodes.push(note);
-        for to in about {
+        // the line carries nothing: what the note was declared as is
+        // written inside it, and `rel-name` is the name of an annotation,
+        // which the notation has no way to give one
+        for (to, line) in about {
             edges.push(Edge {
                 from,
                 to,
                 relation: Relation::Annotation,
-                ends: (None, None),
-                label: named.clone(),
+                roles: (None, None),
+                frames: (None, None),
+                // the line of the box the link stops at, where it is
+                // about one
+                ends: (None, line),
+                label: None,
             });
         }
     }
@@ -2550,24 +3851,70 @@ fn notes_of(
 
 /// The note an annotating element is drawn as, when it is one.
 ///
-/// `comment-node` holds the prose of a comment;
+/// `comment-node` holds the prose of a comment, under `\u{ab}comment\u{bb}`
+/// and its `Identification ('locale' STRING_VALUE)?` where it declares
+/// either (`comment-with-keyword`), and bare where it declares neither.
+/// `documentation-node` is the same under `\u{ab}doc\u{bb}`, and
+/// `textual-representation-node` under `\u{ab}rep\u{bb}` with its
+/// `language-string` before the text.
 /// `metadata-feature-annotation-node` is the same folded-corner note with
 /// `\u{ab}metadata\u{bb}`, what it was declared as, and the values it sets
 /// (`metadata-feature-name-value-list`).
 fn note_of(model: &Model, element: ElementId) -> Option<Node> {
-    let (keyword, name, lines) = match model.kind(element) {
-        ElementKind::Comment => {
+    let kind = model.kind(element);
+    let (keyword, name, lines) = match kind {
+        ElementKind::Comment | ElementKind::Documentation => {
             // a note holds prose and nothing else, so it is drawn as a
             // first line and the ones the wrapping put after it
             //
             // A comment with no words in it is nothing to draw: an
             // empty box on a line to something it says nothing about.
             let mut prose = wrapped(model.maybe(element, "body")?.as_str()?, PROSE).into_iter();
-            (
-                String::new(),
-                prose.next()?,
-                prose.map(Feature::prose).collect(),
-            )
+            let mut declared = called(model, element)
+                .map(|name| identified(model, element, name))
+                .unwrap_or_default();
+            if let Some(locale) = model.maybe(element, "locale").and_then(Value::as_str) {
+                declared.push_str(&format!(" locale {}", quoted(locale)));
+            }
+            let declared = declared.trim_start().to_string();
+            let word = match kind {
+                ElementKind::Documentation => "doc",
+                _ if declared.is_empty() => "",
+                _ => "comment",
+            };
+            let first = match declared.is_empty() {
+                true => prose.next()?,
+                false => declared,
+            };
+            let rest: Vec<Feature> = prose.map(Feature::prose).collect();
+            // one that declares something and says nothing is no note
+            // either
+            if !word.is_empty() && rest.is_empty() && model.kind(element) == ElementKind::Comment {
+                return None;
+            }
+            (word.to_string(), first, rest)
+        }
+        // `rep R1 language "Python" /* ... */`. What the builder keeps of
+        // an expression's own text is a representation of that
+        // expression, which it names; one a model wrote names nothing.
+        ElementKind::TextualRepresentation
+            if model.maybe(element, "representedElement").is_none() =>
+        {
+            let language = model.maybe(element, "language")?.as_str()?;
+            let language = format!("language {}", quoted(language));
+            let prose = wrapped(model.maybe(element, "body")?.as_str()?, PROSE)
+                .into_iter()
+                .map(Feature::prose);
+            match called(model, element) {
+                Some(name) => (
+                    "rep".to_string(),
+                    identified(model, element, name),
+                    std::iter::once(Feature::prose(language))
+                        .chain(prose)
+                        .collect(),
+                ),
+                None => ("rep".to_string(), language, prose.collect()),
+            }
         }
         // `#Safety` names no metadata usage of its own, so what it is
         // typed by is the whole of its declaration
@@ -2577,9 +3924,15 @@ fn note_of(model: &Model, element: ElementId) -> Option<Node> {
                 Some(named) => box_label(model, element, named),
                 None => type_name(model, element)?,
             },
+            // `metadata-feature-name-value-list = (metadata-feature-name
+            // '=' expression-text)*`: the name and the value, and none of
+            // the `ref :>>` the body redefines the feature with
             features_of(model, element)
                 .into_iter()
-                .map(|(_, line)| line)
+                .map(|(_, line)| Feature {
+                    value: line.value,
+                    ..Feature::prose(line.name)
+                })
                 .collect(),
         ),
         _ => return None,
@@ -2591,6 +3944,7 @@ fn note_of(model: &Model, element: ElementId) -> Option<Node> {
         compartments: vec![Compartment { label: "", lines }],
         is_abstract: false,
         rounded: false,
+        dashed: false,
         shape: Shape::Note,
         children: Vec::new(),
         links: Vec::new(),
@@ -2614,8 +3968,8 @@ fn satisfiers(model: &Model) -> HashMap<ElementId, Vec<(ElementId, String)>> {
         // what satisfies a requirement is no place to say so
         (!model.flag(id, "isNegated")).then_some(())?;
         let requirement = single_reference(model, id, "satisfiedRequirement")?;
-        let by = single_reference(model, id, "satisfyingFeature")?;
-        Some((requirement, by, model.effective_name(by)?))
+        let by = satisfier_of(model, id)?;
+        Some((requirement, by, called(model, by)?))
     });
     for (requirement, by, name) in assertions {
         let listed = out.entry(requirement).or_default();
@@ -2640,16 +3994,8 @@ fn performers(model: &Model) -> HashMap<ElementId, Vec<String>> {
         // only the form that names an action already declared elsewhere:
         // `perform action a;` declares the action it performs, and a box
         // saying it is performed by its own owner says nothing
-        let performed = model.owned(id).iter().find_map(|&rel| {
-            (model.kind(rel) == ElementKind::ReferenceSubsetting)
-                .then(|| model.get(rel, "referencedFeature")?.as_id())
-                .flatten()
-        })?;
-        // `perform flow.step;` performs the step at the end of the chain
-        let performed = match model.maybe(performed, "chainingFeature") {
-            Some(sysml_model::Value::RefList(chain)) => chain.last().copied().unwrap_or(performed),
-            _ => performed,
-        };
+        // -- `perform flow.step;` performs the step at the end of the chain
+        let performed = referenced_feature(model, id)?;
         Some((performed, model.effective_name(model.owner(id)?)?))
     });
     for (performed, name) in performances {
@@ -2690,6 +4036,7 @@ fn unlisted_relationships(
     for &rel in model.owned(definition) {
         let (written, property) = match model.kind(rel) {
             ElementKind::Subclassification => ("specializes", "superclassifier"),
+            ElementKind::Specialization => ("specializes", "general"),
             ElementKind::Subsetting => ("subsets", "subsettedFeature"),
             _ => continue,
         };
@@ -2739,12 +4086,10 @@ fn shown_relationship(model: &Model, member: ElementId) -> Option<(&'static str,
         ElementKind::MembershipExpose | ElementKind::NamespaceExpose => ("exposes", "expose"),
         ElementKind::ElementFilterMembership => ("filters", "filter"),
         // `documentation-compartment` holds what an element documents
-        // about itself, and `\u{ab}rep\u{bb}` what it says in another
-        // language. Both were built and neither was ever drawn.
-        // the compartment is already labelled `doc`, so the prose stands
-        // on its own; a `rep` says which language it is in
+        // about itself. The compartment is already labelled `doc`, so the
+        // prose stands on its own. (What it says in another language is
+        // a `textual-representation-node` beside it, not a line here.)
         ElementKind::Documentation => ("doc", ""),
-        ElementKind::TextualRepresentation => ("doc", "rep"),
         _ => return None,
     };
     // none of these names an element: what each says is the text it was
@@ -2861,7 +4206,7 @@ fn written_text(model: &Model, element: ElementId) -> Option<String> {
 /// Was the element declared `abstract`? A definition that is has no
 /// instances of its own, which the drawing is expected to say.
 fn is_abstract(model: &Model, element: ElementId) -> bool {
-    model.flag(element, "isAbstract")
+    model.flag(element, "isAbstract") && !model.flag(element, "isVariation")
 }
 
 /// The direction a feature was declared with, when it declares one.
@@ -3056,6 +4401,18 @@ mod tests {
     const BESIDE: &str =
         "part def A;\npart def B;\ndependency A to B;\ncomment about A /* why */\n";
 
+    /// One definition drawn with nothing beside it, so that what it owns
+    /// is listed in its compartments: a feature typed by a definition
+    /// that is drawn too is a node of its own.
+    fn alone(ws: &sysml_semantics::Workspace, name: &str) -> Diagram {
+        let only = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == name)
+            .map(|(id, _)| id)
+            .unwrap();
+        definition_diagram(ws.model(), &[only])
+    }
+
     #[test]
     fn a_part_that_declares_only_what_it_refers_to_answers_to_that_name() {
         // `part ::> v` declares neither name nor short name, so KerML's
@@ -3074,7 +4431,10 @@ mod tests {
             .filter(|compartment| compartment.label == "parts")
             .flat_map(|compartment| compartment.lines.iter().map(|line| line.name.as_str()))
             .collect();
-        assert_eq!(parts, ["v", "v"]);
+        // (the `v` it refers to is drawn as a node, joined to the `V`
+        // that defines it, and is not listed a second time)
+        assert_eq!(parts, ["v"]);
+        assert!(diagram.nodes.iter().any(|node| node.name == "v"));
     }
 
     #[test]
@@ -3176,7 +4536,9 @@ mod tests {
     #[test]
     fn a_special_kind_of_member_keeps_its_own_heading() {
         // every one of these is a subtype of a kind that has a
-        // compartment of its own, and must not be filed under it
+        // compartment of its own, and must not be filed under it (the
+        // plain ones name no definition: typed by one that is drawn, each
+        // would be a node of its own and no line here)
         let ws = resolved(
             "requirement def R;\n\
              state def S;\n\
@@ -3186,13 +4548,13 @@ mod tests {
              item def I;\n\
              metadata def M;\n\
              part def Holder {\n\
-             \tuse case u : U;\n\
-             \tanalysis an : An;\n\
-             \tverification v : V;\n\
+             \tuse case u;\n\
+             \tanalysis an;\n\
+             \tverification v;\n\
              \texhibit state es : S;\n\
              \tinclude use case iu : U;\n\
              \tsatisfy requirement sr : R;\n\
-             \titem it : I;\n\
+             \titem it;\n\
              \tmetadata md : M;\n\
              }\n",
         );
@@ -3260,8 +4622,9 @@ mod tests {
 
     #[test]
     fn a_box_says_what_the_model_says_of_the_part() {
-        // the type it was declared with, how many of it there are, and
-        // -- where it wrote no type -- the type of what it subsets
+        // the type it was declared with and how many of it there are --
+        // and where it wrote no type, none: what it subsets is the line
+        // to `wheels`, and `spare : Wheel` is a typing nobody declared
         let drawn = boxes(
             "part def Wheel;\n\
              part def V {\n\
@@ -3271,7 +4634,7 @@ mod tests {
             "V",
         );
         let names: Vec<&str> = drawn.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["wheels : Wheel[4]", "spare : Wheel"]);
+        assert_eq!(names, ["wheels : Wheel[4]", "spare"]);
     }
 
     #[test]
@@ -3297,10 +4660,7 @@ mod tests {
         assert_eq!(drawn.len(), 1, "{drawn:?}");
         let (name, features) = &drawn[0];
         assert_eq!(name, "statusLed : Led");
-        assert_eq!(
-            features,
-            &["attribute forwardVoltage : Volt = 2", "attribute lit"]
-        );
+        assert_eq!(features, &[":>> forwardVoltage = 2", "^lit"]);
     }
 
     #[test]
@@ -3320,7 +4680,7 @@ mod tests {
             "Uprated",
         );
         let names: Vec<&str> = drawn.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["motor : Big", "chassis : Chassis"]);
+        assert_eq!(names, ["motor : Big", "^chassis : Chassis"]);
 
         let ws = resolved(
             "part def Motor;\npart def Big :> Motor;\npart def Chassis;\n\
@@ -3375,9 +4735,17 @@ mod tests {
             out.sort_unstable();
             out
         };
+        // `composite-feature-membership` runs from `&type-node` to
+        // `&usage-node`: each diamond ends on the feature, and the
+        // feature is joined to what defines it.
+        //
         // an action a definition owns is composite too -- the standard
         // has `Parts::Part::ownedActions` for exactly that
-        assert_eq!(joined(Relation::Composition), ["Fuel", "Spin", "Wheel"]);
+        assert_eq!(joined(Relation::Composition), ["f", "s", "w"]);
+        assert_eq!(
+            joined(Relation::Definition),
+            ["Driver", "Fuel", "Fuel", "Pin", "Spin", "Volt", "Wheel"]
+        );
         // `ref` says reference outright, and so does a direction: a parameter is
         // not part of what its owner is. So does being an attribute --
         // `validateAttributeUsageIsReference` -- so `attribute v : Volt` is drawn
@@ -3385,10 +4753,13 @@ mod tests {
         // `validatePortUsageIsReference` says a port owned by anything that is
         // not itself a port is referential, since `port p : Pin` says where a Car
         // connects and not what one is made of.
-        assert_eq!(
-            joined(Relation::Reference),
-            ["Driver", "Fuel", "Pin", "Volt"]
-        );
+        assert_eq!(joined(Relation::Reference), ["driver", "load", "p", "v"]);
+        // and no diamond ends on a definition
+        assert!(diagram
+            .edges
+            .iter()
+            .filter(|edge| matches!(edge.relation, Relation::Composition | Relation::Reference))
+            .all(|edge| diagram.nodes[edge.to].rounded));
     }
 
     #[test]
@@ -3476,24 +4847,22 @@ mod tests {
         );
         let model = ws.model();
         let diagram = definition_diagram(model, &[ws.root()]);
-        assert_eq!(diagram.nodes.len(), 1);
+        // each is a usage node the definition is joined to by its
+        // diamond, and joined back to the definition by what defines it
+        let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["Assembly", "subparts[0..*]", "origin"]);
         let mut drawn: Vec<Relation> = diagram.edges.iter().map(|edge| edge.relation).collect();
         drawn.sort_by_key(|relation| format!("{relation:?}"));
-        assert_eq!(drawn, [Relation::Composition, Relation::Reference]);
-        assert!(diagram.edges.iter().all(|edge| edge.from == edge.to));
-
-        // and the drawing takes each of them a different way round, so
-        // one does not hide the other
-        let svg = crate::render(&diagram, &crate::Style::default());
-        let routes: Vec<&str> = svg.matches("<path class=\"edge\"").collect();
-        assert_eq!(routes.len(), 2, "{svg}");
-        let first = svg.find("d=\"M ").expect("a route");
-        let second = svg[first + 1..].find("d=\"M ").expect("a second route");
-        assert_ne!(
-            &svg[first..first + 40],
-            &svg[first + 1 + second..first + 1 + second + 40],
-            "the two loops are drawn on top of one another"
+        assert_eq!(
+            drawn,
+            [
+                Relation::Composition,
+                Relation::Definition,
+                Relation::Definition,
+                Relation::Reference
+            ]
         );
+        assert!(diagram.edges.iter().all(|edge| edge.from != edge.to));
     }
 
     #[test]
@@ -3586,14 +4955,15 @@ mod tests {
         let ws = resolved(
             "part def Wheel;\npart def V {\n\tpart wheels : Wheel[4];\n\tattribute m = 1.5;\n}\n",
         );
-        let diagram = crate::definition_diagram(ws.model(), &[ws.root()]);
+        // (drawn on its own: beside a box for `Wheel` the part is a node)
+        let diagram = alone(&ws, "V");
         let v = diagram
             .nodes
             .iter()
             .find(|node| node.name == "V")
             .expect("V is drawn");
         let labels: Vec<String> = lines(v).map(Feature::label).collect();
-        assert_eq!(labels, ["part wheels : Wheel[4]", "attribute m = 1.5"]);
+        assert_eq!(labels, ["wheels : Wheel[4]", "m = 1.5"]);
     }
 
     #[test]
@@ -3604,7 +4974,7 @@ mod tests {
             "part def W;\npart def V {\n\tattribute a =;\n\tpart w : W[1..2..3];\n\
              \tattribute s = \"boot\";\n}\n",
         );
-        let diagram = crate::definition_diagram(ws.model(), &[ws.root()]);
+        let diagram = alone(&ws, "V");
         let v = diagram
             .nodes
             .iter()
@@ -3613,12 +4983,22 @@ mod tests {
         // the standard files a line by what it is, so the two
         // attributes are together whatever order they were written in
         let labels: Vec<String> = lines(v).map(Feature::label).collect();
-        assert_eq!(
-            labels,
-            ["attribute a", "attribute s = \"boot\"", "part w : W"]
-        );
+        assert_eq!(labels, ["a", "s = \"boot\"", "w : W"]);
         let stack: Vec<&str> = v.compartments.iter().map(|c| c.label).collect();
         assert_eq!(stack, ["attributes", "parts"]);
+    }
+
+    #[test]
+    fn an_enumeration_lists_its_literals_as_enums_and_is_not_marked_abstract() {
+        // `enums-compartment`, and Table 6 of the standard writes a plain
+        // `«enum def»`: a variation is abstract without saying so
+        let ws = resolved("enum def Color { enum red; green; }\n");
+        let diagram = crate::definition_diagram(ws.model(), &[ws.root()]);
+        let color = &diagram.nodes[0];
+        assert_eq!(color.keyword, "enum def");
+        assert!(!color.is_abstract);
+        let titles: Vec<&str> = color.compartments.iter().map(|c| c.label).collect();
+        assert_eq!(titles, ["enums"]);
     }
 
     #[test]
@@ -3647,7 +5027,8 @@ mod tests {
         let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["PowerSource", "Engine", "Turbine"]);
         // the package itself is not a Definition, so it is not a box
-        assert!(diagram.nodes.iter().all(|n| n.keyword == "part def"));
+        let keywords: Vec<&str> = diagram.nodes.iter().map(|n| n.keyword.as_str()).collect();
+        assert_eq!(keywords, ["abstract part def", "part def", "part def"]);
 
         let edges: Vec<(&str, &str)> = diagram
             .edges
@@ -3666,7 +5047,7 @@ mod tests {
     }
 
     #[test]
-    fn features_carry_their_keyword_and_resolved_type() {
+    fn features_are_filed_by_kind_and_carry_their_resolved_type() {
         let ws = resolved(
             "part def FuelPort;\n\
              part def Engine {\n\
@@ -3674,35 +5055,21 @@ mod tests {
              	port fuelIn : FuelPort;\n\
              }\n",
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let diagram = alone(&ws, "Engine");
         let engine = diagram.nodes.iter().find(|n| n.name == "Engine").unwrap();
 
         assert_eq!(
             lines(engine).cloned().collect::<Vec<_>>(),
             [
+                Feature::named(String::new(), "power".to_string()),
                 Feature {
-                    keyword: "attribute".to_string(),
-                    name: "power".to_string(),
-                    ty: None,
-                    multiplicity: None,
-                    value: None,
-                    direction: None,
-                },
-                Feature {
-                    keyword: "port".to_string(),
-                    name: "fuelIn".to_string(),
                     ty: Some("FuelPort".to_string()),
-                    multiplicity: None,
-                    value: None,
-                    direction: None,
+                    ..Feature::named(String::new(), "fuelIn".to_string())
                 },
             ]
         );
-        assert_eq!(lines(engine).next().unwrap().label(), "attribute power");
-        assert_eq!(
-            lines(engine).nth(1).unwrap().label(),
-            "port fuelIn : FuelPort"
-        );
+        assert_eq!(lines(engine).next().unwrap().label(), "power");
+        assert_eq!(lines(engine).nth(1).unwrap().label(), "fuelIn : FuelPort");
     }
 
     #[test]
@@ -3716,7 +5083,7 @@ mod tests {
              	inout port fuelIn : FuelPort;\n\
              }\n",
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let diagram = alone(&ws, "Engine");
         let engine = diagram.nodes.iter().find(|n| n.name == "Engine").unwrap();
 
         // the direction reads at the front of the line, the way the
@@ -3725,9 +5092,9 @@ mod tests {
         assert_eq!(
             written,
             [
-                "in item supply : Fuel",
-                "out item spent : Fuel",
-                "inout port fuelIn : FuelPort",
+                "in supply : Fuel",
+                "out spent : Fuel",
+                "inout fuelIn : FuelPort",
             ]
         );
 
@@ -3784,12 +5151,18 @@ mod tests {
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
 
-        // two wheels, but the pair of boxes is only linked once
+        // `composite-feature-membership = &type-node ... &usage-node`:
+        // the diamond ends on the part, and the part is defined by its
+        // definition -- two wheels are two parts of one definition
         assert_eq!(
             edges_of(&diagram),
             [
-                ("Vehicle", "Engine", Relation::Composition),
-                ("Vehicle", "Wheel", Relation::Composition),
+                ("Vehicle", "eng", Relation::Composition),
+                ("eng", "Engine", Relation::Definition),
+                ("Vehicle", "front", Relation::Composition),
+                ("front", "Wheel", Relation::Definition),
+                ("Vehicle", "rear", Relation::Composition),
+                ("rear", "Wheel", Relation::Definition),
             ]
         );
     }
@@ -3807,7 +5180,10 @@ mod tests {
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
         assert_eq!(
             edges_of(&diagram),
-            [("Vehicle", "Engine", Relation::Composition)]
+            [
+                ("Vehicle", "eng", Relation::Composition),
+                ("eng", "Engine", Relation::Definition)
+            ]
         );
     }
 
@@ -4136,17 +5512,39 @@ mod tests {
                     "a compartment could ever hold, which is what the".to_string()
                 ),
                 ("doc", "wrapping is for.".to_string()),
-                ("doc", "rep {}".to_string()),
-                ("attributes", "attribute a".to_string()),
+                ("attributes", "a".to_string()),
             ]
+        );
+        // and the representation is the note beside it: `«rep»`, its
+        // name, the language and the text
+        let rep = &diagram.nodes[1];
+        assert_eq!(
+            (rep.shape, rep.keyword.as_str(), rep.name.as_str()),
+            (Shape::Note, "rep", "asJson")
+        );
+        assert_eq!(
+            lines(rep).map(Feature::label).collect::<Vec<_>>(),
+            ["language \"json\"", "{}"]
+        );
+        assert_eq!(
+            diagram.edges[0],
+            Edge {
+                from: 1,
+                to: 0,
+                relation: Relation::Annotation,
+                roles: (None, None),
+                frames: (None, None),
+                ends: (None, None),
+                label: None,
+            }
         );
     }
 
     #[test]
-    fn a_port_names_its_end_so_the_line_lands_on_its_square() {
-        // a port is drawn on the border of what declares it, and the
-        // line to what it is typed by leaves from that square; two ports
-        // of one type have a square each, so they have a line each
+    fn a_port_typed_by_a_definition_drawn_is_a_node_defined_by_it() {
+        // `usage-node =| port-usage`, and `noncomposite-feature-membership`
+        // ends on it: a port is referential, so the diamond is hollow, and
+        // two ports of one definition are two nodes it defines
         let ws = resolved(
             "port def DigitalPin;\n\
              port def SerialPort;\n\
@@ -4154,29 +5552,33 @@ mod tests {
              \tport digital : DigitalPin;\n\
              \tport spare : DigitalPin;\n\
              \tport serial : SerialPort;\n\
+             \tport bare;\n\
              }\n",
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
         assert_eq!(
-            diagram
-                .edges
-                .iter()
-                .map(|edge| (edge.ends.0.clone(), diagram.nodes[edge.to].name.as_str()))
-                .collect::<Vec<_>>(),
+            edges_of(&diagram),
             [
-                (Some("digital".to_string()), "DigitalPin"),
-                (Some("spare".to_string()), "DigitalPin"),
-                (Some("serial".to_string()), "SerialPort"),
+                ("Microcontroller", "digital", Relation::Reference),
+                ("digital", "DigitalPin", Relation::Definition),
+                ("Microcontroller", "spare", Relation::Reference),
+                ("spare", "DigitalPin", Relation::Definition),
+                ("Microcontroller", "serial", Relation::Reference),
+                ("serial", "SerialPort", Relation::Definition),
             ]
         );
+        // one typed by nothing drawn stays on the border and in the
+        // compartment
+        let micro = &diagram.nodes[2];
+        let listed: Vec<String> = lines(micro).map(Feature::label).collect();
+        assert_eq!(listed, ["bare"]);
     }
 
     #[test]
-    fn a_parameter_names_its_end_as_a_port_does() {
-        // a behaviour's parameters are drawn on its border exactly as a
-        // part's ports are -- rounded rather than square -- so the line
-        // to what one is typed by has to land on the glyph the same way,
-        // and an unnamed end leaves the glyph joined to nothing
+    fn a_parameter_stays_on_the_border_of_what_declares_it() {
+        // `usage-node` lists no bare reference: a behaviour's parameters
+        // are drawn on its border and listed in `parameters`, and no
+        // diamond runs from the behaviour to what types them
         let ws = resolved(
             "attribute def Millis;\n\
              attribute def PinNumber;\n\
@@ -4187,22 +5589,20 @@ mod tests {
              }\n",
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        assert!(diagram.edges.is_empty(), "{:?}", diagram.edges);
+        let listed: Vec<String> = lines(&diagram.nodes[2]).map(Feature::label).collect();
         assert_eq!(
-            diagram
-                .edges
-                .iter()
-                .map(|edge| (edge.ends.0.clone(), diagram.nodes[edge.to].name.as_str()))
-                .collect::<Vec<_>>(),
+            listed,
             [
-                (Some("pin".to_string()), "PinNumber"),
-                (Some("wait".to_string()), "Millis"),
-                (Some("result".to_string()), "Millis"),
+                "in pin : PinNumber",
+                "in wait : Millis",
+                "out result : Millis"
             ]
         );
     }
 
     #[test]
-    fn what_is_not_a_port_is_drawn_once_per_type_and_names_no_end() {
+    fn no_membership_line_names_an_end() {
         let ws = resolved(
             "part def Wheel;\n\
              part def Car {\n\
@@ -4211,8 +5611,8 @@ mod tests {
              }\n",
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
-        assert_eq!(diagram.edges.len(), 1);
-        assert_eq!(diagram.edges[0].ends, (None, None));
+        assert_eq!(diagram.edges.len(), 4);
+        assert!(diagram.edges.iter().all(|edge| edge.ends == (None, None)));
     }
 
     #[test]
@@ -4243,7 +5643,7 @@ mod tests {
             doc(&format!(
                 "part def Board {{\n\
                  \tdoc /* {prose} */\n\
-                 \tattribute aNameLongEnoughToWidenTheBoxPastItsProse;\n\
+                 \tattribute aNameLongEnoughToWidenTheBoxWellPastWhatItsProseNeeds;\n\
                  }}\n"
             )),
             [prose]
@@ -4352,7 +5752,9 @@ mod tests {
              \t}\n\
              }\n",
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        // (on its own: beside their definitions the viewpoint and the
+        // rendering are nodes)
+        let diagram = alone(&ws, "Overview");
         let overview = diagram.nodes.iter().find(|n| n.name == "Overview").unwrap();
         assert_eq!(
             overview
@@ -4368,10 +5770,10 @@ mod tests {
             [
                 // a viewpoint is a requirement in the metamodel, and has
                 // a compartment of its own in the notation
-                ("viewpoints", "viewpoint c : Concerned".to_string()),
+                ("viewpoints", "c : Concerned".to_string()),
                 ("exposes", "expose P::Thing".to_string()),
                 ("filters", "filter @Safety".to_string()),
-                ("rendering", "rendering asTree : Tree".to_string()),
+                ("rendering", "asTree : Tree".to_string()),
             ]
         );
     }
@@ -4394,8 +5796,22 @@ mod tests {
         drawn.sort_by_key(|relation| format!("{relation:?}"));
         assert_eq!(
             drawn,
-            [Relation::Composition, Relation::Event, Relation::Portion]
+            [
+                Relation::Composition,
+                Relation::Definition,
+                Relation::Definition,
+                Relation::Event,
+                Relation::Portion
+            ]
         );
+        // `portion-relationship` ends on a `timeslice-or-snapshot-node`
+        let portion = diagram
+            .edges
+            .iter()
+            .find(|edge| edge.relation == Relation::Portion)
+            .unwrap();
+        assert_eq!(diagram.nodes[portion.to].keyword, "snapshot");
+        assert_eq!(diagram.nodes[portion.to].name, "s");
         let event = diagram
             .edges
             .iter()
@@ -4418,15 +5834,27 @@ mod tests {
              }\n",
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
-        let notes: Vec<(&str, Shape)> = diagram
+        let notes: Vec<(&str, &str, Vec<String>)> = diagram
             .nodes
             .iter()
             .filter(|node| node.shape == Shape::Note)
-            .map(|node| (node.name.as_str(), node.shape))
+            .map(|node| {
+                (
+                    node.keyword.as_str(),
+                    node.name.as_str(),
+                    lines(node).map(Feature::label).collect(),
+                )
+            })
             .collect();
+        // `comment-without-keyword` is the prose alone, and
+        // `comment-with-keyword` writes `«comment»` and the name the
+        // comment declares above it
         assert_eq!(
             notes,
-            [("Said about both.", Shape::Note), ("Just A.", Shape::Note)]
+            [
+                ("", "Said about both.", Vec::new()),
+                ("comment", "Named", vec!["Just A.".to_string()]),
+            ]
         );
         let names = |at: usize| diagram.nodes[at].name.clone();
         assert_eq!(
@@ -4439,7 +5867,8 @@ mod tests {
             [
                 ("Said about both.".to_string(), "A".to_string(), None),
                 ("Said about both.".to_string(), "B".to_string(), None),
-                ("Just A.".to_string(), "A".to_string(), Some("Named")),
+                // the name is in the note, and the link carries nothing
+                ("Named".to_string(), "A".to_string(), None),
             ]
         );
     }
@@ -4477,7 +5906,9 @@ mod tests {
                 (
                     "metadata",
                     "safe : Safety",
-                    vec!["ref level : Level = 3".to_string()]
+                    // `metadata-feature-name '=' expression-text`, and
+                    // none of the `ref :>>` it is redefined with
+                    vec!["level = 3".to_string()]
                 ),
                 // a prefix names no usage of its own, so what it is typed
                 // by is the whole of its declaration
@@ -4586,15 +6017,14 @@ mod tests {
 
     #[test]
     fn one_line_per_pair_however_often_the_model_says_it() {
-        // two constraints of one definition, asserted separately, are
-        // one `\u{ab}assert\u{bb}` between the same two boxes
+        // one constraint of a definition, asserted twice, is one
+        // `\u{ab}assert\u{bb}` between the same two boxes
         let ws = resolved(
             "constraint def Safe { true }\n\
              part def Oven {\n\
              \tconstraint c : Safe;\n\
-             \tconstraint d : Safe;\n\
              \tassert c;\n\
-             \tassert d;\n\
+             \tassert c;\n\
              }\n",
         );
         let diagram = definition_diagram(ws.model(), &[ws.root()]);
@@ -4684,6 +6114,8 @@ mod interconnection_tests {
                 from: 0,
                 to: 1,
                 relation: Relation::Connection,
+                roles: (None, None),
+                frames: (None, None),
                 ends: (Some("hub".to_string()), Some("mount".to_string())),
                 label: None,
             }]
@@ -5174,7 +6606,8 @@ mod interconnection_tests {
         let diagram = interconnection_diagram(ws.model(), definition(&ws, "Car"));
         let drawn: Vec<String> = lines(&diagram.nodes[0]).map(Feature::label).collect();
         // the usage declares nothing of its own, so both come from Wheel
-        assert_eq!(drawn, ["port hub", "port rim"]);
+        // and are marked as inherited (`el-prefix = '^'`)
+        assert_eq!(drawn, ["^hub", "^rim"]);
     }
 
     #[test]
@@ -5190,10 +6623,10 @@ mod interconnection_tests {
         let wheel = &diagram.nodes[0];
 
         let nested: Vec<&str> = wheel.children.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(nested, ["bolt : Bolt"]);
+        assert_eq!(nested, ["^bolt : Bolt"]);
         // the sub-part is a box now, so it is not also a compartment line
         let lines: Vec<String> = lines(wheel).map(Feature::label).collect();
-        assert_eq!(lines, ["port hub"]);
+        assert_eq!(lines, ["^hub"]);
         // nesting stops at one level
         assert!(wheel.children[0].children.is_empty());
     }
@@ -5222,7 +6655,7 @@ mod interconnection_tests {
                 .iter()
                 .map(|child| child.name.as_str())
                 .collect::<Vec<_>>(),
-            ["w : Wheel", "a : Axle"]
+            ["^w : Wheel", "^a : Axle"]
         );
         assert_eq!(chassis.links.len(), 1);
         let link = &chassis.links[0];
@@ -5255,7 +6688,7 @@ mod interconnection_tests {
                 .iter()
                 .map(|child| child.name.as_str())
                 .collect::<Vec<_>>(),
-            ["g : Grind", "b : Brew"]
+            ["^g : Grind", "^b : Brew"]
         );
         assert_eq!(make.links.len(), 1);
         assert_eq!(make.links[0].relation, Relation::Succession);
@@ -5265,26 +6698,32 @@ mod interconnection_tests {
 
     #[test]
     fn a_succession_is_not_a_transition() {
-        // `transition` is a plain line, `aflow-succession` a dashed one:
-        // a step following a step is not a machine changing state, and
-        // drawing both the same way says it is
+        // `transition` and `st-succession` are two edges of a state
+        // transition view: one waits for something and the other does
+        // not, and each is its own relation
         let ws = resolved(
             "state def Modes {\n\
              \tstate off;\n\
              \tstate on;\n\
              \ttransition off_to_on first off then on;\n\
              \tsuccession on then off;\n\
-             }\n",
+             }\n\
+             action def Steps { action a; action b; first a then b; }\n",
         );
-        let diagram = interconnection_diagram(ws.model(), definition(&ws, "Modes"));
-        assert_eq!(
-            diagram
+        let relations = |name: &str| {
+            interconnection_diagram(ws.model(), definition(&ws, name))
                 .edges
                 .iter()
                 .map(|edge| edge.relation)
-                .collect::<Vec<_>>(),
-            [Relation::Transition, Relation::Succession]
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            relations("Modes"),
+            [Relation::Transition, Relation::StateSuccession]
         );
+        // and a step following a step in a flow of actions is neither:
+        // `aflow-succession`, the dashed one
+        assert_eq!(relations("Steps"), [Relation::Succession]);
     }
 
     #[test]
@@ -5322,7 +6761,8 @@ mod interconnection_tests {
              \ttimeslice t : O;\n\
              }\n",
         );
-        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        // (on its own: beside a box for `O` each of them is a node)
+        let diagram = definition_diagram(ws.model(), &[definition(&ws, "P")]);
         let part = diagram.nodes.iter().find(|n| n.name == "P").unwrap();
         assert_eq!(
             part.compartments
@@ -5737,8 +7177,9 @@ mod interconnection_tests {
             .map(|c| c.name.as_str())
             .collect();
         // the usage writes `bolt` too, and the type's repeat is not drawn
-        // twice; an untyped sub-part keeps its bare name
-        assert_eq!(nested, ["bolt : Bolt", "loose"]);
+        // twice; an untyped sub-part keeps its bare name, marked as the
+        // type's and not the usage's own
+        assert_eq!(nested, ["bolt : Bolt", "^loose"]);
     }
 
     #[test]
@@ -5767,7 +7208,7 @@ mod interconnection_tests {
         );
         let diagram = interconnection_diagram(ws.model(), definition(&ws, "Car"));
         let drawn: Vec<String> = lines(&diagram.nodes[0]).map(Feature::label).collect();
-        assert_eq!(drawn, ["port hub : Fast"]);
+        assert_eq!(drawn, ["hub : Fast"]);
     }
 
     #[test]
@@ -5819,7 +7260,7 @@ mod connector_box_tests {
         assert_eq!(names, ["w : Wheel", "a : Axle"]);
 
         // the same exclusion keeps it out of the definition diagram's
-        // composition edges, where it would otherwise link Car to Link
+        // composition edges, where it would otherwise be a part of Car
         let outer = definition_diagram(ws.model(), &[ws.root()]);
         let composed: Vec<&str> = outer
             .edges
@@ -5827,7 +7268,7 @@ mod connector_box_tests {
             .filter(|e| e.relation == Relation::Composition)
             .map(|e| outer.nodes[e.to].name.as_str())
             .collect();
-        assert_eq!(composed, ["Wheel", "Axle"]);
+        assert_eq!(composed, ["w", "a"]);
     }
 }
 
@@ -5877,7 +7318,8 @@ mod behaviour_tests {
             .iter()
             .map(|node| node.name.as_str())
             .collect();
-        assert_eq!(drawn, ["w : Wheel"]);
+        // (marked as what the usage has from its definition)
+        assert_eq!(drawn, ["^w : Wheel"]);
     }
 
     #[test]
@@ -5894,7 +7336,8 @@ mod behaviour_tests {
 
         let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["off", "on"]);
-        // a named transition carries its name onto the arrow
+        // `transition-label` has no place for a transition's name, and
+        // one that waits for nothing and does nothing has nothing to say
         assert_eq!(
             diagram.edges,
             [
@@ -5902,22 +7345,26 @@ mod behaviour_tests {
                     from: 0,
                     to: 1,
                     relation: Relation::Transition,
+                    roles: (None, None),
+                    frames: (None, None),
                     ends: (None, None),
-                    label: Some("off_to_on".to_string()),
+                    label: None,
                 },
                 Edge {
                     from: 1,
                     to: 0,
                     relation: Relation::Transition,
+                    roles: (None, None),
+                    frames: (None, None),
                     ends: (None, None),
-                    label: Some("on_to_off".to_string()),
+                    label: None,
                 },
             ]
         );
     }
 
     #[test]
-    fn a_transition_label_names_the_step_and_what_it_does() {
+    fn a_transition_label_says_what_it_does_and_not_what_it_is_called() {
         let diagram = internal(
             "part def B { port p; }\n\
              state def S {\n\
@@ -5930,8 +7377,11 @@ mod behaviour_tests {
             "S",
         );
         let labels: Vec<Option<&str>> = diagram.edges.iter().map(|e| e.label.as_deref()).collect();
-        // the unnamed one still says what it does on the way across
-        assert_eq!(labels, [Some("t1 / send action"), Some("send action")]);
+        // named or not, each says what it does on the way across
+        assert_eq!(
+            labels,
+            [Some("/ send 1 to sink.p"), Some("/ send 2 to sink.p")]
+        );
     }
 
     #[test]
@@ -5945,9 +7395,9 @@ mod behaviour_tests {
              }\n",
             "S",
         );
-        assert_eq!(diagram.edges[0].label.as_deref(), Some("t1 accept pub : P"));
+        assert_eq!(diagram.edges[0].label.as_deref(), Some("pub : P"));
 
-        // the whole UML reading: name, trigger, guard, effect
+        // the whole of `transition-label`: trigger, guard, effect
         let full = internal(
             "item def P;\n\
              part def B { port pt; }\n\
@@ -5962,7 +7412,7 @@ mod behaviour_tests {
         );
         assert_eq!(
             full.edges[0].label.as_deref(),
-            Some("t1 accept pub : P [pub != null] / send action")
+            Some("pub : P [pub != null] / send 1 to sink.pt")
         );
 
         // a payload written as its type alone is the type it waits for:
@@ -5976,7 +7426,7 @@ mod behaviour_tests {
              }\n",
             "S",
         );
-        assert_eq!(untyped.edges[0].label.as_deref(), Some("accept Pub"));
+        assert_eq!(untyped.edges[0].label.as_deref(), Some("Pub"));
     }
 
     #[test]
@@ -6289,10 +7739,11 @@ mod initial_tests {
             .position(|n| n.shape == Shape::Initial)
             .unwrap();
         assert!(diagram.nodes[initial].name.is_empty());
+        // `st-succession`, which a state view draws plain
         assert!(diagram
             .edges
             .iter()
-            .any(|e| e.from == initial && e.relation == Relation::Succession));
+            .any(|e| e.from == initial && e.relation == Relation::StateSuccession));
         assert_eq!(diagram.edges.len(), 2);
     }
 
@@ -6365,35 +7816,30 @@ mod faithfulness_tests {
         );
         assert_eq!(
             drawn_lines(&diagram, "A"),
-            [
-                "attribute x default = 3",
-                "attribute y = 4",
-                "attribute z := 5",
-                "attribute w default := 6"
-            ]
+            ["x default = 3", "y = 4", "z := 5", "w default := 6"]
         );
     }
 
     #[test]
     fn a_string_is_written_back_the_way_sysml_quotes_it() {
         let diagram = whole("part def A {\n\tattribute s = \"s<&>\\\"q\\\"\";\n}\n");
-        assert_eq!(
-            drawn_lines(&diagram, "A"),
-            ["attribute s = \"s<&>\\\"q\\\"\""]
-        );
+        assert_eq!(drawn_lines(&diagram, "A"), ["s = \"s<&>\\\"q\\\"\""]);
         // and every escape KerML spells is spelled again
         assert_eq!(quoted("\\\n\t\r\u{8}\u{c}x"), "\"\\\\\\n\\t\\r\\b\\fx\"");
     }
 
     #[test]
     fn what_a_multiplicity_says_after_it_is_written_too() {
-        let diagram = whole(
-            "part def B;\npart def A {\n\tpart q : B[1..*] ordered nonunique;\n\tpart r : B ordered;\n}\n",
-        );
+        let source = "part def B;\npart def A {\n\tpart q : B[1..*] ordered nonunique;\n\tpart r : B ordered;\n}\n";
+        let ws = resolved(source);
+        let diagram = definition_diagram(ws.model(), &[named(&ws, "A")]);
         assert_eq!(
             drawn_lines(&diagram, "A"),
-            ["part q : B[1..*] ordered nonunique", "part r : B ordered"]
+            ["q : B[1..*] ordered nonunique", "r : B ordered"]
         );
+        // and as nodes beside the definition that types them
+        let names: Vec<String> = whole(source).nodes.into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["B", "A", "q[1..*] ordered nonunique", "r ordered"]);
     }
 
     #[test]
@@ -6450,10 +7896,12 @@ mod faithfulness_tests {
     #[test]
     fn a_feature_of_several_types_names_and_joins_each() {
         let diagram = whole("part def A { part p : B, C; }\npart def B;\npart def C;\n");
-        assert_eq!(drawn_lines(&diagram, "A"), ["part p : B, C"]);
+        // the part is a node, defined by each of the two
+        assert_eq!(diagram.nodes[3].name, "p");
+        assert_eq!(edges_of_kind(&diagram, Relation::Composition), [(0, 3)]);
         assert_eq!(
-            edges_of_kind(&diagram, Relation::Composition),
-            [(0, 1), (0, 2)]
+            edges_of_kind(&diagram, Relation::Definition),
+            [(3, 1), (3, 2)]
         );
     }
 
@@ -6461,17 +7909,20 @@ mod faithfulness_tests {
     fn a_definition_named_only_by_its_short_name_is_drawn() {
         let diagram = whole("part def <S>;\npart def A { part s : S; }\n");
         let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["S", "A"]);
-        assert_eq!(drawn_lines(&diagram, "A"), ["part s : S"]);
+        // `DefinitionDeclaration` is an `Identification`, and one that
+        // declares only a short name is written as it was: `<S>`
+        assert_eq!(names, ["<S>", "A", "s"]);
+        assert_eq!(edges_of_kind(&diagram, Relation::Definition), [(2, 0)]);
     }
 
     #[test]
     fn a_port_definition_brings_no_conjugate_box_of_its_own() {
         let diagram = whole("port def PD;\npart def H { port p : ~PD; }\n");
         let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["PD", "H"]);
+        assert_eq!(names, ["PD", "H", "p"]);
         // a port typed by the conjugate is joined to what it conjugates
-        assert_eq!(edges_of_kind(&diagram, Relation::Reference), [(1, 0)]);
+        assert_eq!(edges_of_kind(&diagram, Relation::Reference), [(1, 2)]);
+        assert_eq!(edges_of_kind(&diagram, Relation::Definition), [(2, 0)]);
     }
 
     #[test]
@@ -6513,18 +7964,163 @@ mod faithfulness_tests {
     }
 
     #[test]
-    fn a_comment_about_something_off_the_canvas_is_not_put_on_its_owner() {
+    fn a_comment_about_a_line_of_a_box_is_joined_to_that_line() {
         let diagram = whole(
-            "package N { part def A { comment about u /* about u */ comment /* of A */ }\n\
-             part u : A; }\n",
+            "package N { part def A { comment about B::u /* about u */ comment /* of A */ }\n\
+             part def B { attribute u; } }\n",
         );
-        let notes: Vec<&str> = diagram
+        // `annotation-link` may end on an
+        // `element-inside-textual-compartment`: the note about `u` is
+        // joined to the line of `B` that lists it, and not to `A`
+        let about: Vec<(&str, &str, Option<&str>)> = diagram
+            .edges
+            .iter()
+            .filter(|edge| edge.relation == Relation::Annotation)
+            .map(|edge| {
+                (
+                    diagram.nodes[edge.from].name.as_str(),
+                    diagram.nodes[edge.to].name.as_str(),
+                    edge.ends.1.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(about, [("about u", "B", Some("u")), ("of A", "A", None)]);
+    }
+
+    /// A model written as usages draws as them: the usages a package
+    /// holds, the nested one that declares variants of its own, and the
+    /// lines that say which is part of, one of and defined by which.
+    #[test]
+    fn a_usage_beside_the_definitions_is_a_box_of_the_view() {
+        let diagram = whole(
+            "package T {\n\tpart def PlugHead { attribute pins; }\n\
+             \tabstract part charger {\n\
+             \t\tvariation part plug : PlugHead { variant part typeA; variant part typeG; }\n\t}\n\
+             \tpart ukCharger :> charger { part redefines plug = plug::typeG; }\n}\n",
+        );
+        let boxes: Vec<(&str, &str, bool)> = diagram
             .nodes
             .iter()
-            .filter(|node| node.shape == Shape::Note)
+            .map(|node| (node.keyword.as_str(), node.name.as_str(), node.rounded))
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                ("part def", "PlugHead", false),
+                ("abstract part", "charger", true),
+                ("variation part", "plug", true),
+                ("part", "ukCharger", true),
+            ]
+        );
+        let lines: Vec<(&str, &str, Relation)> = diagram
+            .edges
+            .iter()
+            .map(|edge| {
+                (
+                    diagram.nodes[edge.from].name.as_str(),
+                    diagram.nodes[edge.to].name.as_str(),
+                    edge.relation,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("charger", "plug", Relation::Composition),
+                ("plug", "PlugHead", Relation::Definition),
+                ("ukCharger", "charger", Relation::Subsetting),
+            ]
+        );
+        let held = |name: &str| -> Vec<String> {
+            let node = diagram.nodes.iter().find(|node| node.name == name).unwrap();
+            node.compartments
+                .iter()
+                .flat_map(|held| {
+                    held.lines
+                        .iter()
+                        .map(|line| format!("{}: {}", held.label, line.label()))
+                })
+                .collect()
+        };
+        // the nested usage with a box of its own is not listed again, and
+        // the one that only says what it is stays a line
+        assert_eq!(held("charger"), Vec::<String>::new());
+        assert_eq!(held("plug"), ["variants: typeA", "variants: typeG"]);
+        assert_eq!(held("ukCharger"), ["parts: :>> plug = plug::typeG"]);
+    }
+
+    /// What defines a usage is said on its box where no line can say it,
+    /// and a usage a definition owns is a node where it declares something
+    /// of its own.
+    #[test]
+    fn a_usage_names_its_type_only_where_no_line_reaches_it() {
+        let ws = resolved(
+            "package Lib { part def Wheel; }\n\
+             package P { part w : Lib::Wheel[4]; part def Car { part eng { part cyl; } } }\n",
+        );
+        let diagram = definition_diagram(ws.model(), &[named(&ws, "P")]);
+        let names: Vec<&str> = diagram
+            .nodes
+            .iter()
             .map(|node| node.name.as_str())
             .collect();
-        assert_eq!(notes, ["of A"]);
+        assert_eq!(names, ["Car", "w : Wheel[4]", "eng"]);
+        assert_eq!(drawn_lines(&diagram, "eng"), ["cyl"]);
+        assert_eq!(edges_of_kind(&diagram, Relation::Composition), [(0, 2)]);
+        assert_eq!(diagram.edges.len(), 1, "{:?}", diagram.edges);
+    }
+
+    /// `timeslice-or-snapshot-node`: a portion that says something of its
+    /// own is a box joined to what it is a portion of, the ones written
+    /// `then` follow the one before, and an individual part inside one is
+    /// one of its parts.
+    #[test]
+    fn a_portion_that_declares_something_is_a_box_after_the_one_before_it() {
+        let ws = resolved(
+            "part def B;\npart def F { attribute n; part b : B; }\n\
+             individual part f : F {\n\
+             \tsnapshot start { attribute :>> n = 0; }\n\
+             \tthen timeslice shift { individual part :>> b : B; }\n\
+             \tsnapshot bare;\n\
+             }\n",
+        );
+        let diagram = definition_diagram(ws.model(), &[ws.root()]);
+        let boxes: Vec<(&str, &str)> = diagram
+            .nodes
+            .iter()
+            .filter(|node| node.rounded)
+            .map(|node| (node.keyword.as_str(), node.name.as_str()))
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                ("part", "b"),
+                ("individual part", "f"),
+                ("snapshot", "start"),
+                ("timeslice", "shift"),
+                // the battery of the shift, a node because `B` is drawn
+                ("individual part", "b"),
+            ]
+        );
+        // the type a redefinition inherits is not written after it
+        assert_eq!(drawn_lines(&diagram, "start"), [":>> n = 0"]);
+        assert!(drawn_lines(&diagram, "shift").is_empty());
+        // what declares nothing stays a line of its owner
+        assert_eq!(drawn_lines(&diagram, "f"), ["bare"]);
+        let at = |name: &str| diagram.nodes.iter().position(|n| n.name == name).unwrap();
+        let joined = |relation: Relation| -> Vec<(usize, usize)> {
+            diagram
+                .edges
+                .iter()
+                .filter(|edge| edge.relation == relation)
+                .map(|edge| (edge.from, edge.to))
+                .collect()
+        };
+        assert_eq!(
+            joined(Relation::Portion),
+            [(at("f"), at("start")), (at("f"), at("shift"))]
+        );
+        assert_eq!(joined(Relation::Succession), [(at("start"), at("shift"))]);
     }
 
     #[test]
@@ -6539,7 +8135,8 @@ mod faithfulness_tests {
             .iter()
             .map(|child| child.name.as_str())
             .collect();
-        assert_eq!(nested, ["x : Y", "k2 : Y"]);
+        // (each marked `^`: `s` holds them because `Sub` declares them)
+        assert_eq!(nested, ["^x : Y", "^k2 : Y"]);
         // and the view of the definition itself agrees: `k` is `k2`
         let diagram = internal(source, "Sub");
         let names: Vec<&str> = diagram.nodes.iter().map(|n| n.name.as_str()).collect();
@@ -6569,8 +8166,13 @@ mod faithfulness_tests {
                 .collect();
             // a redeclaration of `big` is the box that subsets `eng` now,
             // and says so once
-            let big = if name == "Tuned" { "big2" } else { "big" };
-            assert_eq!(drawn, [(big, "eng")], "{name}");
+            // (and what a subtype has from `Car` is marked inherited)
+            let expected = match name {
+                "Car" => ("big", "eng"),
+                "SportsCar" => ("^big", "^eng"),
+                _ => ("big2", "^eng"),
+            };
+            assert_eq!(drawn, [expected], "{name}");
         }
     }
 
@@ -6598,8 +8200,8 @@ mod faithfulness_tests {
                 .collect();
             joined.sort();
             let expected = match node.name.as_str() {
-                "s : Sub" => [("a", "b"), ("b", "c2")],
-                _ => [("a", "b"), ("b", "c")],
+                "s : Sub" => [("^a", "^b"), ("^b", "^c2")],
+                _ => [("^a", "^b"), ("^b", "^c")],
             };
             assert_eq!(joined, expected, "{}", node.name);
         }
@@ -6613,7 +8215,9 @@ mod faithfulness_tests {
              part def Top { part s : Sub; }\n",
             "Top",
         );
-        assert_eq!(drawn_lines(&diagram, "s : Sub"), ["attribute a2 : V"]);
+        // and it says what it redefines rather than the type `a` gave it,
+        // which its own declaration never wrote
+        assert_eq!(drawn_lines(&diagram, "s : Sub"), ["^a2 redefines a"]);
     }
 
     #[test]
@@ -6635,11 +8239,1126 @@ mod faithfulness_tests {
             .collect();
         assert_eq!(
             labels,
+            // and the one that waits for nothing in particular says nothing
+            ["after 5", "when n == 3", "g : Go via ctl"]
+        );
+    }
+}
+
+/// What the graphical notation prescribes, production by production:
+/// each test names the production or the table row it holds the drawing
+/// to.
+#[cfg(test)]
+mod notation_tests {
+    use super::*;
+    use crate::tests::resolved;
+
+    fn whole(source: &str) -> Diagram {
+        let ws = resolved(source);
+        definition_diagram(ws.model(), &[ws.root()])
+    }
+
+    fn internal(source: &str, name: &str) -> Diagram {
+        let ws = resolved(source);
+        let owner = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == name)
+            .map(|(id, _)| id)
+            .unwrap();
+        interconnection_diagram(ws.model(), owner)
+    }
+
+    /// Every line of the drawing as `(from, to, relation, label)`.
+    /// One definition drawn with nothing beside it, so that what it owns
+    /// is listed in its compartments.
+    fn alone(source: &str, name: &str) -> Diagram {
+        let ws = resolved(source);
+        let only = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == name)
+            .map(|(id, _)| id)
+            .unwrap();
+        definition_diagram(ws.model(), &[only])
+    }
+
+    fn joined(diagram: &Diagram) -> Vec<(&str, &str, Relation, Option<&str>)> {
+        diagram
+            .edges
+            .iter()
+            .map(|edge| {
+                (
+                    diagram.nodes[edge.from].name.as_str(),
+                    diagram.nodes[edge.to].name.as_str(),
+                    edge.relation,
+                    edge.label.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    fn the_box<'a>(diagram: &'a Diagram, name: &str) -> &'a Node {
+        diagram
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap_or_else(|| panic!("no box `{name}` in {:?}", names(diagram)))
+    }
+
+    fn names(diagram: &Diagram) -> Vec<&str> {
+        diagram.nodes.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    /// The lines of one box as `(compartment, line)`.
+    fn held(node: &Node) -> Vec<(&'static str, String)> {
+        node.compartments
+            .iter()
+            .flat_map(|compartment| {
+                compartment
+                    .lines
+                    .iter()
+                    .map(move |line| (compartment.label, line.label()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_satisfaction_is_a_line_of_the_general_view_too() {
+        // `general-relationship =| satisfy-edge`, from `&satisfier` to
+        // `&requirement`. A satisfaction written inside a part names no
+        // satisfier and means the part (Table 21, satisfy requirement
+        // shorthand notation).
+        let diagram = whole(
+            "package M {\n\
+             \trequirement requirement1;\n\
+             \tpart part1 { satisfy requirement1; }\n\
+             \tpart part2;\n\
+             \tsatisfy requirement1 by part2;\n\
+             }\n",
+        );
+        let satisfy = Some("\u{ab}satisfy\u{bb}");
+        assert_eq!(
+            joined(&diagram),
             [
-                "t2 accept after 5",
-                "t3 accept when n == 3",
-                "t4 accept g : Go via ctl",
-                "t5 accept"
+                ("part1", "requirement1", Relation::Satisfy, satisfy),
+                ("part2", "requirement1", Relation::Satisfy, satisfy),
+            ]
+        );
+        // and the part lists what it satisfies, which names no feature of
+        // its own to be listed by
+        assert_eq!(
+            held(the_box(&diagram, "part1")),
+            [("satisfy requirements", "requirement1".to_string())]
+        );
+    }
+
+    #[test]
+    fn what_satisfies_a_requirement_off_the_canvas_is_said_in_words() {
+        // `satisfies-compartment`, in the general view as in the
+        // interconnection view
+        let diagram = whole(
+            "package M {\n\
+             \trequirement r;\n\
+             \tpart def W { part p3; satisfy r by p3; }\n\
+             }\n",
+        );
+        assert_eq!(
+            held(the_box(&diagram, "r")),
+            [("satisfies", "p3".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_verification_is_joined_to_what_it_verifies() {
+        // `verify-relationship = &verification-case «verify» &requirement`,
+        // and `verifies-compartment` where the requirement has no box
+        let diagram = whole(
+            "package V {\n\
+             \trequirement requirement1;\n\
+             \trequirement def R { requirement inner; }\n\
+             \tverification vc1 { objective { verify requirement1; } }\n\
+             \tverification def VC { objective obj { verify requirement1; verify R::inner; } }\n\
+             }\n",
+        );
+        let verify = Some("\u{ab}verify\u{bb}");
+        assert_eq!(
+            joined(&diagram)
+                .into_iter()
+                .filter(|line| line.2 == Relation::Verify)
+                .collect::<Vec<_>>(),
+            [
+                ("vc1", "requirement1", Relation::Verify, verify),
+                ("VC", "requirement1", Relation::Verify, verify),
+            ]
+        );
+        assert_eq!(
+            held(the_box(&diagram, "VC")),
+            [
+                ("objective", "obj".to_string()),
+                ("verifies", "verify inner".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_keyworded_line_reaches_the_usage_it_names() {
+        // `perform-edge = &performer-node ... &action`, `exhibit-edge ...
+        // &state`, `assert-edge ... &constraint`, and so on down the
+        // list: each ends on a usage node, and where the usage named is
+        // on the canvas that is where the line goes
+        let diagram = whole(
+            "package M {\n\
+             \tstate state1;\n\
+             \tpart part1 { exhibit state1; }\n\
+             \taction action1;\n\
+             \tpart part2 { perform action1; }\n\
+             \tconstraint constraint1;\n\
+             \tpart part3 { assert constraint1; }\n\
+             \tuse case useCase2;\n\
+             \tuse case useCase1 { include useCase2; }\n\
+             \trequirement requirement1;\n\
+             \tconcern concern1;\n\
+             \trequirement requirement2 { frame concern1; require requirement1; assume constraint1; }\n\
+             \toccurrence occurrence1;\n\
+             \tpart part4 { event occurrence1; }\n\
+             }\n",
+        );
+        let word = |word: &'static str| Some(word);
+        assert_eq!(
+            joined(&diagram),
+            [
+                (
+                    "part1",
+                    "state1",
+                    Relation::Exhibit,
+                    word("\u{ab}exhibit\u{bb}")
+                ),
+                (
+                    "part2",
+                    "action1",
+                    Relation::Perform,
+                    word("\u{ab}perform\u{bb}")
+                ),
+                (
+                    "part3",
+                    "constraint1",
+                    Relation::Assert,
+                    word("\u{ab}assert\u{bb}")
+                ),
+                (
+                    "useCase1",
+                    "useCase2",
+                    Relation::Include,
+                    word("\u{ab}include\u{bb}")
+                ),
+                (
+                    "requirement2",
+                    "concern1",
+                    Relation::Frame,
+                    word("\u{ab}frame\u{bb}")
+                ),
+                (
+                    "requirement2",
+                    "requirement1",
+                    Relation::Require,
+                    word("\u{ab}require\u{bb}")
+                ),
+                (
+                    "requirement2",
+                    "constraint1",
+                    Relation::Assume,
+                    word("\u{ab}assume\u{bb}")
+                ),
+                (
+                    "part4",
+                    "occurrence1",
+                    Relation::Event,
+                    word("\u{ab}event\u{bb}")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_keyworded_line_reaches_the_usage_it_declares() {
+        // `perform action charge { ... }` declares the action it
+        // performs, and where that has a box the line is `perform-edge`
+        // and not a feature membership beside it
+        let diagram = whole(
+            "package M {\n\
+             \tpart charger { perform action charge { in attribute level; } }\n\
+             }\n",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [(
+                "charger",
+                "charge",
+                Relation::Perform,
+                Some("\u{ab}perform\u{bb}")
+            )]
+        );
+    }
+
+    #[test]
+    fn an_assertion_that_is_denied_keeps_its_not() {
+        // `assert-constraints-compartment-element` begins `( 'not' )?`,
+        // and `assert-edge` has no figure for a constraint that is
+        // asserted not to hold
+        let diagram = whole(
+            "package R {\n\
+             \tconstraint neg1;\n\
+             \tconstraint pos1;\n\
+             \tpart vehicle1 { assert not neg1; assert pos1; }\n\
+             }\n",
+        );
+        assert_eq!(
+            held(the_box(&diagram, "vehicle1")),
+            [
+                ("assert constraints", "not neg1".to_string()),
+                ("assert constraints", "pos1".to_string()),
+            ]
+        );
+        assert_eq!(
+            joined(&diagram),
+            [(
+                "vehicle1",
+                "pos1",
+                Relation::Assert,
+                Some("\u{ab}assert\u{bb}")
+            )]
+        );
+    }
+
+    #[test]
+    fn a_branch_of_a_flow_is_a_succession_that_says_when() {
+        // `aflow-succession` carries the `guard-expression`, and
+        // `else-branch` the word: an action flow has no `transition`
+        let diagram = internal(
+            "action def Main {\n\
+             \tattribute n : ScalarValues::Integer;\n\
+             \taction a1; action c1; action c3; action r1;\n\
+             \tfirst a1 then d1;\n\
+             \tdecide d1;\n\
+             \t\tif n > 0 then c1;\n\
+             \t\telse c3;\n\
+             \tfirst c1 if n > 2 then r1;\n\
+             }\n",
+            "Main",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("a1", "d1", Relation::Succession, None),
+                ("d1", "c1", Relation::Succession, Some("[n > 0]")),
+                ("d1", "c3", Relation::Succession, Some("else")),
+                ("c1", "r1", Relation::Succession, Some("[n > 2]")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_otherwise_of_a_decision_between_states_says_else_too() {
+        // `transition` is the edge of a state transition view, plain as
+        // `transition-2` draws it out of a decision
+        let diagram = internal(
+            "state def Dec {\n\
+             \tattribute v : ScalarValues::Integer;\n\
+             \tstate a; state b; state c;\n\
+             \tfirst a then d;\n\
+             \tdecide d;\n\
+             \t\tif v > 1 then b;\n\
+             \t\telse c;\n\
+             }\n",
+            "Dec",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("a", "d", Relation::StateSuccession, None),
+                ("d", "b", Relation::Transition, Some("[v > 1]")),
+                ("d", "c", Relation::Transition, Some("else")),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_with_two_ways_out_is_one_start() {
+        // `state-transition-node`: one entry action is one node, however
+        // many transitions leave it
+        let diagram = internal(
+            "state def D {\n\
+             \tattribute x : ScalarValues::Integer;\n\
+             \tentry;\n\
+             \tif x > 0 then a;\n\
+             \tif x <= 0 then b;\n\
+             \tstate a; state b;\n\
+             }\n",
+            "D",
+        );
+        let starts: Vec<usize> = (0..diagram.nodes.len())
+            .filter(|&at| diagram.nodes[at].shape == Shape::Initial)
+            .collect();
+        assert_eq!(starts.len(), 1, "{:?}", names(&diagram));
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("", "a", Relation::Transition, Some("[x > 0]")),
+                ("", "b", Relation::Transition, Some("[x <= 0]")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_state_action_line_says_which_of_the_three_and_what() {
+        // `state-actions-compartment-element = EntryActionMember |
+        // DoActionMember | ExitActionMember` (Table 17: `entry action1 /
+        // do action2 / exit action3`) -- named or written in place
+        let source = "package T {\n\
+             \titem def S; action monitor; action def PowerUp;\n\
+             \tstate off {\n\
+             \t\tattribute code : ScalarValues::Integer;\n\
+             \t\tport cp;\n\
+             \t\tentry assign code := 1;\n\
+             \t\tdo send S() via cp;\n\
+             \t\texit monitor;\n\
+             \t}\n\
+             \tstate on { entry; do action running : PowerUp; exit action bye; }\n\
+             \tstate idle { entry action init; do monitor; exit action bye; }\n\
+             }\n";
+        let diagram = whole(source);
+        let actions = |name: &str| -> Vec<String> {
+            held(the_box(&diagram, name))
+                .into_iter()
+                .filter(|(compartment, _)| *compartment == "state actions")
+                .map(|(_, line)| line)
+                .collect()
+        };
+        assert_eq!(
+            actions("off"),
+            [
+                "entry assign code := 1",
+                "do send S() via cp",
+                "exit monitor"
+            ]
+        );
+        // an `entry;` on its own is the dot the machine starts from
+        assert_eq!(actions("on"), ["do running : PowerUp", "exit bye"]);
+        // and drawn as a node it is `«exit action»`, whatever kind of
+        // action was written: `exit-action-name-comp = '«' 'exit'
+        // OccurrenceUsagePrefix 'action' '»'`
+        let inside = internal(source, "idle");
+        let keywords: Vec<&str> = inside.nodes.iter().map(|n| n.keyword.as_str()).collect();
+        assert_eq!(keywords, ["entry action", "do action", "exit action"]);
+    }
+
+    #[test]
+    fn a_usage_referred_to_says_ref_and_has_a_broken_outline() {
+        // `part-ref`, `action-ref`, `state-ref`: the figure of the usage
+        // with a dashed border, `«ref part»` in Table 11, and `ref part9
+        // : PartDef9` in the compartments of Tables 5 to 10
+        let source = "package P {\n\
+             \tpart def Eng;\n\
+             \tpart def Base { part eng : Eng; ref part rp : Eng; attribute a; port p; }\n\
+             \tpart w { ref part inner : Eng { attribute z; } part own { attribute y; } }\n\
+             \tstate def M { state s; ref state r; }\n\
+             \taction def A { action s; ref action r; }\n\
+             }\n";
+        let diagram = whole(source);
+        // an attribute and a port are referential without anybody saying so
+        assert_eq!(
+            held(the_box(&alone(source, "Base"), "Base")),
+            [
+                ("parts", "eng : Eng".to_string()),
+                ("parts", "ref rp : Eng".to_string()),
+                ("attributes", "a".to_string()),
+                ("ports", "p".to_string()),
+            ]
+        );
+        let said = |diagram: &Diagram, name: &str| {
+            let node = the_box(diagram, name);
+            (node.keyword.clone(), node.dashed)
+        };
+        // and as nodes beside `Eng`, the one referred to is `part-ref`
+        assert_eq!(said(&diagram, "rp"), ("ref part".to_string(), true));
+        assert_eq!(said(&diagram, "eng"), ("part".to_string(), false));
+        assert_eq!(said(&diagram, "inner"), ("ref part".to_string(), true));
+        assert_eq!(said(&diagram, "own"), ("part".to_string(), false));
+        // a part of a package is a part of nothing, and is not written
+        // `ref` for that
+        assert_eq!(said(&diagram, "w"), ("part".to_string(), false));
+        for owner in ["M", "A"] {
+            let inside = internal(source, owner);
+            assert!(!the_box(&inside, "s").dashed);
+            assert!(the_box(&inside, "r").dashed, "{owner}");
+            assert!(the_box(&inside, "r").keyword.starts_with("ref "));
+        }
+    }
+
+    #[test]
+    fn a_subject_an_actor_and_a_stakeholder_are_written_without_a_direction() {
+        // `subject-compartment-element = MemberPrefix usage-cp`, and the
+        // actors and stakeholders the same (Table 21: `subject / s1`)
+        let diagram = whole(
+            "part def Vehicle; part def Driver;\n\
+             use case def Drive { subject v : Vehicle; actor driver : Driver; }\n\
+             concern def Safety { stakeholder auth : Driver; }\n",
+        );
+        assert_eq!(
+            held(the_box(&diagram, "Drive")),
+            [
+                ("subject", "v : Vehicle".to_string()),
+                ("actors", "driver : Driver".to_string()),
+            ]
+        );
+        assert_eq!(
+            held(the_box(&diagram, "Safety")),
+            [("stakeholders", "auth : Driver".to_string())]
+        );
+    }
+
+    #[test]
+    fn an_action_usage_calls_its_directed_features_parameters_too() {
+        // `parameters-compartment` belongs to `action` as it does to
+        // `action-def`
+        let diagram = internal(
+            "action def Sub { in x; out y; }\n\
+             action def Main { action a1 : Sub { in x; out y; } }\n",
+            "Main",
+        );
+        let labels: Vec<&str> = the_box(&diagram, "a1 : Sub")
+            .compartments
+            .iter()
+            .map(|compartment| compartment.label)
+            .collect();
+        assert_eq!(labels, ["parameters"]);
+    }
+
+    #[test]
+    fn a_metadata_annotation_is_not_a_feature_membership() {
+        // `@Safety;` is owned through an owning membership: its drawing
+        // is the `metadata-feature-annotation-node` on its
+        // `annotation-link`, and no `noncomposite-feature-membership`
+        let diagram = whole("metadata def Safety;\npart def Brake { @Safety; }\n");
+        assert_eq!(
+            joined(&diagram),
+            [("Safety", "Brake", Relation::Annotation, None)]
+        );
+    }
+
+    #[test]
+    fn a_compartment_line_keeps_what_its_declaration_said() {
+        // `usage-cp = usageDeclaration ValuePart?` under `el-prefix?
+        // UsagePrefix`: Tables 5 to 10 write `part3R : PartDef3R redefines
+        // part3`, `part6S : PartDef6S [m] subsets part6` and the prefixes
+        let source = "package T {\n\
+             \tpart def Eng; part def V8 :> Eng; attribute def Real;\n\
+             \tpart def Base {\n\
+             \t\tpart eng : Eng[1];\n\
+             \t\tpart <e2> eng2 : Eng;\n\
+             \t\tpart 'spare eng' : Eng;\n\
+             \t\tderived attribute d1 : Real;\n\
+             \t\tconstant attribute c1 : Real = 1.0;\n\
+             \t}\n\
+             \tpart def Sub :> Base {\n\
+             \t\tpart big : V8 :> eng;\n\
+             \t\tpart eng3 : V8 redefines eng2;\n\
+             \t\tpart multi : V8[2] subsets eng, eng2;\n\
+             \t\tattribute a9 :>> d1;\n\
+             \t\tattribute :>> c1 = 2.0;\n\
+             \t}\n\
+             }\n";
+        assert_eq!(
+            held(the_box(&alone(source, "Base"), "Base")),
+            [
+                ("parts", "eng : Eng[1]".to_string()),
+                ("parts", "<e2> eng2 : Eng".to_string()),
+                ("parts", "'spare eng' : Eng".to_string()),
+                ("attributes", "derived d1 : Real".to_string()),
+                ("attributes", "constant c1 : Real = 1.0".to_string()),
+            ]
+        );
+        // and no typing the declaration did not write: `a9` is typed by
+        // what it redefines, and says that rather than `: Real`
+        assert_eq!(
+            held(the_box(&alone(source, "Sub"), "Sub")),
+            [
+                ("parts", "big : V8 subsets eng".to_string()),
+                ("parts", "eng3 : V8 redefines eng2".to_string()),
+                ("parts", "multi : V8[2] subsets eng, eng2".to_string()),
+                ("attributes", "a9 redefines d1".to_string()),
+                ("attributes", ":>> c1 = 2.0".to_string()),
+                // drawn alone, so what it specializes is said in words
+                ("relationships", "specializes Base".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_usage_references_is_a_line_or_part_of_its_name() {
+        // `reference-subsetting` between two usage nodes; and where what
+        // is referenced has no box, the `UsageDeclaration` of the name
+        // compartment is the only place left to say it
+        let source = "package Q {\n\
+             \tpart def B;\n\
+             \tpart b1 : B;\n\
+             \tpart b2 references b1;\n\
+             \tpart def X { part q references b1; }\n\
+             }\n";
+        let diagram = whole(source);
+        assert_eq!(
+            joined(&diagram)
+                .into_iter()
+                .filter(|line| line.2 == Relation::ReferenceSubsetting)
+                .collect::<Vec<_>>(),
+            [("b2", "b1", Relation::ReferenceSubsetting, None)]
+        );
+        // -- and not `q : B`, a typing `q` never declared
+        assert_eq!(names(&internal(source, "X")), ["q references b1"]);
+    }
+
+    #[test]
+    fn a_name_compartment_is_the_identification_and_the_aliases() {
+        // `definition-name-with-alias = DefinitionDeclaration ('«alias»'
+        // QualifiedName (',' QualifiedName)*)?` -- Table 4 writes `«part
+        // def» <PD2> PartDef2` and `«alias» P::PartDefAlias1`, and Table 7
+        // keeps the quotes of a name that needs them
+        let diagram = whole(
+            "package P {\n\
+             \tpart def Car;\n\
+             \tpart def <QD2> 'Q D2';\n\
+             \tpart <sn> named : Car;\n\
+             \tpart 'quoted name' : 'Q D2';\n\
+             \talias Auto for Car;\n\
+             \talias 'Motor Car' for Car;\n\
+             }\n",
+        );
+        assert_eq!(
+            names(&diagram),
+            [
+                "Car \u{ab}alias\u{bb} P::Auto, P::'Motor Car'",
+                "<QD2> 'Q D2'",
+                "<sn> named",
+                "'quoted name'"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_says_its_locale_and_a_package_its_doc() {
+        // `comment-with-keyword = '«comment»' Identification ('locale'
+        // STRING_VALUE)? text-block`, and `documentation-node` for what a
+        // package -- a frame with no compartments -- documents of itself
+        let diagram = whole(
+            "package W {\n\
+             \tdoc /* All of it. */\n\
+             \tpart def A { comment locale \"fr_BE\" /* une pipe */ }\n\
+             }\n",
+        );
+        let notes: Vec<(&str, &str, Vec<String>)> = diagram
+            .nodes
+            .iter()
+            .filter(|node| node.shape == Shape::Note)
+            .map(|node| {
+                (
+                    node.keyword.as_str(),
+                    node.name.as_str(),
+                    lines(node).map(Feature::label).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                ("comment", "locale \"fr_BE\"", vec!["une pipe".to_string()]),
+                ("doc", "All of it.", Vec::new()),
+            ]
+        );
+        // the doc is inside the package's frame, joined to nothing
+        assert_eq!(diagram.groups[0].nodes, [0, 1, 2]);
+        assert_eq!(diagram.edges.len(), 1);
+    }
+
+    #[test]
+    fn an_extension_keyword_is_written_in_the_name_compartment() {
+        // `'«' DefinitionPrefix 'part' 'def' '»'` with `DefinitionPrefix =
+        // BasicDefinitionPrefix? DefinitionExtensionKeyword*` -- and only
+        // for metadata that is semantic, as the note under
+        // `extended-def-name-compartment` has it
+        // (`SemanticMetadata` is the library's, so this is read with it)
+        let mut ws = sysml_semantics::Workspace::new();
+        ws.load_dir(&sysml_corpus::library()).unwrap();
+        ws.add_file(
+            "test.sysml",
+            "metadata def Sem :> Metaobjects::SemanticMetadata;\n\
+             metadata def Plain;\n\
+             #Sem abstract part def Tagged;\n\
+             #Plain part def Marked;\n\
+             #Sem part tg;\n",
+        );
+        ws.resolve_all();
+        let root = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == "Tagged")
+            .and_then(|(id, _)| ws.model().owner(id))
+            .expect("declared at the top of the file");
+        let diagram = definition_diagram(ws.model(), &[root]);
+        let keyword = |name: &str| the_box(&diagram, name).keyword.as_str();
+        assert_eq!(keyword("Tagged"), "abstract #Sem part def");
+        assert_eq!(keyword("Marked"), "part def");
+        assert_eq!(keyword("tg"), "#Sem part");
+    }
+
+    #[test]
+    fn a_connection_that_declares_something_says_so_on_its_line() {
+        // `connection-label = UsageDeclaration`, which Table 11 writes
+        // `«connection» connection1 : ConnectionDef1`
+        let diagram = internal(
+            "part def A;\n\
+             connection def Pipe { end part src : A; end part dst : A; }\n\
+             part def Sys {\n\
+             \tpart a1 : A; part a2 : A; part a3 : A;\n\
+             \tconnection pipe1 : Pipe connect a1 to a2;\n\
+             \tconnection : Pipe connect a2 to a3;\n\
+             \tconnect a1 to a3;\n\
+             }\n",
+            "Sys",
+        );
+        let labels: Vec<Option<&str>> = diagram.edges.iter().map(|e| e.label.as_deref()).collect();
+        assert_eq!(
+            labels,
+            [
+                Some("\u{ab}connection\u{bb} pipe1 : Pipe"),
+                Some("\u{ab}connection\u{bb} : Pipe"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_usage_of_any_kind_in_a_package_is_a_node() {
+        // `usage-node =| attribute | enumeration | occurrence | item |
+        // port-usage | ...` (Tables 5, 7, 8 and 10 show each as a node)
+        let diagram = whole(
+            "package U {\n\
+             \tattribute def AD; item def ID; port def PD; occurrence def OD;\n\
+             \tenum def ED { enum red; }\n\
+             \tattribute at1 : AD { attribute inner = 1; }\n\
+             \titem it1 : ID;\n\
+             \tport po1 : PD;\n\
+             \toccurrence oc1 : OD;\n\
+             \tenum en1 : ED;\n\
+             \tconstraint c1;\n\
+             }\n",
+        );
+        let usages: Vec<(&str, &str, bool)> = diagram
+            .nodes
+            .iter()
+            .filter(|node| node.rounded)
+            .map(|node| (node.keyword.as_str(), node.name.as_str(), node.dashed))
+            .collect();
+        assert_eq!(
+            usages,
+            [
+                ("attribute", "at1", false),
+                ("item", "it1", false),
+                ("port", "po1", false),
+                ("occurrence", "oc1", false),
+                ("enum", "en1", false),
+                ("constraint", "c1", false),
+            ]
+        );
+        assert_eq!(
+            held(the_box(&diagram, "at1")),
+            [("attributes", "inner = 1".to_string())]
+        );
+    }
+
+    #[test]
+    fn what_joins_two_usage_nodes_is_drawn_in_the_general_view() {
+        // `general-view =| interconnection-view`, whose elements are
+        // `connection`, `binding-connection`, `flow` and the rest, and
+        // `general-relationship =| allocate-relationship` (Table 13:
+        // `«part» part1 --«allocate»--> «part» part2`)
+        let diagram = whole(
+            "package X {\n\
+             \tpart def P1; connection def CD { end part a : P1; end part b : P1; }\n\
+             \titem def Fuel;\n\
+             \tpart pa : P1; part pb : P1;\n\
+             \tconnection cn1 : CD connect pa to pb;\n\
+             \tallocate pa to pb;\n\
+             \tbind pa = pb;\n\
+             \tflow fl1 of Fuel from pa to pb;\n\
+             }\n",
+        );
+        assert_eq!(
+            joined(&diagram)
+                .into_iter()
+                .filter(|line| line.2 != Relation::Definition && line.0 == "pa")
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "pa",
+                    "pb",
+                    Relation::Connection,
+                    Some("\u{ab}connection\u{bb} cn1 : CD")
+                ),
+                (
+                    "pa",
+                    "pb",
+                    Relation::Allocation,
+                    Some("\u{ab}allocate\u{bb}")
+                ),
+                ("pa", "pb", Relation::Binding, Some("=")),
+                ("pa", "pb", Relation::Flow, Some("fl1 of Fuel")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_diamond_ends_on_the_feature_and_never_on_what_types_it() {
+        // `composite-feature-membership` and `noncomposite-feature-
+        // membership` are `&type-node` <>-- `&usage-node` (Table 4:
+        // `«part def» PartDef1` to `«part» part2 : Part2`), and
+        // `portion-relationship` an occurrence node to a
+        // `timeslice-or-snapshot-node`. What defines the usage is joined
+        // to it by the line that says so.
+        let diagram = whole(
+            "part def A { part x : B[2]; ref part r : B; attribute k; part own { attribute z; } }\n\
+             part def B;\n\
+             occurrence def Flight { snapshot sp : B; }\n",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("A", "x[2]", Relation::Composition, None),
+                ("x[2]", "B", Relation::Definition, None),
+                ("A", "r", Relation::Reference, None),
+                ("r", "B", Relation::Definition, None),
+                ("A", "own", Relation::Composition, None),
+                ("Flight", "sp", Relation::Portion, None),
+                ("sp", "B", Relation::Definition, None),
+            ]
+        );
+        // a feature with a box is not listed in its owner's as well, and
+        // one with nothing to be joined to or to hold stays a line
+        assert_eq!(
+            held(the_box(&diagram, "A")),
+            [("attributes", "k".to_string())]
+        );
+        assert_eq!(
+            held(the_box(&diagram, "own")),
+            [("attributes", "z".to_string())]
+        );
+        assert!(the_box(&diagram, "r").dashed);
+        assert_eq!(the_box(&diagram, "sp").keyword, "snapshot");
+    }
+
+    #[test]
+    fn a_feature_drawn_as_a_node_keeps_what_its_line_said() {
+        // `usage-name-with-alias` is the `UsageDeclaration`, under a
+        // keyword that takes the `UsagePrefix`
+        let diagram = whole(
+            "attribute def Real; item def Fuel;\n\
+             part def T {\n\
+             \tderived attribute d : Real;\n\
+             \tconstant attribute c : Real = 1.0;\n\
+             \tin item supply : Fuel;\n\
+             \tabstract item <s> spare : Fuel[*] ordered;\n\
+             }\n",
+        );
+        let said: Vec<(&str, &str)> = diagram
+            .nodes
+            .iter()
+            .filter(|node| node.rounded)
+            .map(|node| (node.keyword.as_str(), node.name.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("derived attribute", "d"),
+                ("constant attribute", "c = 1.0"),
+                ("in item", "supply"),
+                ("abstract item", "<s> spare[*] ordered"),
+            ]
+        );
+    }
+
+    /// What each import under the root resolved to, as whoever resolved
+    /// the model hands it to the drawing.
+    fn importing(source: &str) -> Diagram {
+        let mut ws = resolved(source);
+        let imports: Vec<ElementId> = ws
+            .model()
+            .descendants(ws.root())
+            .into_iter()
+            .filter(|&id| ws.model().kind(id).is_a(ElementKind::Import))
+            .collect();
+        let reached: HashMap<ElementId, ElementId> = imports
+            .into_iter()
+            .filter_map(|id| Some((id, ws.import_of(id)?)))
+            .collect();
+        definition_diagram_with_imports(ws.model(), &[ws.root()], &reached)
+    }
+
+    #[test]
+    fn an_import_and_an_expose_are_dashed_arrows_between_namespaces() {
+        // `import`, `top-level-import` and `recursive-import`: `'«'
+        // VisibilityIndicator? 'import' '»'`, `'»*'` and `'»**'` on a
+        // dashed arrow from `&namespace-node` to `&namespace-node`; and
+        // `expose-r`, `toplevel-expose-r`, `recursive-expose-r` from
+        // `&view` to `&element`. A package is the namespace drawn as a
+        // frame, so the line stops on the frame.
+        let diagram = importing(
+            "package Lib { part def L1; package Deep { part def D1; } }\n\
+             package User {\n\
+             \tpublic import Lib::*;\n\
+             \tprivate import Lib::L1;\n\
+             \tprivate import Lib::Deep::**;\n\
+             \tprivate import ScalarValues::*;\n\
+             \tpart def U1 { protected import Lib::Deep::D1; }\n\
+             \tview v { expose Lib::*; expose User::U1; expose Lib::Deep::**; }\n\
+             }\n",
+        );
+        let frames: Vec<&str> = diagram.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(frames, ["Lib", "Deep", "User"]);
+        // each end as the frame it stops on, or the box
+        let end = |node: usize, frame: Option<usize>| match frame {
+            Some(frame) => format!("[{}]", diagram.groups[frame].name),
+            None => diagram.nodes[node].name.clone(),
+        };
+        let drawn: Vec<(String, String, Relation, &str)> = diagram
+            .edges
+            .iter()
+            .filter(|edge| matches!(edge.relation, Relation::Import | Relation::Expose))
+            .map(|edge| {
+                (
+                    end(edge.from, edge.frames.0),
+                    end(edge.to, edge.frames.1),
+                    edge.relation,
+                    edge.label.as_deref().unwrap(),
+                )
+            })
+            .collect();
+        let line = |from: &str, to: &str, relation, label: &'static str| {
+            (from.to_string(), to.to_string(), relation, label)
+        };
+        assert_eq!(
+            drawn,
+            [
+                line(
+                    "[User]",
+                    "[Lib]",
+                    Relation::Import,
+                    "\u{ab}public import\u{bb}*"
+                ),
+                line(
+                    "[User]",
+                    "L1",
+                    Relation::Import,
+                    "\u{ab}private import\u{bb}"
+                ),
+                line(
+                    "[User]",
+                    "[Deep]",
+                    Relation::Import,
+                    "\u{ab}private import\u{bb}**"
+                ),
+                // (the standard library has no frame to stop on)
+                line("U1", "D1", Relation::Import, "\u{ab}protected import\u{bb}"),
+                line("v", "[Lib]", Relation::Expose, "\u{ab}expose\u{bb}*"),
+                line("v", "U1", Relation::Expose, "\u{ab}expose\u{bb}"),
+                line("v", "[Deep]", Relation::Expose, "\u{ab}expose\u{bb}**"),
+            ]
+        );
+        // an end on a frame still names a box inside it
+        for edge in &diagram.edges {
+            for (node, frame) in [(edge.from, edge.frames.0), (edge.to, edge.frames.1)] {
+                assert!(node < diagram.nodes.len());
+                if let Some(frame) = frame {
+                    assert!(frame < diagram.groups.len());
+                }
+            }
+        }
+        // nobody told the drawing what the imports reach: none is drawn
+        let ws = resolved(
+            "package Lib { part def L1; }\npackage U { private import Lib::*; part def X; }\n",
+        );
+        let untold = definition_diagram(ws.model(), &[ws.root()]);
+        assert!(untold.edges.is_empty(), "{:?}", untold.edges);
+    }
+
+    #[test]
+    fn what_a_connection_end_says_of_itself_is_written_at_that_end() {
+        // `connection-graphical`: `rolename`, `multiplicity` and
+        // `c-adornment` at each `&connection-end`, with `rolename =
+        // Identification?` the end's own name. Apart from the feature of
+        // the box the line lands on, which is what `ends` names.
+        let diagram = internal(
+            "part def A { port pa; }\npart def Pipe;\n\
+             part def Sys {\n\
+             \tpart a1 : A; part a2 : A; part a3 : A;\n\
+             \tconnection pipe1 : Pipe connect [1] src ::> a1 to [0..*] dst ::> a2;\n\
+             \tconnect a2.pa to [2] a3.pa;\n\
+             \tconnect a1 to a3;\n\
+             }\n",
+            "Sys",
+        );
+        let said: Vec<_> = diagram
+            .edges
+            .iter()
+            .map(|edge| (edge.roles.clone(), edge.ends.clone()))
+            .collect();
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(
+            said,
+            [
+                ((some("src [1]"), some("dst [0..*]")), (None, None)),
+                ((None, some("[2]")), (some("pa"), some("pa"))),
+                ((None, None), (None, None)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_state_action_written_in_place_is_a_node_of_the_state_view() {
+        // `state-transition-node =| entry-action | do-action | exit-action`,
+        // each `entry-action-name-comp = '«' 'entry' OccurrenceUsagePrefix
+        // 'action' '»' usage-name-with-alias` over a `state-subaction-body`
+        // that may be the `state-subaction-declaration` alone: the
+        // assignment or the send written after the word
+        let diagram = internal(
+            "item def S; action monitor;\n\
+             state def M {\n\
+             \tattribute code : ScalarValues::Integer; port cp;\n\
+             \tentry assign code := 1;\n\
+             \tthen s1;\n\
+             \tdo send S() via cp;\n\
+             \texit monitor;\n\
+             \tstate s1;\n\
+             }\n",
+            "M",
+        );
+        let nodes: Vec<(&str, &str)> = diagram
+            .nodes
+            .iter()
+            .map(|node| (node.keyword.as_str(), node.name.as_str()))
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("entry action", "assign code := 1"),
+                ("do action", "send S() via cp"),
+                ("exit action", "monitor"),
+                ("state", "s1"),
+            ]
+        );
+        // and the succession out of the entry action leaves its node
+        assert_eq!(
+            joined(&diagram),
+            [("assign code := 1", "s1", Relation::StateSuccession, None)]
+        );
+        // a bare `entry;` is still the dot
+        let bare = internal("state def N { entry; then s; state s; }\n", "N");
+        assert!(bare.nodes.iter().any(|node| node.shape == Shape::Initial));
+        assert_eq!(bare.nodes.len(), 2);
+    }
+
+    #[test]
+    fn several_thens_after_one_step_all_leave_that_step() {
+        // SysML 7.17.4: "the source of a succession represented using the
+        // then shorthand is actually determined as the nearest occurrence
+        // lexically previous to the then, skipping over any intervening
+        // non-occurrence usages ... Since a succession is not an
+        // occurrence usage, this allows several then successions to be
+        // placed in a sequence after a common source action usage" -- its
+        // own example is `fork fork1; then action1; then action2;`, "the
+        // two successions following fork1 both have fork1 as their
+        // source". A `then` that names a step declared elsewhere does not
+        // become the place the next one leaves from.
+        let after_a_step = internal(
+            "action def Flow { action a1; action a2; action s; then a1; then a2; }\n",
+            "Flow",
+        );
+        assert_eq!(
+            joined(&after_a_step),
+            [
+                ("s", "a1", Relation::Succession, None),
+                ("s", "a2", Relation::Succession, None),
+            ]
+        );
+        let after_a_fork = internal(
+            "action def Forked { action s; then fork fork1; then a1; then a2; \
+             action a1; action a2; }\n",
+            "Forked",
+        );
+        assert_eq!(
+            joined(&after_a_fork),
+            [
+                ("s", "fork1", Relation::Succession, None),
+                ("fork1", "a1", Relation::Succession, None),
+                ("fork1", "a2", Relation::Succession, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_objective_with_no_name_says_what_its_body_says() {
+        // `objective-compartment-element = comp-prefix? MemberPrefix
+        // ConstraintUsageDeclaration RequirementBody`; the standard's own
+        // compartments (Tables 23 and 25) read `doc This is the objective
+        // description.` and `require requirement1` under `objective`
+        let diagram = whole(
+            "requirement def R1;\n\
+             verification def VC {\n\
+             \tobjective { doc /* Check it. */ verify r; }\n\
+             \trequirement r : R1;\n\
+             }\n\
+             use case def U { objective { doc /* The user is served. */ } }\n\
+             use case def Named { objective served { doc /* Kept. */ } }\n",
+        );
+        let objective = |name: &str| -> Vec<String> {
+            held(the_box(&diagram, name))
+                .into_iter()
+                .filter(|(compartment, _)| *compartment == "objective")
+                .map(|(_, line)| line)
+                .collect()
+        };
+        assert_eq!(objective("VC"), ["doc Check it.", "verify r"]);
+        assert_eq!(objective("U"), ["doc The user is served."]);
+        assert_eq!(objective("Named"), ["served"]);
+    }
+
+    #[test]
+    fn what_an_internal_view_inherits_is_marked_at_its_top_level_too() {
+        // `usage-name-with-alias = '^'? UsageDeclaration ...`, Table 4's
+        // "Inherited Usage" `«part» ^part1 : PartDef1`: the nodes of the
+        // view itself, as the boxes nested in them already were
+        let source = "part def Tank { part pump; }\n\
+             part def BigTank :> Tank { part extra; }\n\
+             part def Sys { part tank : BigTank { part own; } }\n";
+        assert_eq!(names(&internal(source, "Tank")), ["pump"]);
+        assert_eq!(names(&internal(source, "BigTank")), ["extra", "^pump"]);
+        assert_eq!(names(&internal(source, "tank")), ["own", "^extra", "^pump"]);
+    }
+
+    #[test]
+    fn a_transition_is_not_labelled_with_its_name() {
+        // `transition-label = trigger-expression '/' ActionUsage` is all
+        // the `transition` figure writes on the line, and neither it nor
+        // Table 17 has a place for the transition's own name
+        let diagram = internal(
+            "item def S;\n\
+             state def Tr { state a; state b;\n\
+             \ttransition t first a then b;\n\
+             \ttransition t2 first b accept S then a;\n\
+             }\n",
+            "Tr",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("a", "b", Relation::Transition, None),
+                ("b", "a", Relation::Transition, Some("S")),
             ]
         );
     }

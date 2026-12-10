@@ -4,7 +4,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use sysml_cli::textual::{write_with, Written};
-use sysml_model::ElementId;
 
 fn written(text: &str, kept_text: bool) -> Written {
     written_after(text, kept_text, |_| {})
@@ -16,13 +15,9 @@ fn written_after(text: &str, kept_text: bool, change: impl FnOnce(&mut Vec<Value
     let mut ws = sysml_semantics::Workspace::new();
     ws.add_file("model.sysml", text);
     ws.resolve_all();
-    let mut extras = sysml_interchange::Extras::default();
-    let ids: Vec<ElementId> = ws.model().ids().collect();
-    for id in ids {
-        if let Some(target) = ws.imported_alias(id).or_else(|| ws.import_of(id)) {
-            extras.import_targets.insert(id, target);
-        }
-    }
+    // what the resolver knows, as `sysml export` gathers it: what each
+    // import imports, and the order the text ran in
+    let extras = sysml_cli::exchange::extras(&mut ws, |_| false);
     let document = sysml_interchange::to_json_with(ws.model(), &extras);
     let mut objects: Vec<Value> = serde_json::from_value(document).unwrap();
     change(&mut objects);
@@ -156,7 +151,13 @@ fn declarations_are_written_back_as_they_were_declared_in_both_modes() {
         said(&w, "part z [*];");
         said(&w, "part w [3];");
         said(&w, "part x [2..4];");
-        said(&w, "attribute f = (items).n;");
+        // `(items).n` and `items.n` are one tree -- a chain from the
+        // reference to `items` -- so where the text was not kept the
+        // parentheses, which built nothing, are not written back
+        match kept {
+            true => said(&w, "attribute f = (items).n;"),
+            false => said(&w, "attribute f = items.n;"),
+        }
         said(&w, "metadata Safety about car;");
         said(&w, "attribute s = new Car();");
         said(&w, "attribute t = Car.metadata;");

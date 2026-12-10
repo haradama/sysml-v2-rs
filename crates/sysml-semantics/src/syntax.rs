@@ -76,6 +76,27 @@ pub(crate) fn binds_an_end(node: &SyntaxNode) -> bool {
         .any(|it| matches!(it.kind(), SyntaxKind::BINDING_KW | SyntaxKind::BIND_KW))
 }
 
+/// The name a `bind` gives its second end, where it declares one:
+/// `bind a = y ::> b;`.
+///
+/// `ConnectorEnd = ... ( declaredName = NAME REFERENCES )?
+/// ownedRelationship += OwnedReferenceSubsetting`, on either side of the
+/// `=`. Before it the parser makes a declaration of the end; after it the
+/// name stands where a value is written and what it refers to beside the
+/// clause, so the name is a name being given and not one to look up.
+pub(crate) fn end_named_after_eq(node: &SyntaxNode) -> Option<SyntaxNode> {
+    let value = node
+        .children()
+        .find(|it| it.kind() == SyntaxKind::VALUE)
+        .filter(|_| node.kind() == SyntaxKind::CONNECTOR_STMT)?;
+    value
+        .next_sibling()
+        .filter(|next| next.kind() == SyntaxKind::REFERENCES)?;
+    value
+        .children()
+        .find(|it| it.kind() == SyntaxKind::NAME_REF)
+}
+
 /// The two ends a `binding` binds.
 ///
 /// SysML writes `binding [1] bind [0..*] base.edges = [0..*] be;` and
@@ -443,12 +464,14 @@ fn parts_written(node: &SyntaxNode, of_payload: bool) -> Vec<(SyntaxKind, Vec<Ta
                 // standard makes a relationship of its own of it: a
                 // cross subsetting says which feature of the other end
                 // this one is reached across.
-                let crosses = part
-                    .children_with_tokens()
-                    .filter_map(|it| it.into_token())
-                    .map(|it| it.kind())
-                    .find(|it| !it.is_trivia())
-                    == Some(SyntaxKind::CROSSES_KW);
+                // ... under either spelling: `CROSSES = '=>' | 'crosses'`
+                let crosses = matches!(
+                    part.children_with_tokens()
+                        .filter_map(|it| it.into_token())
+                        .map(|it| it.kind())
+                        .find(|it| !it.is_trivia()),
+                    Some(SyntaxKind::CROSSES_KW | SyntaxKind::FAT_ARROW)
+                );
                 match crosses {
                     true => Some((SyntaxKind::CROSSES_KW, part)),
                     false => Some((part.kind(), part)),
@@ -561,10 +584,15 @@ pub(crate) fn adapter_target(node: &SyntaxNode) -> Option<SyntaxNode> {
     if node.kind() != SyntaxKind::USAGE {
         return None;
     }
+    // ... after whatever prefix it carries: `ref perform z;` and
+    // `abstract assert c;` name what they adapt as the bare forms do
+    // (`PerformActionUsage = OccurrenceUsagePrefix 'perform' ...`)
     let leads_with_adapter = node
         .children_with_tokens()
         .filter_map(|e| e.into_token())
-        .find(|t| !t.kind().is_trivia())
+        .find(|t| {
+            !t.kind().is_trivia() && !t.kind().is_visibility_kw() && !is_statement_prefix(t.kind())
+        })
         .is_some_and(|t| {
             matches!(
                 t.kind(),
@@ -694,10 +722,20 @@ pub(crate) fn expected_kind(
 ///
 /// `part p4 :> p4;` says the feature is the one its type already
 /// declares, and the language reads it that way even where the type
-/// declares no such thing. Nothing else can mean that: `part v : v;`
-/// would make a feature its own type and `part def C :> C;` a
-/// definition its own supertype -- loops that say nothing, and that
-/// every reader of the model would have to know to stop at.
+/// declares no such thing. Nothing else that specializes can mean
+/// that: `part v : v;` would make a feature its own type and `part def C
+/// :> C;` a definition its own supertype -- loops that say nothing, that
+/// every reader of the model would have to know to stop at, and that
+/// the pilot implementation does not resolve either.
+///
+/// Four clauses are not specializations, and of those the
+/// specification says outright that naming oneself is a mistake of its
+/// own: `validateTypeUnioningTypesNotSelf`, "a Type cannot be one of
+/// its own unioningTypes", and the same of `intersectingType`,
+/// `differencingType` and `chainingFeature`. A constraint about what a
+/// name resolved to can only be asked where it resolved: reported as
+/// naming nothing, `class U unions U, C;` was told it had misspelt
+/// something, and no constraint was run at all.
 pub(crate) fn may_name_itself(part: SyntaxKind, is_definition: bool) -> bool {
     match part {
         // `end cart : ShoppingCart crosses cart::product_account.inCart`
@@ -706,6 +744,10 @@ pub(crate) fn may_name_itself(part: SyntaxKind, is_definition: bool) -> bool {
         // the very name being declared
         SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW => !is_definition,
         SyntaxKind::REFERENCES => true,
+        SyntaxKind::UNIONS_KW
+        | SyntaxKind::INTERSECTS_KW
+        | SyntaxKind::DIFFERENCES_KW
+        | SyntaxKind::CHAINS_KW => true,
         // A redefined feature is looked up in the supertypes of the
         // owning type, not in the owning type itself: "the local
         // namespace of the owning type of the redefining feature is not
@@ -1095,4 +1137,10 @@ pub(crate) fn name_segments(qname: &SyntaxNode) -> Vec<String> {
             sysml_syntax::unquote(t.text())
         })
         .collect()
+}
+
+/// A prefix keyword a statement may carry before the word it begins
+/// with, `VARIANT_KW` aside: that one is itself such a word.
+fn is_statement_prefix(kind: SyntaxKind) -> bool {
+    kind.is_modifier_kw() && kind != SyntaxKind::VARIANT_KW
 }

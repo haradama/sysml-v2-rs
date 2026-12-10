@@ -157,7 +157,7 @@ fn swimlanes(diagram: &Diagram, sizes: &[(f64, f64)], style: &Style) -> Layout {
         };
 
     // then the columns, attached to each other and aligned top and bottom
-    let heading = 2.0 * style.padding + style.line_height;
+    let heading = lane_head(style) + style.line_height;
     let tallest = diagram
         .lanes
         .iter()
@@ -175,7 +175,7 @@ fn swimlanes(diagram: &Diagram, sizes: &[(f64, f64)], style: &Style) -> Layout {
             .nodes
             .iter()
             .map(|&at| sizes[at].0)
-            .fold(style.name_width(&lane.name), f64::max)
+            .fold(lane_heading_width(&lane.name, style), f64::max)
             + 2.0 * style.padding;
         let mut down = top + heading + style.padding;
         for &at in &lane.nodes {
@@ -201,6 +201,29 @@ fn swimlanes(diagram: &Diagram, sizes: &[(f64, f64)], style: &Style) -> Layout {
         lanes: columns,
         packages: Vec::new(),
     }
+}
+
+/// The keyword a swimlane is headed with, over the performer: the
+/// standard's own swimlanes (Table 16, perform actions swimlanes) set
+/// `«performer»` on one line and `part0.part1` on the next, as a name
+/// compartment does, and `perform actions` under the rule.
+pub(crate) const LANE_KEYWORD: &str = "\u{ab}performer\u{bb}";
+
+/// The compartment a swimlane holds its nodes in.
+pub(crate) const LANE_COMPARTMENT: &str = "perform actions";
+
+/// How far below the top of a swimlane the rule under its heading is
+/// drawn: the keyword and the name, padded as a name compartment is.
+pub(crate) fn lane_head(style: &Style) -> f64 {
+    2.0 * style.padding + 2.0 * style.line_height
+}
+
+/// The widest of the three lines a swimlane is headed with.
+fn lane_heading_width(performer: &str, style: &Style) -> f64 {
+    style
+        .name_width(performer)
+        .max(style.text_width(LANE_KEYWORD))
+        .max(style.text_width(LANE_COMPARTMENT))
 }
 
 /// Width and height of one box: wide enough for its longest line, tall

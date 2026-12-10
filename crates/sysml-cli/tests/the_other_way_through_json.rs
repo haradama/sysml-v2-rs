@@ -52,11 +52,10 @@ fn aside(at: &Path) -> PathBuf {
 
 /// The document the four tests below share, written once.
 ///
-/// Every one of them needs the library carried -- `import` refuses a
-/// document that points outside itself, which is what the test below is
-/// about -- and the library is all but the whole of the document. So they
-/// ask the same model of it: two part definitions, one specializing the
-/// other, and an `Engine` for the drawing to show.
+/// Every one of them is asked of a document that carries the library, and
+/// the library is all but the whole of it. So they ask the same model of
+/// it: two part definitions, one specializing the other, and an `Engine`
+/// for the drawing to show.
 ///
 /// Writing it and reading it are cheap enough that the four may run at
 /// once, as the harness would have them. That holds only while the
@@ -75,9 +74,8 @@ fn whole_document() -> PathBuf {
 
 /// A model, and the document `export` writes for it.
 ///
-/// `--include-library` because a document without it names the library
-/// elements its definitions specialize and does not carry them; the test
-/// below is about exactly that.
+/// `--include-library`, so that the document stands on its own and the
+/// counts below are of all of it.
 fn exported(name: &str, model: &str) -> PathBuf {
     let source = written(&format!("{name}.sysml"), model);
     let json = dir().join(format!("{name}.json"));
@@ -187,16 +185,17 @@ fn it_is_painted_the_way_the_rest_of_the_tool_paints() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("chartreuse"));
 }
 
-/// A document that is part of a model rather than one whole.
+/// A document that refers to the library and does not carry it.
 ///
 /// Every definition implicitly specializes something in the library, so
-/// `export` without `--include-library` writes a reference to an element
-/// the document does not carry -- which is also the shape a model server
-/// returns for one page of elements. The refusal says which element and
-/// what writes a document that stands on its own, because an unexplained
-/// UUID is the one thing a reader here cannot act on.
+/// `export` without `--include-library` writes references to elements the
+/// document does not carry. They are elements of the standard libraries,
+/// under the `@id`s KerML 9.1 makes normative, and the libraries are the
+/// projects every model uses (10.3): the copy this tool holds says what
+/// each one is, so what `export` writes by default `import` reads -- and
+/// says how much of it was a reference out.
 #[test]
-fn a_document_that_points_outside_itself_is_refused_in_words() {
+fn a_document_that_refers_to_the_library_is_read_against_it() {
     let source = written("partial.sysml", "package P {\n  part def A;\n}\n");
     let json = dir().join("partial.json");
     assert!(sysml(&[
@@ -208,19 +207,68 @@ fn a_document_that_points_outside_itself_is_refused_in_words() {
     .status
     .success());
 
-    let out = sysml(&["import", json.to_str().unwrap()]);
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("does not carry it"), "{said}");
-    assert!(said.contains("--include-library"), "{said}");
+    let out = sysml(&["--format", "json", "import", json.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["ok"], true);
+    assert_eq!(said["roots"], 1);
+    assert_eq!(said["counts"]["PartDefinition"], 1);
+    // `Parts::Part`, which `A` specializes without saying so, and nothing
+    // of it counted as the document's
+    assert_eq!(said["library_references"], 1, "{said}");
+    assert_eq!(said["elements"], 4, "{said}");
 
-    let json_out = sysml(&["--format", "json", "import", json.to_str().unwrap()]);
-    let said: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
-    assert_eq!(said["ok"], false);
-    assert!(said["unreadable"][0]["error"]
-        .as_str()
-        .unwrap()
-        .contains("--include-library"));
+    // without a library to ask, the reference is to nothing, and is
+    // refused by its id
+    let bare = sysml(&["--no-library", "import", json.to_str().unwrap()]);
+    assert!(!bare.status.success());
+    let said = String::from_utf8_lossy(&bare.stderr);
+    assert!(said.contains("does not carry it"), "{said}");
+}
+
+/// A document from another tool names library elements by the same
+/// `@id`s: this one is `datatype ScalarValue specializes Base::DataValue`
+/// with the UUIDs the official serialization of the library carries.
+#[test]
+fn a_document_naming_the_library_by_its_normative_ids_is_read() {
+    let document = serde_json::json!([
+        { "@type": "Namespace", "@id": "e9156599-be3d-508e-9c80-1cfb1b417ed9",
+          "ownedRelationship": [{ "@id": "1cecd337-acef-524c-847a-1f3e7a2e65e9" }] },
+        { "@type": "OwningMembership", "@id": "1cecd337-acef-524c-847a-1f3e7a2e65e9",
+          "ownedRelatedElement": [{ "@id": "40bb440c-5036-58e1-8675-5afccb8b8f1d" }] },
+        { "@type": "LibraryPackage", "@id": "40bb440c-5036-58e1-8675-5afccb8b8f1d",
+          "declaredName": "Mine", "ownedRelationship": [{ "@id": "6dd9c745-d7a8-5a13-95cd-6699db79d69d" }] },
+        { "@type": "OwningMembership", "@id": "6dd9c745-d7a8-5a13-95cd-6699db79d69d",
+          "ownedRelatedElement": [{ "@id": "02bb7571-101a-5e2f-8d15-d5d58dd03ea1" }] },
+        { "@type": "DataType", "@id": "02bb7571-101a-5e2f-8d15-d5d58dd03ea1",
+          "declaredName": "ScalarValue", "isAbstract": true,
+          "ownedRelationship": [{ "@id": "6be1bf8f-1922-523c-8c81-e95522d99285" }] },
+        { "@type": "Subclassification", "@id": "6be1bf8f-1922-523c-8c81-e95522d99285",
+          "subclassifier": { "@id": "02bb7571-101a-5e2f-8d15-d5d58dd03ea1" },
+          "superclassifier": { "@id": "eeef8c48-5018-5f4f-b1d7-a199b05d86ed" } },
+    ]);
+    let json = written("foreign.json", &document.to_string());
+    let text = dir().join("foreign.kerml");
+    let out = sysml(&[
+        "import",
+        json.to_str().unwrap(),
+        "-o",
+        text.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let notation = std::fs::read_to_string(&text).unwrap();
+    assert!(
+        notation.contains("abstract datatype ScalarValue :> Base::DataValue;"),
+        "{notation}"
+    );
 }
 
 /// The two ways a file fails before any of it is a model: it is not

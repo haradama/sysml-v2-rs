@@ -116,11 +116,18 @@ fn export_writes_interchange_json() {
 #[test]
 fn export_resolves_and_marks_the_library() {
     let dir = temp_dir("export-library");
-    let lib = write(&dir, "lib.sysml", "package L {\n\tpart def Base;\n}\n");
+    // a library is a library package: `isLibraryElement =
+    // libraryNamespace() <> null`, and what makes a namespace one is the
+    // word, not the flag it was loaded with
+    let lib = write(
+        &dir,
+        "lib.sysml",
+        "library package L {\n\tpart def Base;\n}\npackage Beside {\n\tpart def Plain;\n}\n",
+    );
     let model = write(
         &dir,
         "model.sysml",
-        "package M {\n\timport L::*;\n\tpart def Car :> Base;\n}\n",
+        "package M {\n\tprivate import L::*;\n\tpart def Car :> Base;\n}\n",
     );
     // `--library` here names a library of this test's own making, and
     // what is asserted below is which elements it marked -- so the real
@@ -145,7 +152,16 @@ fn export_resolves_and_marks_the_library() {
     };
     // the library came along, marked as what it is
     assert_eq!(of("Base")["isLibraryElement"], true);
+    assert_eq!(of("Plain")["isLibraryElement"], false);
     assert_eq!(of("Car")["isLibraryElement"], false);
+    // each file is a root namespace of its own, owning what it declared
+    let roots: Vec<&serde_json::Value> = objects
+        .iter()
+        .filter(|object| object["@type"] == "Namespace")
+        .collect();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(roots[0]["ownedMember"][0]["@id"], of("M")["@id"]);
+    assert_eq!(roots[1]["ownedMember"].as_array().unwrap().len(), 2);
     // resolution ran: the specialization is reified and derived from
     let car = of("Car");
     assert_eq!(car["ownedSubclassification"].as_array().unwrap().len(), 1);
@@ -768,7 +784,7 @@ fn diagram_renders_definitions_as_svg() {
     assert!(stdout.starts_with("<svg xmlns="), "{stdout}");
     assert_eq!(stdout.matches("<rect class=\"box\"").count(), 2);
     assert_eq!(stdout.matches("marker-end").count(), 1);
-    assert!(stdout.contains(">attribute power</text>"));
+    assert!(stdout.contains(">power</text>"));
 
     let svg = dir.join("out.svg");
     let out = sysml(&[
@@ -781,7 +797,7 @@ fn diagram_renders_definitions_as_svg() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "2 box(es), 1 specialization(s), 0 composition(s), 0 reference(s), 0 subsetting(s), 0 connection(s), 0 flow(s), 0 allocation(s), 0 transition(s), 0 dependency(ies) and 0 satisfaction(s)"
+            "2 box(es), 1 specialization(s), 0 composition(s), 0 reference(s), 0 subsetting(s), 0 typing(s), 0 connection(s), 0 flow(s), 0 allocation(s), 0 transition(s), 0 dependency(ies) and 0 satisfaction(s)"
         ),
         "{stderr}"
     );
@@ -808,7 +824,7 @@ fn diagram_resolves_against_a_library_without_drawing_it() {
     // on its own, `Real` does not resolve, so the feature stays untyped
     let bare = sysml(&["diagram", model.to_str().unwrap()]);
     let bare = String::from_utf8_lossy(&bare.stdout);
-    assert!(bare.contains(">attribute power</text>"), "{bare}");
+    assert!(bare.contains(">power</text>"), "{bare}");
 
     let out = sysml(&[
         "diagram",
@@ -818,10 +834,7 @@ fn diagram_resolves_against_a_library_without_drawing_it() {
     ]);
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains(">attribute power : Real</text>"),
-        "{stdout}"
-    );
+    assert!(stdout.contains(">power : Real</text>"), "{stdout}");
     // the library supplies the name but never becomes a box of its own
     assert_eq!(stdout.matches("<rect class=\"box\"").count(), 1);
 

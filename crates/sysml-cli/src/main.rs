@@ -127,8 +127,9 @@ enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Parse files, build the element model and write standard interchange
-    /// JSON to stdout (or a file)
+    /// Parse files (or the models of a `.kpar` project archive), build the
+    /// element model and write standard interchange JSON to stdout (or a
+    /// file, a directory or a `.kpar`)
     Export {
         /// Files to export
         #[arg(required = true)]
@@ -142,9 +143,16 @@ enum Command {
         /// reader to resolve
         #[arg(long)]
         include_library: bool,
-        /// Write to this file instead of stdout
+        /// Write to this file instead of stdout. Each input file is a root
+        /// namespace, written one after another; a directory or a `.kpar`
+        /// (a KerML project archive) is given a model interchange file for
+        /// each instead
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// The version a `.kpar` states of its project in `.project.json`,
+        /// which is the project's to say
+        #[arg(long, value_name = "VERSION", default_value = "0.0.0")]
+        project_version: String,
     },
     /// Format .sysml/.kerml files (prints to stdout by default)
     Fmt {
@@ -231,6 +239,11 @@ enum Command {
         /// `mono`, `contrast`) or a JSON file saying what to paint it in
         #[arg(long, value_name = "NAME|FILE", requires = "diagram")]
         skin: Option<String>,
+        /// Write it as the textual notation to this file instead of
+        /// counting it (`-` for stdout); what the notation cannot say is
+        /// marked `// not written` in the text and listed on stderr
+        #[arg(short, long, value_name = "FILE", conflicts_with = "diagram")]
+        output: Option<PathBuf>,
     },
     /// Import a Rust crate's public API as a SysML package with `@code`
     /// binding metadata, from the JSON `cargo +nightly rustdoc --
@@ -468,7 +481,15 @@ fn main() -> ExitCode {
             library,
             include_library,
             output,
-        } => export(&files, &library, output.as_deref(), bare, include_library),
+            project_version,
+        } => export(
+            &files,
+            &library,
+            output.as_deref(),
+            &project_version,
+            bare,
+            include_library,
+        ),
         Command::Fmt {
             files,
             write,
@@ -480,6 +501,7 @@ fn main() -> ExitCode {
             json,
             diagram,
             skin,
+            output,
         } => {
             let painted = match skin.as_deref().map(read_skin) {
                 Some(Ok(skin)) => skin,
@@ -489,7 +511,14 @@ fn main() -> ExitCode {
                 }
                 None => sysml_diagram::Skin::default(),
             };
-            import(&json, diagram.as_deref(), painted, format)
+            import(
+                &json,
+                diagram.as_deref(),
+                output.as_deref(),
+                painted,
+                format,
+                bare,
+            )
         }
         Command::Plan { paths, schema } => plan(&paths, format, bare, schema),
         Command::Diagram {
@@ -661,12 +690,22 @@ fn export(
     files: &[PathBuf],
     library: &[PathBuf],
     output: Option<&Path>,
+    version: &str,
     bare: bool,
     whole: bool,
 ) -> ExitCode {
     let Some((ws, extras, borrowed)) = resolved(files, library, bare, whole) else {
         return ExitCode::FAILURE;
     };
+    // "Each root namespace shall correspond with a model interchange
+    // file" (KerML 10.4.1), and several of them are a project. Asked for a
+    // project archive or a directory, that is what is written: a file for
+    // each. One file or stdout holds them one after another, each whole.
+    let apart =
+        output.filter(|path| path.extension().is_some_and(|it| it == "kpar") || path.is_dir());
+    if let Some(path) = apart {
+        return export_apart(&ws, &extras, path, version);
+    }
     // Written straight out, an element at a time. A model of the standard
     // library is large and the document of it is far larger as text;
     // built whole in between, as a `serde_json::Value`, it is larger
@@ -717,6 +756,107 @@ fn export(
     ExitCode::SUCCESS
 }
 
+/// Each root namespace as a model interchange file of its own, in a
+/// directory or in a project archive (`.kpar`, KerML 10.3).
+///
+/// A file is named for the one its root namespace was written in. The
+/// archive says which standard library projects it uses -- "every element
+/// referenced in a model interchange file in a project interchange file
+/// shall either also be contained in a model interchange file in that
+/// project interchange file, or in one of the projects referenced in the
+/// usage list" -- unless the library is written into it.
+fn export_apart(
+    ws: &sysml_semantics::Workspace,
+    extras: &sysml_interchange::Extras,
+    path: &Path,
+    version: &str,
+) -> ExitCode {
+    let mut taken = std::collections::HashSet::new();
+    let mut documents = Vec::new();
+    let mut kerml = true;
+    for (file, document) in sysml_interchange::to_json_each(ws.model(), extras) {
+        let source = Path::new(ws.file_name(file));
+        kerml &= source.extension().is_some_and(|it| it == "kerml");
+        let stem = source
+            .file_stem()
+            .map_or_else(|| "model".into(), |it| it.to_string_lossy().into_owned());
+        let mut name = format!("{stem}.json");
+        let mut again = 1;
+        while !taken.insert(name.clone()) {
+            again += 1;
+            name = format!("{stem}-{again}.json");
+        }
+        documents.push((name, document));
+    }
+    let elements: usize = documents
+        .iter()
+        .map(|(_, document)| document.as_array().map_or(0, Vec::len))
+        .sum();
+    let refused = |err: std::io::Error| {
+        eprintln!("error: cannot write {}: {err}", path.display());
+        ExitCode::FAILURE
+    };
+    if path.is_dir() {
+        for (name, document) in &documents {
+            let mut text = serde_json::to_vec_pretty(document).expect("JSON of JSON");
+            text.push(b'\n');
+            if let Err(err) = std::fs::write(path.join(name), text) {
+                return refused(err);
+            }
+        }
+    } else {
+        // the library's projects the model was resolved against, where
+        // they are not written into the archive themselves
+        let mut usage: Vec<String> = Vec::new();
+        for (file, members) in extras.documents.iter().enumerate() {
+            if !members.iter().all(|it| extras.omitted.contains(it)) || members.is_empty() {
+                continue;
+            }
+            let directory = Path::new(ws.file_name(file))
+                .parent()
+                .and_then(|it| it.file_name())
+                .map(|it| it.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some(project) = sysml_cli::kpar::library_project(&directory) {
+                if !usage.contains(&project) {
+                    usage.push(project);
+                }
+            }
+        }
+        usage.sort();
+        let name = path
+            .file_stem()
+            .map_or_else(|| "project".into(), |it| it.to_string_lossy().into_owned());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |it| it.as_secs());
+        let metamodel = match kerml && !documents.is_empty() {
+            true => "https://www.omg.org/spec/KerML/20250201",
+            false => "https://www.omg.org/spec/SysML/20250201",
+        };
+        // a version is the project's to state and not this tool's to
+        // make up: `--project-version`, and the first one there can be
+        // until it is told another
+        let archive = sysml_cli::kpar::write(
+            &name,
+            version,
+            &usage,
+            metamodel,
+            &sysml_cli::kpar::iso8601(now),
+            &documents,
+        );
+        if let Err(err) = std::fs::write(path, archive) {
+            return refused(err);
+        }
+    }
+    eprintln!(
+        "wrote {elements} element(s) in {} model interchange file(s) to {}",
+        documents.len(),
+        path.display()
+    );
+    ExitCode::SUCCESS
+}
+
 /// The model of `files`, resolved against `library`, and what only the
 /// resolver knows about it.
 ///
@@ -760,40 +900,18 @@ fn resolved(
     ws.materialize_implied();
 
     // what only the resolver knows: imported memberships, import targets,
-    // and which elements came in as library models
-    let mut extras = sysml_interchange::Extras::default();
-    let ids: Vec<_> = ws.model().ids().collect();
-    for &id in &ids {
-        let imported = ws.imported_members(id);
-        if !imported.is_empty() {
-            extras.imported.insert(id, imported);
-        }
-        // and the part of that a specializing type inherits: what the
-        // public and protected imports bring in, and not the private ones
-        let inheritable = ws.inheritable_imported_members(id);
-        if !inheritable.is_empty() {
-            extras.inheritable_imported.insert(id, inheritable);
-        }
-        // an import of an alias imports the alias, not what it stands for
-        if let Some(target) = ws.imported_alias(id).or_else(|| ws.import_of(id)) {
-            extras.import_targets.insert(id, target);
-        }
-    }
-    for file in own..ws.file_count() {
-        for &root in ws.file_roots(file) {
-            extras.library.insert(root);
-            extras.library.extend(ws.model().descendants(root));
-        }
-    }
+    // which file each declaration was written in and where, and which
+    // elements came in as library models
+    let mut extras = sysml_cli::exchange::extras(&mut ws, |file| file >= own);
     // A model is resolved against a library and is not made of one. A few
     // elements exported with the standard library beside them would write
     // all of it too, and `sysml api push` would send every element.
     //
     // What the model refers to across that line stays the `@id` it always
-    // was. Those are UUIDv5 over the ownership path, so anybody holding the
-    // same library computes the same ones -- how the standard refers to an
-    // element another project holds. `--include-library` writes a document
-    // that stands on its own.
+    // is. For the standard library those are the ones KerML 9.1 makes
+    // normative, so anybody holding that library reads the reference alike
+    // -- how the standard refers to an element another project holds.
+    // `--include-library` writes a document that stands on its own.
     if !whole {
         extras.omitted = extras.library.clone();
     }
@@ -982,6 +1100,34 @@ fn load_paths(ws: &mut sysml_semantics::Workspace, paths: &[PathBuf]) -> Result<
             verb,
             error,
         };
+        // A project archive (KerML 10.3) is its model interchange files,
+        // each loaded as the file it is and named by where it sits in the
+        // archive.
+        if path.extension().is_some_and(|it| it == "kpar") {
+            let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
+            let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
+            let mut textual = 0;
+            for (member, content) in &archive.members {
+                if !(member.ends_with(".sysml") || member.ends_with(".kerml")) {
+                    continue;
+                }
+                let text = std::str::from_utf8(content)
+                    .map_err(|err| failed("read", format!("{member}: {err}")))?;
+                ws.add_file(format!("{}/{member}", path.display()), text);
+                textual += 1;
+            }
+            // one whose models are JSON holds a model already built, which
+            // is `import`'s to read and nothing a workspace of text checks
+            if textual == 0 {
+                return Err(failed(
+                    "load",
+                    "it holds no model in the textual notation; `sysml import` reads a model \
+                     interchange file in JSON"
+                        .to_string(),
+                ));
+            }
+            continue;
+        }
         let is_dir = path.is_dir();
         let files = if is_dir {
             let found = sysml_semantics::model_files(path);
@@ -1351,7 +1497,19 @@ fn diagram(
             };
             sysml_diagram::interconnection_diagram(ws.model(), target)
         }
-        _ => sysml_diagram::definition_diagram(ws.model(), &roots),
+        _ => {
+            // what each import and each `expose` under the roots reaches
+            // is the resolver's to say, and the drawing's to draw
+            let imports: std::collections::HashMap<_, _> = roots
+                .iter()
+                .flat_map(|&root| ws.model().descendants(root))
+                .filter(|&id| ws.model().kind(id).is_a(sysml_model::ElementKind::Import))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|id| Some((id, ws.import_of(id)?)))
+                .collect();
+            sysml_diagram::definition_diagram_with_imports(ws.model(), &roots, &imports)
+        }
     };
     if diagram.nodes.is_empty() {
         eprintln!("error: nothing to draw");
@@ -1372,7 +1530,7 @@ fn diagram(
     use sysml_diagram::Relation;
     let summary = format!(
         "{} box(es), {} specialization(s), {} composition(s), {} reference(s), \
-         {} subsetting(s), {} connection(s), {} flow(s), {} allocation(s), \
+         {} subsetting(s), {} typing(s), {} connection(s), {} flow(s), {} allocation(s), \
          {} transition(s), {} dependency(ies) and {} satisfaction(s)",
         diagram.nodes.len(),
         count(Relation::Specialization),
@@ -1380,13 +1538,21 @@ fn diagram(
         // marker of its own
         count(Relation::Composition) + count(Relation::Portion),
         count(Relation::Reference),
-        count(Relation::Subsetting) + count(Relation::Redefinition),
+        count(Relation::Subsetting)
+            + count(Relation::Redefinition)
+            + count(Relation::ReferenceSubsetting),
+        // a usage drawn beside the definition it is typed by
+        count(Relation::Definition),
         // an interface and a binding are connections too -- what each is,
         // the drawing says on the line
         count(Relation::Connection) + count(Relation::Interface) + count(Relation::Binding),
         count(Relation::Flow) + count(Relation::SuccessionFlow) + count(Relation::Message),
         count(Relation::Allocation),
-        count(Relation::Transition) + count(Relation::Succession),
+        // a succession between states is drawn as its own figure and is
+        // a succession all the same
+        count(Relation::Transition)
+            + count(Relation::Succession)
+            + count(Relation::StateSuccession),
         // the keyworded lines: what a definition answers for, and what
         // one element depends on another for
         count(Relation::Dependency)
@@ -1396,7 +1562,12 @@ fn diagram(
             + count(Relation::Require)
             + count(Relation::Perform)
             + count(Relation::Exhibit)
+            + count(Relation::Verify)
+            + count(Relation::Frame)
+            + count(Relation::Include)
             + count(Relation::Event)
+            + count(Relation::Import)
+            + count(Relation::Expose)
             + count(Relation::Annotation),
         count(Relation::Satisfy),
     );
@@ -1503,9 +1674,12 @@ fn rustgen(paths: &[PathBuf], library: &[PathBuf], output: Option<&Path>, bare: 
 fn import(
     path: &Path,
     diagram: Option<&Path>,
+    notation: Option<&Path>,
     skin: sysml_diagram::Skin,
     format: Format,
+    bare: bool,
 ) -> ExitCode {
+    use sysml_interchange::ImportError;
     // The bytes, and never the whole document as `serde_json::Value`: the
     // library's is huge as text and larger built, for a model that is
     // much smaller. `read_json` parses one element at a time.
@@ -1513,28 +1687,55 @@ fn import(
         Ok(bytes) => bytes,
         Err(err) => return Unreadable::refuse(path, err, "import", format),
     };
-    let (model, roots, objects) = match sysml_interchange::read_json(&bytes) {
-        Ok(read) => read,
+    let mut library = sysml_semantics::Workspace::new();
+    let read = match sysml_cli::exchange::read_document(&bytes, &library, None) {
         // A document `export` wrote without `--include-library` names the
         // library elements its model specializes and does not carry them:
-        // every definition implicitly specializes one, so this is what a
-        // reader meets first and what it would otherwise meet as an
-        // opaque UUID. The same shape is what a model server returns for
-        // a page of elements, whose neighbours are simply not in the page.
-        Err(sysml_interchange::ImportError::UnknownReference(id)) => {
+        // every definition implicitly specializes one. Those are elements
+        // of the project every model uses, under the `@id`s KerML 9.1
+        // makes normative, so the library this tool holds says what each
+        // one is -- whichever tool wrote the document.
+        Err(ImportError::UnknownReference(_)) if !bare => {
+            if let Err(unreadable) = ensure_library(&mut library, false) {
+                unreadable.say();
+                return ExitCode::FAILURE;
+            }
+            library.resolve_all();
+            library.materialize_implied();
+            let published = sysml_cli::exchange::published(&mut library);
+            sysml_cli::exchange::read_document(&bytes, &library, Some(&published))
+        }
+        read => read,
+    };
+    let sysml_cli::exchange::Document {
+        model,
+        roots,
+        objects,
+        outside,
+        library: referred,
+    } = match read {
+        Ok(read) => read,
+        // What is left is an `@id` neither the document nor the library
+        // declares: an element of another file of the same project, or a
+        // page of a model server's elements, whose neighbours are simply
+        // not in the page.
+        Err(ImportError::UnknownReference(id)) => {
             return refuse_import(
                 path,
                 &format!(
-                    "it names element {id} and does not carry it, so this is \
-                     part of a model rather than one whole. \
-                     `sysml export --include-library` writes a document that \
-                     stands on its own"
+                    "it names element {id} and does not carry it, and the \
+                     standard library declares nothing under that @id \
+                     either, so this is part of a model rather than one \
+                     whole. Export every file of the project together"
                 ),
                 format,
             )
         }
         Err(why) => return refuse_import(path, &why.to_string(), format),
     };
+    if let Some(output) = notation {
+        return import_as_notation(path, output, &model, &roots, &outside, format);
+    }
     if let Some(output) = diagram {
         let drawing = sysml_diagram::definition_diagram(&model, &roots);
         if drawing.nodes.is_empty() {
@@ -1556,18 +1757,22 @@ fn import(
             ),
         );
     }
+    // what stands in for a library element the document only names is no
+    // element of the document
     let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
-    for id in model.ids() {
+    for id in model.ids().filter(|id| !outside.contains_key(id)) {
         *counts.entry(model.kind(id).name()).or_default() += 1;
     }
+    let elements: usize = counts.values().sum();
     if format == Format::Json {
         report(serde_json::json!({
             "command": "import",
             "ok": true,
             "read": path.display().to_string(),
             "objects": objects,
-            "elements": model.len(),
+            "elements": elements,
             "roots": roots.len(),
+            "library_references": referred.len(),
             "counts": counts,
         }));
     } else {
@@ -1580,10 +1785,72 @@ fn import(
         // a membership that only carries ownership is an object there and
         // an edge here, which is what `export` counted on the way out.
         outln!(
-            "{:6}  total elements, {} owned by nothing, from {objects} object(s)",
-            model.len(),
+            "{elements:6}  total elements, {} owned by nothing, from {objects} object(s)",
             roots.len()
         );
+        if !referred.is_empty() {
+            outln!(
+                "{:6}  library element(s) referred to and not carried",
+                referred.len()
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The document as the textual notation, which is the other format KerML
+/// 10.2 interchanges a model in.
+///
+/// "Models ... prepared by a means other than using the KerML textual
+/// concrete syntax, may not be fully serializable into the standard
+/// textual notation. In this case, a tool may either not export such model
+/// at all using the textual notation, or export the model as closely as
+/// possible, informing the user of any changes from the original model."
+/// This does the second: what could not be written is marked in the text
+/// where it would have stood and listed here.
+fn import_as_notation(
+    path: &Path,
+    output: &Path,
+    model: &sysml_model::Model,
+    roots: &[sysml_model::ElementId],
+    outside: &std::collections::HashMap<sysml_model::ElementId, String>,
+    format: Format,
+) -> ExitCode {
+    let written = sysml_cli::textual::write(model, roots, outside);
+    if output == Path::new("-") {
+        out!("{}", written.sysml);
+    } else if let Err(err) = std::fs::write(output, &written.sysml) {
+        eprintln!("error: cannot write {}: {err}", output.display());
+        return ExitCode::FAILURE;
+    }
+    let unwritten: Vec<serde_json::Value> = written
+        .unwritten
+        .iter()
+        .map(|(kind, within)| serde_json::json!({ "kind": kind, "in": within }))
+        .collect();
+    if format == Format::Json && output != Path::new("-") {
+        report(serde_json::json!({
+            "command": "import",
+            "ok": true,
+            "read": path.display().to_string(),
+            "wrote": output.display().to_string(),
+            "dialect": if written.kerml { "kerml" } else { "sysml" },
+            "unwritten": unwritten,
+        }));
+    } else {
+        for (kind, within) in &written.unwritten {
+            eprintln!(
+                "note: a {kind} in {within} is not written: the notation has no way to say it here"
+            );
+        }
+        if output != Path::new("-") {
+            eprintln!(
+                "wrote {} as {} to {}",
+                path.display(),
+                if written.kerml { "KerML" } else { "SysML" },
+                output.display()
+            );
+        }
     }
     ExitCode::SUCCESS
 }

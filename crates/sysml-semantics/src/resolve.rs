@@ -116,8 +116,8 @@ impl Workspace {
             stats.lookups += round.lookups;
         }
     }
-    /// What resolution implies about `ids`: the ends carried down from
-    /// what they redefine, the named ends related, the redefinitions,
+    /// What resolution implies about `ids`: the named ends related, the
+    /// redefinitions,
     /// participations and cross-subsettings the specification says
     /// follow. Over the elements just resolved and no more -- each of
     /// these walked every element of the workspace on every call, which
@@ -125,7 +125,6 @@ impl Workspace {
     /// walk over the whole library it stood on.
     pub(crate) fn imply_for(&mut self, ids: &[ElementId]) {
         let ids = self.with_what_they_own(ids);
-        self.carry_ends(&ids);
         self.relate_named_ends(&ids);
         self.imply_end_redefinitions(&ids);
         self.imply_end_participation(&ids);
@@ -453,8 +452,16 @@ impl Workspace {
                             // empty, `feature c chains f.x` was a chain
                             // with no steps to everything but the rules.
                             if part_kind == SyntaxKind::CHAINS_KW {
+                                // each step and not each segment:
+                                // `chains K::f.g` goes through `K::f`
+                                // and never through the package
                                 let mut chain = Vec::new();
-                                for depth in 1..=t.segments.len() {
+                                let whole = [t.segments.len()];
+                                let depths = match t.chain.is_empty() {
+                                    true => &whole[..],
+                                    false => &t.chain[..],
+                                };
+                                for &depth in depths {
                                     if let Some(step) = self.resolve_from(id, &t.segments[..depth])
                                     {
                                         self.reify(id, is_definition, part_kind, step);
@@ -526,7 +533,7 @@ impl Workspace {
                 self.resolve_satisfaction(id, &node, &mut stats);
             }
             if self.model.member_role(id) == Some(Role::Verify) {
-                self.resolve_verification(id, &node, &mut stats);
+                self.resolve_verification(id);
             }
         }
         self.resolve_expression_tree(ids, &mut stats);
@@ -554,25 +561,22 @@ impl Workspace {
             {
                 continue;
             }
+            // an end written as a bare name beside a declared one --
+            // `connect a to x ::> b;` -- reaches what it relates itself
             let related: Vec<ElementId> = self
                 .model
                 .owned(elem)
                 .iter()
                 .filter(|&&it| self.model.flag(it, "isEnd"))
                 .filter_map(|&end| {
-                    self.model
-                        .owned(end)
-                        .iter()
-                        .copied()
-                        .find(|&it| self.model.kind(it) == ElementKind::ReferenceSubsetting)
-                        .and_then(|it| self.model.referenced_feature(it))
-                        .map(|reached| {
-                            self.model
-                                .chaining_feature(reached)
-                                .last()
-                                .copied()
-                                .unwrap_or(reached)
-                        })
+                    let reached = sysml_model::end_reaches(&self.model, end).last().copied()?;
+                    Some(
+                        self.model
+                            .chaining_feature(reached)
+                            .last()
+                            .copied()
+                            .unwrap_or(reached),
+                    )
                 })
                 .collect();
             if !related.is_empty() {

@@ -8,6 +8,643 @@ went to; a crate not named in an entry did not change in it.
 Dates are the day the tag was cut. Anything under **Unreleased** is on
 `main` and is not on crates.io yet.
 
+## Unreleased
+
+### Text that parsed and meant something else
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`
+
+Each of these parsed with no error and resolved every name it still
+looked up, and the model was short of what the text said.
+
+- The last item of a list was dropped where another clause followed it
+  with a symbol: `part t : A, B :> h, k;` was typed by `A` alone, and
+  `:> h, k :>> m, n` subset `h` alone. The standard library's
+  `Actions::TransitionAction::acceptedMessage : MessageTransfer,
+  MessageAction :>> trigger` is written this way. Inside a parameter
+  list the comma still begins the next parameter.
+- `=>` is read as `crosses`, which it is another spelling of: `feature
+  t => a.b;` declared an unnamed feature that crossed nothing.
+- `**` and `^` associate to the right: `2 ** 3 ** 2` is `2 ** (3 ** 2)`.
+- A prefix before a statement keyword no longer swallows the statement.
+  `abstract connect a to b;`, `abstract bind a = b;`, `abstract allocate
+  a to b;` and `abstract first a then b;` build the connector, where
+  they built a reference usage with no ends and never looked `a` or `b`
+  up. `ref perform z;`, `abstract exhibit s;`, `abstract assert not c;`,
+  `abstract include u;` and `individual event o;` keep what they refer
+  to and their `not`. `individual if c { }`, `abstract while c { }`,
+  `abstract merge m;`, `individual decide d;` and `snapshot fork f;`
+  are the nodes they say.
+- The prefixes written after `then` are the declaration's: `then ref
+  part q;` declares a referential `q` rather than a referential
+  succession, and `then individual d : D;` declares `d` at all.
+
+### Usages in a definition diagram
+
+`sysmlv2-diagram`, `sysmlv2-cli`
+
+- A part, action, state or requirement usage a package holds is a box of
+  the definition diagram, rounded as a usage is: a model written as
+  usages (`part charger { ... } part ukCharger :> charger;`) drew as
+  whatever definitions it happened to name and nothing of itself.
+- A usage nested in one of those is a box too where it declares
+  something of its own, joined to its owner by the diamond; one that
+  only says what it is stays a line in its owner's compartment.
+- `Relation::Definition` (breaking for an exhaustive `match`): a usage
+  drawn beside the definition it is typed by is joined to it by the
+  hollow triangle with the two dots of the colon. Subsettings and
+  redefinitions between drawn usages are lines as well.
+- `sysml diagram` counts those lines as `typing(s)` in what it reports,
+  and `sysml mcp` refuses an empty view with "there are no definitions
+  or usages to box here".
+
+### Snapshots and timeslices as boxes
+
+`sysmlv2-diagram`
+
+- A `snapshot` or `timeslice` nested in a drawn usage is a box of its
+  own where it declares something, headed `«snapshot»` or `«timeslice»`
+  and joined to what it is a portion of; one that declares nothing stays
+  a line in the `snapshots` or `timeslices` compartment.
+- A succession between two usages that both have a box -- `then
+  timeslice dayShift { ... }` after a snapshot -- is the dashed arrow
+  between them.
+- The mark at the whole's end of a portion line is the standard's disc
+  with a wedge cut where the line enters, not a plain disc.
+- An individual that is more than an occurrence is listed with its kind:
+  `individual :>> battery : BatteryA` under `parts`. `individuals` holds
+  the individual occurrences.
+
+### Transition labels as the notation writes them
+
+`sysmlv2-diagram`
+
+- A transition is labelled with what it waits for and no keyword before
+  it: `ButtonPressed`, not `accept ButtonPressed`. `transition-label =
+  trigger-expression '/' ActionUsage` is made of the
+  `AcceptParameterPart`, and `accept` belongs to the membership that
+  holds it. `after 5 [s]` and `when n == 3` keep their word, which is
+  part of the parameter.
+- The transition's own name is no longer written on the line: the
+  production has no place for it. A transition that waits for nothing
+  and does nothing is a bare arrow.
+- What a transition does is written after a slash whether or not
+  anything stands before it, and as it was declared rather than by its
+  kind: `/ send new Start() via ctl.p`, `/ powerUp : PowerUp`. The
+  standard's state figures write the effect out. An effect the model
+  keeps nothing of but its kind still says only that.
+
+### Keywords and titles the standard's tables write
+
+`sysmlv2-diagram`
+
+- An abstract definition or usage says so in its keyword, `«abstract
+  part def»`, as well as in the italic of its name. A variation says
+  `variation`, which already means it; an `enum def` is one, and its name
+  is no longer set in italic.
+- The literals of an enumeration are listed under `enums`, not
+  `variants`.
+
+### Compartment lines as the notation writes them
+
+`sysmlv2-diagram`
+
+- A line in a compartment named for its kind no longer repeats the kind:
+  `mass : Real` under `attributes`, not `attribute mass : Real`. The
+  standard's `attributes-compartment-element = el-prefix? UsagePrefix
+  usage-cp` has no keyword in it, and neither has any of the others.
+  `features`, which holds every kind, still says which.
+- A feature with no name of its own that redefines another is written
+  `:>> mass`, as it was declared, instead of as if it were called that.
+- `individual`, `abstract` and `variation` are written before a line
+  declared with them.
+- A `:>>` line names a type only where it declares one: `:>>
+  serialNumber = "FL-2207"`, not the `: String` it inherits.
+- `Feature` has two more public fields, `prefix` and `redefines`
+  (breaking for a `Feature { .. }` written out in full).
+
+### Text the grammar writes that was refused or read as something else
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`
+
+- Any end of an n-ary connector may be counted or named, not only the
+  first: `connect (a, x ::> b, c);` and `allocate (a, [1] b, c);` were
+  errors.
+- A succession counts the end it runs from: `then [1] occurrence c;` and
+  `[1] then b;` parse. The count is not yet on the end.
+- An `if` or a loop named before what it asks is handed a declared body
+  like one that is not: `action i if c action t { } else action e { }`,
+  `action w while c action b { } until d;`. `action i if c { }` is an
+  `IfActionUsage`, where it was a plain action.
+- `assert satisfy requirement r : R by p;` and its `not` declare the
+  requirement.
+- `for <k> kk in xs { }` declares both names of the loop variable.
+- `@m : M;` and `@<s> m : M;` declare the usage `metadata m : M;`
+  declares; `m` was read as the definition and resolved to nothing.
+- What an `accept` writes of its payload is the payload's: `accept S
+  [1];` and `accept [1] S;` type it and count it, and the `[1]` and the
+  `= v` of `accept s : S [1] = v;` are no longer the action's. `flow f of
+  [1] T from a to b;` has a payload.
+- `return ref q;`, `variant individual i;` and `variant bind a = b;`
+  keep the name and the kind they declare. `assume #M c;`, `frame #M
+  c;` and `verify #M r;` declare `c` and `r`, as the user-defined
+  keyword makes them do; `require #goal vehicleMassRequirement;` in the
+  published examples is such a declaration, so one name fewer is looked
+  up there.
+- `ref b = P;` in a metadata body redefines `b`.
+- `then private part u;` declares a private `u`.
+- `feature f : A : B;` is typed by both, in either notation: a second
+  typing was an error.
+- `xs->P::F(1)`, `= istype B`, `= hastype B`, `= as B` and `standard
+  library #M package L;` parse.
+- A comment says what KerML 8.2.3.3.2 leaves of its text: a body closed
+  on a line of its own ends in a line terminator, `/* said */` is `said `
+  with its space, and each line loses its white space, one `*` and one
+  space. The bodies now match the standard library's own interchange
+  files.
+- `entry action e;`, `do action d;`, `exit action x;` and the `do action
+  d` of a transition are `PerformActionUsage`s, and what an accept, a
+  send, an assignment, a loop, an `if` or a transition is handed is owned
+  through a `ParameterMembership`, as the library's interchange files
+  have them.
+- A KerML feature is composite where it says `composite`, whatever owns
+  it, and `:=` does not make it variable.
+
+### Text the grammar has no production for is said to be wrong
+
+`sysmlv2-syntax`
+
+Each of these parsed in silence. The tree is still built and still
+holds every byte; `Parse::ok()` is now false.
+
+- An `import` with no visibility, `import *;`, `import A::*::*;`.
+- A definition typed, valued, counted or redefining (`part def A = 1;`,
+  `part def A : B;`), or with a usage's prefix (`in part def A;`,
+  `individual attribute def K;`, `abstract enum def E;`); a classifier
+  with a feature's clause (`datatype D : E;`, `class C chains a.b;`); a
+  package with anything between its name and its body; `use` without
+  `case`.
+- `filter` outside a package or a view; `parallel` on what is no state.
+- A statement that stops short: `perform;`, `connect a;`, `bind a;`,
+  `dependency a;`, `first a then;`, `then;`, `flow a to;`, `accept;`.
+- What follows the last thing a statement names: `feature x = a ? b
+  else c;`, `F(a = 1, 2)`, `private import A, Q;`, `alias X for A::B,
+  A::C;`, `feature f all;`. Each lost its tail without a word.
+- A bare `$`; an integer or a real too large to hold; a multiplicity
+  bound that is no literal and no name, and one written after `ordered`.
+- In KerML, a member that begins with `first`, `then`, `else` or `for`,
+  and the `if` statement; in both notations a reserved word where a
+  feature's name belongs (`feature by;`).
+
+### What a statement owns, and what the standard implies of it
+
+`sysmlv2-model`, `sysmlv2-semantics`
+
+Each of these parsed, resolved and passed every constraint, and the
+model held something other than the text or than the standard says of it.
+
+- `satisfy r by p;` and `verify r;` own the reference subsetting the
+  grammar gives them, and `by p` is the value the satisfaction's subject
+  is bound to. `satisfy anAttribute;` is reported:
+  `validateSatisfyRequirementUsageReference` had no reference to ask
+  about. A satisfaction no longer answers to the name of the
+  requirement it satisfies, which no `namingFeature()` gives it: an
+  `import P::**` brought it in beside the requirement, and `verify
+  spec.r { :>> m = x; }` redefined the wrong `m`.
+- The ends of a connector stand in the order they are written.
+  `connect a to x ::> b;` ran from `b` to `a`, and so did the interface
+  and the allocation written that way; `bind a = y ::> b;` reported `y`
+  as naming nothing; `first a then q ::> b;` left `q` an end of the
+  body around it. `Model::reorder_owned` is how the order is said.
+- The ends of an interface are ports (`InterfaceEnd : PortUsage`),
+  whether or not they say `port`.
+- A transition's effect keeps what it names: `do action1` refers to
+  `action1`, and `do nope` is reported; `do assign t := 0` is an
+  assignment, where the value was the transition's own.
+- `const end [1] feature a;` makes `a` constant, not the `[1]`.
+- A type that names itself after `unions`, `intersects` or
+  `differences`, and a feature that chains itself, are told so by the
+  constraint that is about it rather than told the name is unknown.
+- A feature that redefines an end is an end only where it says `end`.
+  It was made one, so `validateRedefinitionEndConformance` could not
+  fire; no file of the published corpus needed that.
+- Constraints that held of everything now say when they do not: two
+  `entry` actions in one state, a transition inside a parallel state, a
+  trigger on a transition that leaves an action, a flow definition with
+  three ends, a value given to a feature whose inherited value is not a
+  default, a class that specializes a data type, a variable feature of
+  something that is no occurrence, and a named feature in the body of
+  an annotation. Four of them were the specification's OCL saying
+  something other than its words, and are read as the words say.
+- `materialize_implied` writes what each `check...Specialization`
+  asks for. A usage subsets the library feature of its kind
+  (`Parts::parts`, `Actions::actions`, `Base::dataValues`) instead of
+  being typed by the classifier; one written inside another subsets
+  that type's feature for it (`Items::Item::subparts`,
+  `Actions::Action::subactions`, `Parts::Part::ownedPorts`); `entry`,
+  `do` and `exit` redefine the state's; connections, interfaces,
+  allocations, flows, successions and bindings specialize at all;
+  parameters, subjects and objectives redefine the ones they stand in
+  the place of; a variant is one of its variation. Against the
+  reference implementation's library, the implied relationships it has
+  and this lacked went from 2457 to 98, and the ones this had and it
+  lacked from 4267 to 86. What a name is looked up through is
+  unchanged.
+
+### The drawing against the graphical notation
+
+`sysmlv2-diagram`, `sysmlv2-cli`
+
+Each of these drew, and drew something the standard's graphical BNF and
+its clause 7 tables do not.
+
+- `satisfy r by p;` and `part p { satisfy r; }` are the `«satisfy»` line
+  in the definition diagram too, and `verify r` the `«verify»` line from
+  its verification case; where the other end has no box the requirement
+  keeps a `satisfies` compartment and the case a `verifies` one.
+- `perform a;`, `exhibit s;`, `assert c;`, `assume c;`, `require r;`,
+  `frame c;`, `include u;` and `event o;` end on the usage they name
+  where it is drawn, rather than on the definition that types it or on
+  nothing. `Relation::Frame`, `Relation::Include` and `Relation::Verify`
+  (breaking for an exhaustive `match`).
+- `assert not c` is listed as `not c` and draws no `«assert»` line.
+- In a flow of actions a guarded succession and a branch out of a
+  `decide` are dashed, as `aflow-succession` is, and the branch taken
+  otherwise says `else`. A succession flow is dashed. Between states a
+  succession is the plain line every state figure of the standard draws:
+  `Relation::StateSuccession` (breaking for an exhaustive `match`),
+  counted with the transitions in what `sysml diagram` reports.
+- `terminate` is the crossed circle; an `entry` with several ways out is
+  one start node; a swimlane is dashed and headed `«performer»`; a proxy
+  is a filled disc.
+- A state's actions are listed as `entry assign t := 1`, `do send S()
+  via p`, `exit monitor`: the word that says which, and what was
+  declared, named or not. Drawn as a node each is `«entry action»`,
+  whatever kind of action was written.
+- A subject, an actor and a stakeholder are written without `in`, and an
+  action usage calls its directed features `parameters` as a definition
+  does.
+- A usage declared `ref` inside a type says so -- `ref rp : Eng` in a
+  compartment, `«ref part»` over a box -- and its box is dashed
+  (`Node::dashed`). One declared `ref` in a package is not told from one
+  that is not.
+- A compartment line keeps `derived` and `constant`, the short name
+  (`<e2> eng2 : Eng`), and what it `subsets`, `redefines` or
+  `references` by name (`Feature::short_name`, `Feature::specializes`).
+  It writes no type its declaration did not: `attribute a9 :>> d1;` is
+  `a9 redefines d1`, and the box of `part spare :> wheels;` is `spare`.
+- What a usage box holds because its definition declares it is marked
+  `^` (`Feature::inherited`), lines and nested boxes alike.
+- A name that is not a basic name is written in its quotes, a short name
+  before it (`<QD2> 'Q D2'`), and an alias after it (`Car «alias»
+  P::Auto`).
+- `part b2 references b1;` is the `reference-subsetting` line
+  (`Relation::ReferenceSubsetting`, breaking for an exhaustive `match`),
+  and is part of the box's name where `b1` has no box.
+- A usage of any kind that a package holds is a node -- attributes,
+  items, ports, occurrences, enumerations and constraints as well as
+  parts -- and a connection, binding, interface, flow or allocation
+  between two usage nodes is drawn in the definition diagram. A
+  connection that declares a name or a type says so on its line:
+  `«connection» pipe1 : Pipe`.
+- A metadata annotation is its note and no longer a hollow diamond to
+  the metadata definition as well. The note lists `level = 3`, not `ref
+  :>> level = 3`, and `#Sem part def Tagged;` is a `«#Sem part def»`
+  where `Sem` is semantic metadata.
+- A named comment is `«comment»` and its name inside the note, with its
+  `locale`; nothing is written on the line to what it is about. `rep R1
+  language "Python" /* ... */` is a `«rep»` note rather than a line of
+  the `doc` compartment, a package's `doc` is a `«doc»` note inside it,
+  and an internal view draws the notes written in it.
+- A compartment's title is set in the middle of it.
+- A feature of a definition is a node where there is something to join
+  it to: `part def Vehicle { part eng : Engine; }` beside `Engine` draws
+  `«part» eng`, the diamond from `Vehicle` ending on it and the line that
+  says what defines it running on to `Engine`. No diamond and no portion
+  marker ends on a definition any more. A feature typed by nothing drawn,
+  and declaring nothing, stays the line it was; so does a subject, an
+  actor, a variant and a bare parameter, which are joined to nothing
+  now, and everything the standard library declares. A node keeps what
+  its line said -- `«derived attribute»`, `«in item»`, `c = 1.0`.
+- `private import Lib::*;` and `expose Lib::Deep::**;` are the dashed
+  arrows `«private import»*` and `«expose»**`, to the box of what they
+  name or to the frame of its package (`Relation::Import`,
+  `Relation::Expose`, `Edge::frames` -- breaking for an exhaustive
+  `match` and for an `Edge` written out). What an import reaches is the
+  resolver's to say: `definition_diagram_with_imports`. `sysml diagram`
+  and the MCP tool say it; the language server does not yet.
+- A connection's ends say what they declare where the line ends: `src
+  [1]`, `dst [0..*]` (`Edge::roles`). `Edge::ends` is the feature the
+  line lands on and nothing after it.
+- A comment about a line of a box -- `comment about B::mass` -- is
+  joined to that line and no longer left out.
+- `entry assign t := 1;` and `do send S() via p;` are nodes of a state's
+  internal view, `«entry action»` and `«do action»` over what was
+  written; a bare `entry;` is still the dot.
+- An objective with no name lists what its body says: `doc Check it.`,
+  `verify r`.
+- A swimlane is headed `«performer»` over its performer, with `perform
+  actions` under the rule, as Table 16 draws it.
+- What an internal view holds because a supertype or a definition
+  declares it is marked `^` at the top level too: `^pump`.
+- `ref part r1 : Car;` in a package is drawn as the reference it was
+  declared, and `part myCar : Car;` beside it is not: the drawing asks
+  `Model::written_ref`. A model read from a document, which has no such
+  record, is worked out as before.
+
+### A document another tool can read
+
+`sysmlv2-interchange`, `sysmlv2-cli`
+
+What `sysml export` wrote had the right property names and the wrong
+identities, scope and derived values, and nothing else could read it.
+
+- An element of a standard library package has the UUID KerML 9.1 makes
+  normative: `ScalarValues` is `40bb440c-5036-58e1-8675-5afccb8b8f1d`,
+  as it is in the library's official serialization. All 405 277 ids of
+  that serialization are derived again from where each element stands,
+  in every one of its 94 files. Breaking: a document written before
+  names the library by ids nothing answers to any more.
+- A file is a root namespace, and a document is one root namespace and
+  its ownership tree (10.2): it no longer owns the library's packages
+  without carrying them. Several files are several root namespaces, one
+  after another; `-o dir/` and `-o project.kpar` write a model
+  interchange file for each.
+- `sysml import` reads what `sysml export` writes by default. A
+  reference to a library element is read against the library, whichever
+  tool wrote it; `-o FILE` writes the model back as the notation.
+- A derived property is derived, by the constraint the metamodel gives
+  for it: a usage's `definition` and `partDefinition`, what a definition
+  owns by metaclass, `featureTarget`, `mayTimeVary`, a connector's ends
+  and what they relate, a requirement's subject, actors and constraints,
+  a state's actions, a transition's source and target, an expression's
+  `result`, `function` and `argument`, the bounds of a multiplicity.
+  Each was written empty. `defaultFeaturingType` is left out only where
+  it cannot be answered, rather than written as nothing (Table 13 note
+  4); see below.
+- `isLibraryElement` is whether the element is in a library package --
+  one anybody wrote, and the memberships in it too -- and not whether
+  its file was passed as `--library`.
+- `ownedRelationship` runs as the text did: what a declaration says of
+  itself, then its body, then what is implied.
+- `qualifiedName` is null for the second of two namesakes and does not
+  quote a keyword; an unnamed feature is named by what it redefines and
+  not by what it refers to.
+- `sysml check`, `export` and the rest load the models of a `.kpar`
+  (KerML 10.3), and check them against its `.meta.json`; see below.
+
+### Written back as what it was
+
+`sysmlv2-cli`
+
+- `objective { verify r; }`, `flow a.y to b.x1;`, `var connector` and
+  `feature bf chains b.f;` come back as themselves; each came back as
+  something else, with nothing said.
+- A specialization stated in a package is written as the statement it
+  is, and never as `package P :> A`.
+- A document of stored properties alone keeps its multiplicities and
+  values.
+- What a heading cannot say is marked where it would have stood,
+  `//* not written: multiplicity */`, as well as listed.
+- A heading is written in the order the model holds it, and metadata
+  owned ahead of it as `#M` in front.
+- `entry action x { }` is written back as that, and a comment so that it
+  reads back the same: `/* said */` for `said `, `/* said*/` for `said`,
+  and `*/` on a line of its own only where the body ends in a line
+  terminator.
+- `perform a;`, `verify r;` and `frame R1;` are written with the short
+  name where it reaches what they name. A `verify` or a `satisfy` that
+  only borrows a short name does not stand between an MCP lookup and
+  the element that declares it.
+- `individual part def BatteryA :> Battery;` is written back as that,
+  and not with a `// not written: Multiplicity` in a body it never had:
+  the multiplicity an individual definition has is what its keyword
+  writes.
+
+### The model the grammar writes
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`,
+`sysmlv2-interchange`, `sysmlv2-diagram`, `sysmlv2-cli`, `sysmlv2-rust`
+
+Each of these parsed, resolved every name and passed every constraint,
+and the model was close to the text and not it. All of it is breaking
+for a reader that walks the tree or an exported document.
+
+- `-2` is the operator over `2`: "DECIMAL_VALUE does not include a sign,
+  because negating a literal is an operator", and
+  `UnaryOperatorExpression : OperatorExpression` is what is built. No
+  literal holds a negative `value` (breaking for a reader of `value`).
+  `sysml_model::literal_of` is how a reader has the number, and
+  `declared_value` still answers `-2`.
+- `x.u.v` refers to `x` and chains through `u` to `v`:
+  `FeatureChainExpression = ownedRelationship +=
+  NonFeatureChainPrimaryArgumentMember '.' ownedRelationship +=
+  FeatureChainMember`. It was one `FeatureReferenceExpression` to `v`,
+  which said nothing of `x` (breaking: its `referent` is gone). One name
+  after the dot is a `Membership`; several are a `Feature` the
+  expression owns, with a `FeatureChaining` apiece. `(x).u.v` is one
+  chain expression and not one for every dot.
+  `sysml_model::referent_of` answers what either names, and
+  `sysml_syntax::chain_base` reads the nesting back.
+- `type T :> A;` is a `Specialization` with `specific` and `general`
+  (`SpecializationPart : Type = SPECIALIZES ownedRelationship +=
+  OwnedSpecialization`), not a `Subclassification`: a KerML type is no
+  classifier (breaking for a reader of `superclassifier`). What is
+  implied of such a type is one as well. `classifier C :> K;` is as it
+  was.
+- The expression ending a body is the result itself:
+  `ResultExpressionMember : ResultExpressionMembership = MemberPrefix
+  ownedRelatedElement += OwnedExpression`. `calc def C { in q; q + 1 }`
+  owned an `Expression` that owned the sum as its own result (breaking).
+- What an `if` or a loop asks, and what a transition is guarded by, is
+  the expression written: `if n > 1 { }` is handed an
+  `OperatorExpression`, `while n { } until true;` a
+  `FeatureReferenceExpression` and a `LiteralBoolean`, and the guard of
+  `transition first a if n > 0 then b;` is owned by the transition with
+  nothing in between (breaking: an `Expression` holding the text stood
+  around each). `sysml_model::expression_text` gives the text of any of
+  them, a literal's too (breaking: it answered nothing for a literal);
+  `kept_text` is the text kept beside a tree and nothing else.
+- `then [1] occurrence c;` and `[0..1] then b;` count the end the
+  succession runs from: `SourceEnd : ReferenceUsage = (
+  ownedRelationship += OwnedMultiplicity )?`. The range is that end's
+  `multiplicity`. What stands before a named end, `first [1] a then
+  [0..1] b`, is still the cross multiplicity.
+- An end is one thing without having written `[1..1]`: an end SysML
+  writes owns a `Multiplicity` with no bounds that subsets
+  `Base::exactlyOne` by implication, and an end KerML writes owns none
+  (breaking: a `MultiplicityRange` of two literal ones stood there, and
+  `sysml export -o` wrote `end ref u [1..1] ::> a;`). An end the
+  notation leaves out -- the source of `then b;`, both of `then action
+  b;` -- refers to what it relates by an implied `ReferenceSubsetting`.
+- A transition names what it leaves through a `Membership` of its own,
+  first of what it owns, or through a chain it owns for `first s1.s3`;
+  its succession is a member and no feature of it
+  (`TransitionSuccessionMember : OwningMembership`), and the end that
+  succession runs from is the `EmptyEndMember`, referring only by
+  implication. `accept S then s1;` names no source.
+- `message m of T from a to b;` is handed two events and has no ends:
+  `MessageEventMember : ParameterMembership = ownedRelatedElement +=
+  MessageEvent`, `MessageEvent : EventOccurrenceUsage =
+  ownedRelationship += OwnedReferenceSubsetting` (breaking: it was built
+  with the `FlowEnd`s of a flow, which said something flows out of `a`).
+  `from a.p` is a chain the event's reference subsetting owns.
+  `sysml_model::message_event` knows one, and `relates_through` is an
+  end or one of these; `end_reaches` reads both.
+- `:=` says the value is initial and nothing of the feature
+  (`FeatureValue = ... | isInitial ?= ':=' ...`). Whether a usage may
+  vary is `deriveUsageMayTimeVary`, so `attribute top := 1;` in a
+  package and `attribute inData := 1;` in an `attribute def` are
+  reported by `validateFeatureValueIsInitial`, which could not fire
+  (breaking: `isVariable` is no longer set by `:=`). An end that may
+  vary is constant without saying so, as the note under `ValuePart`
+  has it, and is exported with `isConstant` true.
+- `satisfy requirement r : R by p;` satisfies the requirement it
+  declares, which is itself:
+  `deriveAssertConstraintUsageAssertedConstraint`, "if
+  referencedFeatureTarget() = null then self" (breaking:
+  `satisfiedRequirement` was `R`, a definition). `satisfy requirement by
+  v;` satisfies itself too, where it satisfied nothing. `sysml mcp` and
+  the generated claims still trace it to `R`.
+- `Model::written_ref` says whether a declaration wrote `ref`: `ref part
+  r : Car;` in a package and `part c : Car;` beside it are both
+  referential, and only one said so. It is kept beside the model and is
+  no property of it, so no document carries it.
+
+### What a model is held to, and was not
+
+`sysmlv2-semantics`
+
+- A transition's guard is a truth value: `transition first a if 1 then b;`
+  and `if x` where `x` is an `Integer` are reported.
+  `validateTransitionFeatureMembershipGuardExpression` binds the guard to
+  `oclIsKindOf(Expression)`, which is a truth value itself, and then asks
+  its result for a multiplicity no expression owns; it is read as its
+  words say. `if x == 1`, `if ok` and `if not ok and x > 2` pass, and a
+  guard that cannot be told without evaluating it is left unanswered.
+  A guard written with a dot is what the dot arrives at: `if q.n` is
+  reported where `n` is an `Integer`, and `if q.ok` passes.
+- A filter's condition is one too: `filter 1;` is reported, and `filter
+  @Safety | @Security;`, which the constraint was left unrun for, is two
+  truth values under `|` and passes.
+- An end that says how many it is says one: `end feature e : C [2];` is
+  reported by `validateFeatureEndMultiplicity`. The count before the
+  keyword, `end [0..*] feature e : C;`, is the cross feature's and no
+  business of the rule. It is asked only of an end that declares a
+  multiplicity: as written it is false of 26 ends of the published
+  examples' three-ended connections, which inherit a count that is not
+  one, and the reference implementation says so as a warning.
+- The end of `connect a to b` subsets and specializes what it refers to.
+  A reference subsetting was not counted among a feature's subsettings,
+  so an end had the types of the association's end and not of `a`.
+
+### What the standard implies, beyond specializations
+
+`sysmlv2-semantics`
+
+- `materialize_implied` writes what features each feature
+  (`checkFeatureFeatureMembershipTypeFeaturing` and its kin): the type
+  that owns it, or for one that varies a feature of that type redefining
+  `Occurrences::Occurrence::snapshots`; a multiplicity, its bounds, a
+  value and a variant are featured where their feature is.
+- A feature is bound to what its value comes to, a reference to what it
+  refers to, and a function's result to its result expression's: the
+  `BindingConnector` each `check...BindingConnector` asks for, one of
+  `Links::selfLinks`. An initial value binds at `that.startShot`.
+- `a + b` is typed by `DataFunctions::'+'`; an individual definition has
+  the multiplicity `Base::zeroOrOne`; `assign x := 1` redefines
+  `startingAt`, `accessedFeature` and `x`; a succession out of a `decide`
+  or into a `merge` subsets that node's `outgoingHBLink` or
+  `incomingHBLink`; an end that writes a count before itself crosses to
+  it. A `calc` that is invoked is one of `Calculations::calculations` and
+  no longer typed by `Calculations::Calculation` beside that.
+- Against the reference implementation's library, the implied elements
+  that agree in place, kind and target went from 27 156 to 114 318 of its
+  178 162. Breaking for size: a document carries several times the
+  implied elements it did.
+
+### Text the grammar has no production for is said to be wrong (more)
+
+`sysmlv2-syntax`
+
+- Prefixes out of the one order the grammar gives them, or two that share
+  a place: `ref abstract part p;`, `abstract variation part p;`, and in
+  KerML `composite portion feature f;`, `var const feature f;`.
+- `individual`, `snapshot` and `timeslice` on what is no occurrence: an
+  `attribute`, an `enum`, a `bind`, a `first`, a `metadata`.
+- After `entry`, `do` or `exit`, anything but the action performed, an
+  `accept`, a `send`, an `assign` or `;`: `entry state s;`. A transition
+  that names no state to leave: `transition then a;`.
+- An `else` with nothing before it to be the other way out of, and an
+  `until` that follows no loop's body.
+- In KerML, a member that begins with its value; `multiplicity m;` and
+  the like; `class C :> D [1];`.
+- `new A` with no argument list, `xs->size` handed nothing, `f(1,)`.
+- A feature chain where only a qualified name stands: `subclassifier a.b
+  :> B;`, `typing a.b : T;`, `dependency a.b to c;`, `alias X for a.b;`.
+- A backslash before what is no escape: `"a\qb"`.
+
+### A document that says what the standard derives, under the ids it came with
+
+`sysmlv2-interchange`, `sysmlv2-cli`
+
+Each of these was written, and was not what the metamodel's constraints
+make it.
+
+- `supertypes()` of a conjugated type is its original type alone, and
+  `directionOf(f)` turns a direction round on the way through a
+  conjugation. `~PD` had no `feature` and no `inheritedFeature`, and
+  `port q : ~PD` no `input`, `output` or `directedFeature`: what `PD`
+  takes in, `~PD` and a port typed by it now give out. A KerML
+  `conjugates` is the same, and twice over a direction is what it was.
+- `verifiedRequirement` of a verification case holds the requirement a
+  `verify requirement own : R;` declares in place as well as the ones a
+  `verify r;` names, each once.
+- `satisfiedRequirement` and `assertedConstraint` of `satisfy
+  requirement s : R by v;` are `s`, and not `R`: "if
+  referencedFeatureTarget() = null then self".
+- `referencedConstraint`, `includedUseCase` and their kin are null where
+  what the usage refers to did not resolve or is not of the kind the
+  property holds. Each fell back to the usage itself (breaking for a
+  reader that took that for an answer).
+- `defaultFeaturingType` is derived as
+  `deriveConnectorDefaultFeaturingType` has it: the nearest type that
+  features every feature the connector relates, and null where there is
+  none. It is still left out where the answer turns on the second way
+  `isCompatibleWith` has of being compatible, which is not worked out
+  (Table 13 note 4). Breaking for a reader that relied on it being
+  absent; `UNDERIVED` still names it.
+- An element read from a document keeps the `elementId` the document
+  gave it, which "must not change during the lifetime of the Element"
+  (KerML 8.3.2.1.2), and is written back under it; every `@id` was made
+  again from where the element stands. `from_json_identified` hands back
+  the ids of the memberships too, in `Extras::membership_ids` (breaking
+  for an `Extras { .. }` written out in full, and for whoever counted on
+  the ids made again). A model read by `from_json` stores `elementId`.
+  The notation has nowhere to say an id, so `sysml import -o` followed
+  by `sysml export` still names everything afresh.
+
+### A project archive that is checked, and says its version
+
+`sysmlv2-cli`
+
+- A `.kpar` is written with a `checksum` of every model interchange
+  file in its `.meta.json` (Table 13): `{ "value": ..., "algorithm":
+  "SHA256" }`, one object for a path as the archives the standard
+  publishes have it.
+- On reading, every SHA-256 stated is worked out again. A file that is
+  not the file its checksum was taken of is refused, and so are a
+  checksum of a file the archive does not hold and a `checksum` that
+  lacks a `value` or an `algorithm` (breaking: such an archive loaded
+  before). A checksum by another of the algorithms Table 13 note 6
+  allows is left as it is found, and so is a file no checksum is stated
+  of. All 94 models of the published library archives pass.
+- An archive past four gigabytes or 65 535 files (ZIP64) is read, where
+  it was refused. None is written.
+- `sysml export --project-version 2.1.0 -o p.kpar` states that `version`
+  in `.project.json`; it is `0.0.0` until told another.
+- `kpar::sha256` and `kpar::zip` are public.
+
 ## 2026-11-25
 
 Published: `sysmlv2-syntax` **0.1.4**, `sysmlv2-model` **0.1.3**,

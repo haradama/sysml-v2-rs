@@ -74,7 +74,7 @@ pub(crate) fn si_unit(model: &Model, quantity: ElementId) -> Option<String> {
         })
     {
         let dimension = value_of(model, member(model, factor, "quantity")?)?;
-        let written = sysml_model::expression_text(model, dimension)?;
+        let written = sysml_model::kept_text(model, dimension)?;
         let symbol = written.rsplit('.').next()?.trim_matches('\'');
         let base = BASE.iter().position(|(declared, _)| *declared == symbol)?;
         // a root of a unit has no spelling among powers of whole units
@@ -138,7 +138,9 @@ pub(crate) fn units_under(model: &Model, root: ElementId) -> HashMap<String, f64
             let unit = *operands(model, expression).get(1)?;
             let factor = bracket_factor(model, unit)?;
             Some((
-                spaceless(&sysml_model::expression_text(model, unit)?),
+                // a unit is a name or an expression over names: a
+                // bare number in brackets is none, and keeps no text
+                spaceless(&sysml_model::kept_text(model, unit)?),
                 factor,
             ))
         })

@@ -1008,7 +1008,8 @@ fn constraints(ws: &Workspace, owned: &[ElementId], role: Role) -> Vec<String> {
                 .owned(constraint)
                 .iter()
                 .copied()
-                .find(|&it| model.kind(it) == ElementKind::Expression)
+                // the constraint's result, whatever expression it is
+                .find(|&it| model.member_role(it) == Some(Role::Result))
                 .and_then(|it| sysml_model::expression_text(model, it))
         })
         .collect()
@@ -1498,7 +1499,8 @@ fn joined(model: &sysml_model::Model, child: ElementId) -> Option<(String, Strin
     let ends: Vec<String> = model
         .owned(child)
         .iter()
-        .filter(|&&end| model.declared_flag(end, "isEnd"))
+        // an event of a message stands where a flow has an end
+        .filter(|&&end| sysml_model::relates_through(model, end))
         .filter_map(|&end| {
             let reached = sysml_model::end_reaches(model, end);
             let named: Vec<&str> = reached.iter().filter_map(|&it| model.name(it)).collect();

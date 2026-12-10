@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use sysml_corpus::{kerml_examples, sysml_examples};
 use sysml_diagram::{definition_diagram, interconnection_diagram, Diagram, Relation, Shape};
-use sysml_model::{ElementId, ElementKind, Model, Value};
+use sysml_model::{ElementId, ElementKind, Model, Role, Value};
 use sysml_semantics::Workspace;
 
 fn loaded(path: &std::path::Path) -> Workspace {
@@ -24,6 +24,37 @@ fn loaded(path: &std::path::Path) -> Workspace {
     );
     ws.resolve_all();
     ws
+}
+
+/// A name the way the notation writes one: bare where it is a basic
+/// name, in single quotes where it is not.
+fn spelled(name: &str) -> String {
+    let mut letters = name.chars();
+    let basic = letters
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && letters.all(|ch| ch.is_alphanumeric() || ch == '_');
+    match basic {
+        true => name.to_string(),
+        false => format!("'{}'", name.replace('\\', "\\\\").replace('\'', "\\'")),
+    }
+}
+
+/// The `Identification` a name compartment begins with: `<short> name`,
+/// either half alone where that is all there is, and nothing for an
+/// element that answers to no name.
+fn identification(model: &Model, id: ElementId) -> String {
+    let short = model
+        .maybe(id, "declaredShortName")
+        .and_then(Value::as_str)
+        .map(|short| format!("<{}>", spelled(short)));
+    let name = model.effective_name(id).map(spelled);
+    match (short, name) {
+        (Some(short), Some(name)) if model.name(id).is_some() => format!("{short} {name}"),
+        (Some(short), _) => short,
+        (None, Some(name)) => name,
+        (None, None) => String::new(),
+    }
 }
 
 /// Properties every drawing must have, whatever it is a drawing of.
@@ -40,7 +71,7 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
             // the model does: the name first, then the type it was
             // declared with and how many of it there are, if either
             Shape::Box => {
-                let name = model.effective_name(node.id).unwrap_or_default();
+                let name = identification(model, node.id);
                 // `if c { ... }` is a node whether or not it was given a
                 // name, and the keyword above it says what it is; every
                 // other box has to name what it stands for
@@ -52,16 +83,41 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
                     !node.name.is_empty() || may_be_nameless,
                     "{where_}: a box with no name"
                 );
-                // -- and then `«parallel»` for a parallel state, or the
-                // `ordered`/`nonunique` that follow a multiplicity
-                let said = node.name.strip_prefix(name).is_some_and(|rest| {
-                    rest.is_empty()
+                // -- and then `«parallel»` for a parallel state, the
+                // `ordered`/`nonunique` that follow a multiplicity, what
+                // it says it references, or what else it answers to
+                // -- after the `^` of what the view holds because a
+                // supertype or a definition declares it, and before the
+                // value a feature drawn as a node keeps
+                let written = node.name.strip_prefix('^').unwrap_or(&node.name);
+                // an `entry`, `do` or `exit` action written in place has
+                // no name, and its node says what was declared instead:
+                // `assign t := 1`
+                let in_place = may_be_nameless
+                    && matches!(
+                        model.member_role(node.id),
+                        Some(Role::Entry | Role::Do | Role::Exit)
+                    );
+                let said = in_place
+                    || written.strip_prefix(&name).is_some_and(|rest| {
+                        rest.is_empty()
                         || rest.starts_with(" :")
+                        // a nameless step is all type: `then action : A;`
+                        || (name.is_empty() && rest.starts_with(": "))
                         || rest.starts_with('[')
-                        || [" \u{ab}parallel\u{bb}", " ordered", " nonunique"]
-                            .iter()
-                            .any(|after| rest.starts_with(after))
-                });
+                        || [
+                            " \u{ab}parallel\u{bb}",
+                            " ordered",
+                            " nonunique",
+                            " references ",
+                            " \u{ab}alias\u{bb} ",
+                            " = ",
+                            " := ",
+                            " default ",
+                        ]
+                        .iter()
+                        .any(|after| rest.starts_with(after))
+                    });
                 assert!(
                     said,
                     "{where_}: box `{}` does not name {:?}",
@@ -99,13 +155,17 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
                     node.name
                 );
             }
-            // a note carries what a comment says or what a metadata
-            // usage was declared as, and nothing else has one
+            // a note carries what a comment, a `doc` or a `rep` says or
+            // what a metadata usage was declared as, and nothing else has
+            // one
             Shape::Note => {
                 assert!(
                     matches!(
                         model.kind(node.id),
-                        ElementKind::Comment | ElementKind::MetadataUsage
+                        ElementKind::Comment
+                            | ElementKind::Documentation
+                            | ElementKind::TextualRepresentation
+                            | ElementKind::MetadataUsage
                     ),
                     "{where_}: a {:?} drawn as a note",
                     model.kind(node.id)
@@ -200,21 +260,65 @@ fn definition_diagrams_are_faithful_to_their_models() {
         let where_ = path.file_name().unwrap().to_string_lossy().to_string();
         check_shape(&diagram, model, &where_);
 
-        // every box is a named classifier of this file, and nothing else
-        // is -- a note stands for the comment or metadata it holds, and a
-        // dot for the n-ary dependency its links meet at
-        let drawn: Vec<ElementId> = diagram
+        // every box is a named classifier of this file or a usage drawn
+        // beside them, and nothing else is -- a note stands for the
+        // comment or metadata it holds, and a dot for the n-ary
+        // dependency or connection its links meet at
+        let boxes: Vec<ElementId> = diagram
             .nodes
             .iter()
             .filter(|node| !matches!(node.shape, Shape::Note | Shape::ConnectionDot))
             .map(|node| node.id)
             .collect();
-        for &id in &drawn {
+        let (drawn, usages): (Vec<ElementId>, Vec<ElementId>) = boxes
+            .iter()
+            .partition(|&&id| model.kind(id).is_a(ElementKind::Classifier));
+        // the definitions come first, so an edge's index into the boxes
+        // is its index into them
+        assert_eq!(
+            boxes[..drawn.len()],
+            drawn[..],
+            "{where_}: a usage is drawn before a definition"
+        );
+        // A usage with a box is one a package holds, or one a type owns
+        // where that type has a box itself: `composite-feature-membership`
+        // runs from a type node to a usage node, and a usage whose owner
+        // is not drawn has nothing to be joined to.
+        for &id in &usages {
             assert!(
-                model.kind(id).is_a(ElementKind::Classifier),
-                "{where_}: {:?} is not a classifier",
-                id
+                model.kind(id).is_a(ElementKind::Usage) || model.kind(id).is_a(ElementKind::Step),
+                "{where_}: {id:?} is neither a classifier nor a usage"
             );
+            let owner = model.owner(id).expect("a usage is owned");
+            assert!(
+                !model.kind(owner).is_a(ElementKind::Type) || boxes.contains(&owner),
+                "{where_}: {id:?} is drawn and the type that owns it is not"
+            );
+        }
+        // and no diamond or portion marker ends on a definition: each
+        // ends on the feature, which is joined to what defines it
+        for edge in &diagram.edges {
+            if matches!(
+                edge.relation,
+                Relation::Composition | Relation::Reference | Relation::Portion
+            ) {
+                let reached = diagram.nodes[edge.to].id;
+                assert!(
+                    !model.kind(reached).is_a(ElementKind::Classifier),
+                    "{where_}: a {:?} ends on the definition {reached:?}",
+                    edge.relation
+                );
+            }
+        }
+        // and every part a package holds by name is one of them
+        for id in model.descendants(ws.root()) {
+            let kind = model.kind(id);
+            let held_by_a_package = model
+                .owner(id)
+                .is_some_and(|owner| !model.kind(owner).is_a(ElementKind::Type));
+            if kind == ElementKind::PartUsage && held_by_a_package && model.name(id).is_some() {
+                assert!(usages.contains(&id), "{where_}: part {id:?} has no box");
+            }
         }
         let definitions: Vec<ElementId> = model
             .descendants(ws.root())
@@ -306,10 +410,17 @@ fn interconnection_diagrams_only_draw_what_is_in_scope() {
             // element itself stands for the boundary the rest is drawn
             // inside, where it is assembled from nothing and all there
             // is to show is what sits on that boundary.
+            let drawn: HashSet<ElementId> = diagram.nodes.iter().map(|node| node.id).collect();
             for node in &diagram.nodes {
                 let holder = model.owner(node.id).expect("a drawn member has an owner");
+                // a note is written in the element or in one of the
+                // members it is drawn beside
+                let beside = node.shape == Shape::Note && drawn.contains(&holder);
                 assert!(
-                    node.id == owner || holder == owner || specializes(model, owner, holder),
+                    node.id == owner
+                        || holder == owner
+                        || beside
+                        || specializes(model, owner, holder),
                     "{where_}: `{}` is neither its own nor inherited",
                     node.name
                 );

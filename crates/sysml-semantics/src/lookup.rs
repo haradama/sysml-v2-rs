@@ -861,7 +861,22 @@ impl Workspace {
         // `perform providePower.generateTorque;` subsets the performed
         // feature, so the usage answers to `generateTorque` -- the same
         // target `supertypes_of` already inherits members through.
-        if let Some(segments) = adapter_target_segments(node) {
+        //
+        // A satisfaction does not. `PerformActionUsage::namingFeature`
+        // is "the performedAction", and `ConstraintUsage::namingFeature`
+        // names a constraint after what it refers to only "if
+        // owningFeatureMembership ... oclIsKindOf(
+        // RequirementConstraintMembership)": a `satisfy spec by v;` in a
+        // part is under neither, and answers to no name. Named `spec`,
+        // it stood beside the requirement it satisfies wherever an
+        // `import P::**` reached both, and `verify spec.r { :>> m = x; }`
+        // redefined the `m` of the satisfaction, whose value is bound,
+        // where it meant the requirement's, whose value is a default.
+        let satisfies = self
+            .model
+            .kind(elem)
+            .is_a(ElementKind::SatisfyRequirementUsage);
+        if let Some(segments) = adapter_target_segments(node).filter(|_| !satisfies) {
             return segments.last().cloned();
         }
         let leads_with_return = node

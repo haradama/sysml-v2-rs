@@ -1440,7 +1440,8 @@ impl<'a> Generator<'a> {
             .model
             .owned(usage)
             .iter()
-            .filter(|&&child| self.model.flag(child, "isEnd"))
+            // an event of a message stands where a flow has an end
+            .filter(|&&child| sysml_model::relates_through(self.model, child))
             .map(|&child| sysml_model::end_reaches(self.model, child))
             .filter(|chain| !chain.is_empty())
             .collect();
