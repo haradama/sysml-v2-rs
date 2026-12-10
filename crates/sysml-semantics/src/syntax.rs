@@ -1005,6 +1005,7 @@ pub(crate) fn end_operands(node: &SyntaxNode, of: ElementKind) -> Vec<SyntaxNode
                             token.kind(),
                             SyntaxKind::SUCCESSION_KW
                                 | SyntaxKind::TRANSITION_KW
+                                | SyntaxKind::MESSAGE_KW
                                 | SyntaxKind::ALL_KW
                         )
                 })

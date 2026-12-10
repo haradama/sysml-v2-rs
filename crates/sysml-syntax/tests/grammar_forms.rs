@@ -834,12 +834,17 @@ fn a_state_acts_with_an_action_and_a_transition_leaves_a_state() {
             "state def S { state a; accept T do part p then a; }",
             "`do` is followed by the action it performs",
         ),
+        // first in its body, there is no state for it to be written after
         (
-            "state def S { state a; transition then a; }",
+            "state def S { transition then a; state a; }",
             "expected the state the transition leaves",
         ),
         (
-            "state def S { state a; transition accept T then a; }",
+            "state def S { transition accept T then a; state a; }",
+            "expected the state the transition leaves",
+        ),
+        (
+            "transition if g then a;",
             "expected the state the transition leaves",
         ),
         (
@@ -856,6 +861,13 @@ fn a_state_acts_with_an_action_and_a_transition_leaves_a_state() {
         "state def S { entry accept T; do send x to y; exit assign x := 1; }",
         "state def S { state a; accept T do then a; accept T do action D then a; }",
         "state def S { state a; accept T do b then a; accept T do send x to y then a; }",
+        // `TargetTransitionUsage = ... ( 'transition' ( ...
+        // TriggerActionMember )? ( GuardExpressionMember )? (
+        // EffectBehaviorMember )? | ... )? 'then' ...` leaves the state
+        // it is written after
+        "state def S { state a; transition then a; }",
+        "state def S { state a; transition accept T if g do h then a; }",
+        "state def S { state a; transition if g then a; transition do h then a; }",
         "state def S { state a; state b; transition a then b; }",
         "state def S { state a; state b; transition t first a then b; }",
         "state def S { state a; state b; transition first a accept T if g do x then b; }",
@@ -1112,4 +1124,284 @@ fn a_backslash_escapes_only_what_the_lexical_grammar_lists() {
                 .replace("part", "feature"),
         );
     }
+}
+
+/// `ExhibitStateUsage = OccurrenceUsagePrefix 'exhibit' (
+/// OwnedReferenceSubsetting FeatureSpecializationPart? | 'state'
+/// UsageDeclaration ) ValuePart? StateUsageBody`: the state it names has
+/// the body of a state, as the one it declares has.
+#[test]
+fn an_exhibited_state_may_be_parallel() {
+    reads("part p { exhibit s parallel { state a; } }");
+    reads("part p { exhibit a.s :> t parallel { } exhibit state u parallel { } }");
+    says(
+        "part p { perform s parallel { } }",
+        Dialect::SysML,
+        "`parallel` is said of a state",
+    );
+}
+
+/// `PartUsage = OccurrenceUsagePrefix 'part' Usage`, whose prefix may say
+/// which portion of an occurrence the part is.
+#[test]
+fn a_portion_after_then_is_the_prefix_of_the_usage_after_it() {
+    let parsed = reads("part p { then snapshot part b; }");
+    let usages = nodes(&parsed, SyntaxKind::USAGE);
+    let b = usages.last().expect("the part");
+    let words: Vec<SyntaxKind> = b
+        .children_with_tokens()
+        .map(|it| it.kind())
+        .filter(|it| !it.is_trivia())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            SyntaxKind::SNAPSHOT_KW,
+            SyntaxKind::PART_KW,
+            SyntaxKind::NAME,
+            SyntaxKind::BODY
+        ]
+    );
+    reads("part p { then timeslice #m action c; then snapshot e; then timeslice f[1]; }");
+}
+
+/// Every place an expression writes `[QualifiedName]` takes one rooted at
+/// `$`, and a step of a chain and a named argument take one that is
+/// qualified.
+#[test]
+fn an_expression_writes_a_qualified_name_wherever_the_grammar_does() {
+    for text in [
+        "attribute c = a.P::b;",
+        "attribute c = a.P::b.Q::R::c + 1;",
+        "bind a.P::b = d;",
+        "action z { assign a.P::b := 1; }",
+        "attribute c = F(F::x = 1);",
+        "attribute c = F($::P::F::x = 1, F::y = 2);",
+        "part c = new $::P::T();",
+        "attribute c = a->$::P::f();",
+        "attribute c = a->f $::P::g;",
+        "attribute c = a->f.g();",
+        "attribute c = all $::P::T;",
+        "attribute c = a istype $::P::T;",
+        "attribute c = a @ $::P::T and (@ $::P::T) and (as $::P::T) == 1;",
+    ] {
+        reads(text);
+        reads_kerml(
+            &text
+                .replace("attribute", "feature")
+                .replace("part", "feature")
+                .replace("bind a.P::b", "binding x of a.P::b")
+                .replace("action z { assign a.P::b := 1; }", "feature;"),
+        );
+    }
+    let parsed = reads("attribute c = a.P::b;");
+    assert!(nodes(&parsed, SyntaxKind::PATH_EXPR)[0]
+        .text()
+        .to_string()
+        .ends_with("P::b"));
+    says(
+        "attribute c = F(F::x = 1, 2);",
+        Dialect::SysML,
+        "all named or all positional",
+    );
+}
+
+/// `PayloadFeature = Identification? PayloadFeatureSpecializationPart
+/// ValuePart? | ...`, in a flow, a message and an `accept`.
+#[test]
+fn a_payload_is_identified_as_anything_else_is() {
+    for text in [
+        "flow of <s> p : T from a.x to b.y;",
+        "flow f of <s> : T from a.x to b.y;",
+        "flow f of : T from a.x to b.y;",
+        "message of <s> p : T;",
+        "action a { accept <s> p : T; }",
+    ] {
+        let parsed = reads(text);
+        assert_eq!(
+            nodes(&parsed, SyntaxKind::SHORT_NAME).len(),
+            usize::from(text.contains('<')),
+            "{text}"
+        );
+    }
+}
+
+/// `ExtendedUsage = UnextendedUsagePrefix UsageExtensionKeyword+ Usage`,
+/// and a `Usage` may say nothing.
+#[test]
+fn a_user_defined_keyword_may_be_all_a_usage_says() {
+    let parsed = reads("part q { #m; #m { part x; } private #m #n; }");
+    assert_eq!(nodes(&parsed, SyntaxKind::PREFIX_METADATA).len(), 4);
+    assert_eq!(nodes(&parsed, SyntaxKind::USAGE).len(), 5);
+    // with nothing after it, it is still being written
+    says("part q { #m }", Dialect::SysML, "expected a member");
+}
+
+/// Where a name is declared or referred to, an expression is neither, and
+/// a reserved word is no name. Each of these lost what it said: the
+/// element came out with no name, or relating nothing.
+#[test]
+fn an_expression_or_a_reserved_word_is_no_name() {
+    for (text, wanted) in [
+        ("attribute x and y;", "expected the name it declares"),
+        ("action x-y { }", "expected the name it declares"),
+        ("part x == y;", "expected the name it declares"),
+        ("part x->y;", "expected the name it declares"),
+        ("ref x-y;", "expected the name it declares"),
+        (
+            "requirement r { subject a-b; }",
+            "expected the name it declares",
+        ),
+        ("package 1;", "expected the name it declares, found `1`"),
+        ("package true;", "`true` is reserved"),
+        ("package for { }", "`for` is reserved"),
+        ("part def all;", "`all` is reserved"),
+        ("dependency a-b to c;", "`a-b` is an expression"),
+        ("dependency a to b, c+d;", "`c+d` is an expression"),
+        ("dependency accept to b;", "`accept` is reserved"),
+        ("dependency a to if;", "`if` is reserved"),
+        ("part p { satisfy r by b+c; }", "`b+c` is an expression"),
+        ("part p { satisfy true by x; }", "`true` is an expression"),
+        ("part p { perform d-e; }", "`d-e` is an expression"),
+        ("part p { perform f(x); }", "`f(x)` is an expression"),
+        ("part p { variant a-b; }", "`a-b` is an expression"),
+        ("state s { entry d+e; }", "`d+e` is an expression"),
+        (
+            "state s { state a; accept T do b+c then a; }",
+            "`b+c` is an expression",
+        ),
+        (
+            "state s { state a; transition a-b then a; }",
+            "`a-b` is an expression",
+        ),
+        ("action a { first b-c then d; }", "`b-c` is an expression"),
+        ("action a { first b then c-d; }", "`c-d` is an expression"),
+        ("connect a-b to c;", "`a-b` is an expression"),
+        ("connect a to b-c;", "`b-c` is an expression"),
+        ("connect accept to b;", "`accept` is reserved"),
+        ("connect a to if;", "`if` is reserved"),
+        ("flow a-b to c;", "`a-b` is an expression"),
+        ("flow f from a to b-c;", "`b-c` is an expression"),
+        ("interface a+b to c;", "`a+b` is an expression"),
+    ] {
+        says(text, Dialect::SysML, wanted);
+    }
+    for (text, wanted) in [
+        ("subset a-b subsets c;", "`a-b` is an expression"),
+        ("succession a-b then c;", "`a-b` is an expression"),
+        ("connector c from a to b-c;", "`b-c` is an expression"),
+    ] {
+        says(text, Dialect::KerML, wanted);
+    }
+    // what a statement is handed, as against what it relates, is any
+    // expression
+    for text in [
+        "action a { send x + 1 via p.q to f(y); then send x to b-c; }",
+        "action a { terminate x; while a-b > 0 { } if a-b > 0 { } for i in a+b { } }",
+        "action a { accept s after x + 1; accept when a-b > 0 via p; }",
+        "state s { state a; accept T if a-b > 0 do send x to b-c then a; }",
+        "connect [1] a.b to [1] $::c::d;",
+        "connect (a, b.c);",
+        "succession all a then b;",
+        "part p { perform a.b[1]; event x; satisfy r by b.c; render $::r; }",
+        "part x = y - z;",
+    ] {
+        if text.starts_with("succession all") {
+            reads_kerml(text);
+        } else {
+            reads(text);
+        }
+    }
+}
+
+/// A declaration left without its `;` is said to be where a statement
+/// follows it, as where a declaration does, and the statement is read.
+#[test]
+fn a_statement_ends_no_declaration_before_it() {
+    for (text, kind) in [
+        ("part def A\nperform b;", SyntaxKind::USAGE),
+        ("part x\nconnect a to b;", SyntaxKind::CONNECTOR_STMT),
+        ("part x : X\nperform b;", SyntaxKind::USAGE),
+        ("package P\nimport A::*;", SyntaxKind::IMPORT),
+        ("state s\naccept T then s;", SyntaxKind::CONTROL_STMT),
+        ("attribute a = 1\nfirst a then b;", SyntaxKind::CONTROL_STMT),
+    ] {
+        says(
+            text,
+            Dialect::SysML,
+            "the declaration before it is not ended",
+        );
+        let last = parse(text).syntax().children().last().expect("a member");
+        assert_eq!(last.kind(), kind, "{text}");
+    }
+    for text in ["part x to y;", "attribute x : T of y;", "state s from a;"] {
+        says(text, Dialect::SysML, "nothing is joined to a declaration");
+    }
+    // `part accept;` is one declaration all the same
+    says("part accept;", Dialect::SysML, "`accept` is reserved");
+}
+
+/// What the grammar writes once, or with another word.
+#[test]
+fn a_declaration_is_counted_once_and_a_definition_is_of_a_kind() {
+    for text in ["part x [1] : T [2];", "part x [1] :> y, z [2] = 3;"] {
+        says(text, Dialect::SysML, "a multiplicity is already given");
+    }
+    says(
+        "feature f [1] : A [2];",
+        Dialect::KerML,
+        "a multiplicity is already given",
+    );
+    says("def E;", Dialect::SysML, "what kind it is of");
+    says("abstract def E;", Dialect::SysML, "what kind it is of");
+    says("standard package P;", Dialect::SysML, "expected `library`");
+    says("action a { assign x = 1; }", Dialect::SysML, "with `:=`");
+    for text in [
+        "#m def E; individual def F; abstract #m def G;",
+        "standard library package P; library package Q;",
+        "action a { assign x := 1; action b assign x := a == 1; }",
+        "connect [1] a to [2] b; connection c [3] connect [1] a to [2] b;",
+        "action a { first [1] b then [2] c; }",
+        "part x : T [2] :> y;",
+    ] {
+        reads(text);
+    }
+    reads_kerml("binding [1] a = [1] b; feature f [1] : A; connector c [1] from [1] a to [2] b;");
+}
+
+/// `MessageDeclaration = UsageDeclaration ... ( 'from' MessageEventMember
+/// 'to' MessageEventMember )? | MessageEventMember 'to'
+/// MessageEventMember`, and `FlowDeclaration` the same: with no `from`,
+/// what stands before the `to` is an end and no name.
+#[test]
+fn what_a_flow_or_a_message_runs_from_is_not_its_name() {
+    for text in [
+        "message a to b;",
+        "abstract message a.e to b.f;",
+        "flow a to b;",
+        "flow $::P::a.x to b;",
+        "succession flow a to b;",
+        "action x { action a; then message a to b.f; then flow a to b; }",
+    ] {
+        let parsed = reads(text);
+        let names = declared(&parsed);
+        assert!(!names.contains(&"b".to_string()), "{text}: {names:?}");
+        assert_eq!(
+            names.len(),
+            2 * usize::from(text.starts_with("action")),
+            "{text}: {names:?}"
+        );
+    }
+    for text in [
+        "message m from a to b;",
+        "flow m of T from a to b;",
+        "message m;",
+    ] {
+        assert_eq!(declared(&reads(text)), ["m"], "{text}");
+    }
+    says(
+        "message a-b to c;",
+        Dialect::SysML,
+        "`a-b` is an expression",
+    );
 }
