@@ -102,6 +102,18 @@ pub enum ImportError {
     /// missing `@type`, it would send a reader looking for something that was
     /// there all along.
     Unreadable(usize, String),
+    /// A property whose value is not what the metamodel says it holds: a
+    /// number for a name, a word that is no literal of the enumeration, a
+    /// reference to an element of the wrong metaclass. Passed over, the
+    /// model would say less than the document does and nobody would know.
+    IllTyped {
+        /// The element, by its metaclass and its `@id`.
+        element: String,
+        /// The property.
+        property: String,
+        /// What is wrong with the value.
+        why: String,
+    },
 }
 
 impl std::fmt::Display for ImportError {
@@ -117,6 +129,11 @@ impl std::fmt::Display for ImportError {
             ImportError::NotJson(why) => write!(f, "not JSON: {why}"),
             ImportError::NotAnObject(i) => write!(f, "element {i} is not a JSON object"),
             ImportError::Unreadable(i, why) => write!(f, "element {i} cannot be read: {why}"),
+            ImportError::IllTyped {
+                element,
+                property,
+                why,
+            } => write!(f, "{property:?} of {element} {why}"),
             ImportError::SharedOwnership(id) => write!(f, "two elements own {id:?}"),
             ImportError::OwnershipCycle(id) => {
                 write!(
@@ -3045,7 +3062,8 @@ fn fill_end(
 
 /// Rebuild a model from interchange JSON. Returns the model and the root
 /// elements (those without an owner). Unknown properties are ignored;
-/// unknown metaclasses and dangling references are errors.
+/// unknown metaclasses, dangling references and a value of a shape the
+/// property cannot hold are errors.
 pub fn from_json(json: &Json) -> Result<(Model, Vec<ElementId>), ImportError> {
     let array = json.as_array().ok_or(ImportError::NotAnArray)?;
     let (model, roots, _) = read_elements(&array.iter().map(Element::Built).collect::<Vec<_>>())?;
@@ -3281,10 +3299,17 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
         };
         let bridge = source.read(0)?;
         let bridge = &bridge;
-        let members: Vec<ElementId> = bridge["ownedRelatedElement"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        if let Some(written) = bridge["visibility"].as_str() {
+            if Vis::written(written).is_none() {
+                return Err(ill_typed(
+                    &described(bridge),
+                    "visibility",
+                    format!("is {written:?}, which is no VisibilityKind"),
+                ));
+            }
+        }
+        let members: Vec<ElementId> = listed(bridge, "ownedRelatedElement")?
+            .iter()
             .map(resolve)
             .collect::<Result<_, _>>()?;
         for &member in &members {
@@ -3331,8 +3356,8 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
     let mut edges: Vec<(ElementId, ElementId, bool)> = Vec::new();
     for (&(index, source), id) in created.iter().zip(&ids) {
         let kind = model.kind(*id);
-        let object = source.read(index)?;
-        let object = object.as_object().expect("validated in pass 1");
+        let read = source.read(index)?;
+        let object = read.as_object().expect("validated in pass 1");
         let mut own = |child: ElementId, derived: bool| {
             if stated.insert((*id, child, derived)) {
                 edges.push((*id, child, derived));
@@ -3359,12 +3384,12 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
                 | "target"
                 | "importedElement" => continue,
                 "ownedElement" | "ownedRelatedElement" => {
-                    for child in value.as_array().into_iter().flatten() {
+                    for child in listed(&read, key)? {
                         own(resolve(child)?, key == "ownedElement");
                     }
                 }
                 "ownedRelationship" => {
-                    for related in value.as_array().into_iter().flatten() {
+                    for related in listed(&read, key)? {
                         for child in through(&mut model, related)? {
                             own(child, false);
                         }
@@ -3407,7 +3432,9 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
                     if meta.derived && !STORED_DERIVED.contains(&key.as_str()) {
                         continue;
                     }
-                    let converted = match convert_value(meta, value, &resolve) {
+                    let of = |id: ElementId| model.kind(id);
+                    let wrong = |why: String| ill_typed(&described(&read), key, why);
+                    let converted = match convert_value(meta, value, &resolve, &of, &wrong) {
                         // an import may name the membership an element was
                         // reached through, which folded into an edge here:
                         // what it imports is the element on the far side,
@@ -3586,48 +3613,132 @@ fn enum_literal(ty: sysml_model::EnumType, text: &str) -> Option<&'static str> {
     })
 }
 
+/// An element of a document, named for somebody to find it by.
+fn described(object: &Json) -> String {
+    let said = |key: &str| object[key].as_str().unwrap_or_default().to_string();
+    format!("{} {:?}", said("@type"), said("@id"))
+}
+
+fn ill_typed(element: &str, property: &str, why: String) -> ImportError {
+    ImportError::IllTyped {
+        element: element.to_string(),
+        property: property.to_string(),
+        why,
+    }
+}
+
+/// A value, short enough to say in a message.
+fn shown(value: &Json) -> String {
+    const ENOUGH: usize = 60;
+    let said = value.to_string();
+    match said.char_indices().nth(ENOUGH) {
+        Some((at, _)) => format!("{}...", &said[..at]),
+        None => said,
+    }
+}
+
+/// The references a list of what an element owns holds: none where the
+/// document leaves it out, and an error where it is no list of them.
+fn listed<'j>(object: &'j Json, property: &str) -> Result<&'j [Json], ImportError> {
+    let items = match &object[property] {
+        Json::Null => return Ok(&[]),
+        Json::Array(items) => items,
+        other => {
+            return Err(ill_typed(
+                &described(object),
+                property,
+                format!("is {}, not a list of references", shown(other)),
+            ))
+        }
+    };
+    match items.iter().find(|it| !it["@id"].is_string()) {
+        Some(other) => Err(ill_typed(
+            &described(object),
+            property,
+            format!("holds {}, not a reference", shown(other)),
+        )),
+        None => Ok(items),
+    }
+}
+
 /// The value `value` gives a property shaped as `meta` says, if any.
 ///
-/// A value of another shape is skipped, as foreign JSON always has been
-/// here, rather than stored as given: `"isAbstract": 1` or `"value": 1.5`
-/// on a `LiteralInteger` went into the model, which panicked where the
-/// model checks what it is handed and was written back out wrongly where
-/// it does not.
+/// `kind_of` is the metaclass of an element the model holds, and `wrong`
+/// makes an error of what is the matter with the value: one of another
+/// shape -- `"isAbstract": "yes"`, `"declaredName": 5`, a `type` that is a
+/// package -- is refused. Skipped, as it used to be, the element came in
+/// without what the document said of it, and nothing said so.
 fn convert_value(
     meta: &sysml_model::FeatureMeta,
     value: &Json,
     resolve: &dyn Fn(&Json) -> Result<ElementId, ImportError>,
+    kind_of: &dyn Fn(ElementId) -> ElementKind,
+    wrong: &dyn Fn(String) -> ImportError,
 ) -> Result<Option<Value>, ImportError> {
-    let converted = match (meta.ty, value) {
+    let not = |what: &str| wrong(format!("is {}, not {what}", shown(value)));
+    let referred = |wanted: ElementKind, it: &Json| -> Result<ElementId, ImportError> {
+        if !it["@id"].is_string() {
+            return Err(wrong(format!("holds {}, not a reference", shown(it))));
+        }
+        let id = resolve(it)?;
+        // what an import imports is kept as the element at the far side
+        // of the membership the document names, and a derived property is
+        // what a writer worked out: `referent` is a type where the name
+        // an expression refers to is one
+        let exactly =
+            !meta.derived && !matches!(meta.name, "importedMembership" | "importedNamespace");
+        // and one kind of type where another belongs -- `satisfy R` of a
+        // requirement definition -- is a model that breaks a constraint,
+        // which is for `check` to say of it, and not a document that
+        // cannot be one
+        let found = kind_of(id);
+        let types = found.is_a(ElementKind::Type) && wanted.is_a(ElementKind::Type);
+        if exactly && !types && !found.is_a(wanted) {
+            return Err(wrong(format!(
+                "refers to {}, which is a {} and no {}",
+                it["@id"],
+                found.name(),
+                wanted.name()
+            )));
+        }
+        Ok(id)
+    };
+    Ok(Some(match (meta.ty, value) {
         (_, Json::Null) => return Ok(None),
         // `aliasIds: []`: the model holds no list of plain values, and a
         // list of them is skipped as it always was
         (FeatureType::Data(_) | FeatureType::Enumeration(_), Json::Array(_)) if meta.many => {
             return Ok(None);
         }
-        (FeatureType::Data(PrimitiveType::Boolean), Json::Bool(b)) => Some(Value::Bool(*b)),
-        (FeatureType::Data(PrimitiveType::Real), Json::Number(n)) => n.as_f64().map(Value::Real),
-        (FeatureType::Data(PrimitiveType::Real), Json::String(text)) => {
-            text.parse::<f64>().ok().map(Value::Real)
+        (FeatureType::Data(PrimitiveType::Boolean), Json::Bool(b)) => Value::Bool(*b),
+        (FeatureType::Data(PrimitiveType::Boolean), _) => return Err(not("true or false")),
+        (FeatureType::Data(PrimitiveType::Real), it) => {
+            let number = match it {
+                Json::Number(n) => n.as_f64(),
+                Json::String(text) => text.parse::<f64>().ok(),
+                _ => None,
+            };
+            Value::Real(number.ok_or_else(|| not("a number"))?)
         }
-        (
-            FeatureType::Data(PrimitiveType::Integer | PrimitiveType::UnlimitedNatural),
-            Json::Number(n),
-        ) => n.as_i64().map(Value::Int),
-        (FeatureType::Data(PrimitiveType::String), Json::String(s)) => {
-            Some(Value::String(s.clone()))
+        (FeatureType::Data(PrimitiveType::Integer | PrimitiveType::UnlimitedNatural), it) => {
+            Value::Int(it.as_i64().ok_or_else(|| not("a whole number that fits"))?)
         }
-        (FeatureType::Enumeration(ty), Json::String(text)) => {
-            return Ok(enum_literal(ty, text).map(Value::EnumLit));
-        }
-        (FeatureType::Class(_), Json::Object(_)) => Some(Value::Ref(resolve(value)?)),
-        (FeatureType::Class(_), Json::Array(items)) if meta.many => {
-            let refs: Result<Vec<_>, _> = items.iter().map(resolve).collect();
-            Some(Value::RefList(refs?))
-        }
-        _ => None,
-    };
-    Ok(converted)
+        (FeatureType::Data(PrimitiveType::String), Json::String(s)) => Value::String(s.clone()),
+        (FeatureType::Data(PrimitiveType::String), _) => return Err(not("a string")),
+        (FeatureType::Enumeration(ty), it) => Value::EnumLit(
+            it.as_str()
+                .and_then(|text| enum_literal(ty, text))
+                .ok_or_else(|| wrong(format!("is {}, which is no {ty:?}", shown(it))))?,
+        ),
+        (FeatureType::Class(wanted), Json::Array(items)) if meta.many => Value::RefList(
+            items
+                .iter()
+                .map(|it| referred(wanted, it))
+                .collect::<Result<_, _>>()?,
+        ),
+        (FeatureType::Class(wanted), Json::Object(_)) => Value::Ref(referred(wanted, value)?),
+        (FeatureType::Class(_), _) => return Err(not("a reference")),
+    }))
 }
 
 #[cfg(test)]
@@ -5316,19 +5427,23 @@ mod tests {
                 { "@type": "PartDefinition", "@id": "a" },
             ]),
         ] {
-            // skipped, as `tolerates_nulls_and_foreign_properties` has a
-            // list where a flag belongs skipped
-            let (model, roots) = from_json(&wrong).unwrap();
+            // refused by the property: read without it, the model says
+            // less than the document does
             let property = wrong[0]
                 .as_object()
                 .unwrap()
                 .keys()
                 .find(|key| !key.starts_with('@'))
                 .unwrap();
-            assert_eq!(model.get(roots[0], property), None, "{wrong}");
-            assert!(as_text(&wrong).is_ok(), "{wrong}");
+            for said in [from_json(&wrong).map(|_| ()), as_text(&wrong)] {
+                assert!(
+                    matches!(&said, Err(ImportError::IllTyped { property: of, .. }) if of == property),
+                    "{wrong}: {said:?}"
+                );
+            }
         }
-        // what is right still reads, `null` and an unknown literal as nothing
+        // what is right still reads, `null` as nothing, and a property
+        // the metaclass does not have is nobody's to check
         let right = json!([{ "@type": "PartDefinition", "@id": "a",
             "isAbstract": true, "declaredName": null, "visibility": "nowhere" }]);
         assert!(from_json(&right).is_ok());
@@ -5661,7 +5776,9 @@ mod tests {
             { "@type": "Package", "@id": "00000000-0000-0000-0000-000000000001",
               "declaredName": null,
               "someToolSpecificThing": 5,
-              "isImpliedIncluded": [1, 2] }
+              // derived, and so worked out again rather than read
+              "qualifiedName": 7,
+              "isImpliedIncluded": null }
         ]);
         let (model, roots) = from_json(&json).unwrap();
         // nothing but the identifier it came with, which is the one
@@ -5672,6 +5789,61 @@ mod tests {
                 "elementId",
                 &Value::String("00000000-0000-0000-0000-000000000001".to_string())
             )]
+        );
+    }
+
+    /// What the metamodel says a property holds is what it has to be given,
+    /// and what is not is said with the element and the property.
+    #[test]
+    fn a_value_of_another_shape_is_refused_by_the_element_and_the_property() {
+        let refused = |object: Json, property: &str, why: &str| {
+            let mut document = vec![
+                json!({ "@type": "Package", "@id": "p" }),
+                json!({ "@type": "PartDefinition", "@id": "d" }),
+            ];
+            document.push(object);
+            let said = from_json(&Json::Array(document)).unwrap_err().to_string();
+            assert_eq!(said, format!("{property:?} of {why}"));
+        };
+        refused(
+            json!({ "@type": "Package", "@id": "x", "declaredName": 5 }),
+            "declaredName",
+            "Package \"x\" is 5, not a string",
+        );
+        refused(
+            json!({ "@type": "PartUsage", "@id": "x", "direction": "sideways" }),
+            "direction",
+            "PartUsage \"x\" is \"sideways\", which is no FeatureDirectionKind",
+        );
+        refused(
+            json!({ "@type": "PartUsage", "@id": "x", "isAbstract": "yes" }),
+            "isAbstract",
+            "PartUsage \"x\" is \"yes\", not true or false",
+        );
+        refused(
+            json!({ "@type": "LiteralInteger", "@id": "x", "value": 1.5 }),
+            "value",
+            "LiteralInteger \"x\" is 1.5, not a whole number that fits",
+        );
+        refused(
+            json!({ "@type": "Package", "@id": "x", "ownedRelationship": "y" }),
+            "ownedRelationship",
+            "Package \"x\" is \"y\", not a list of references",
+        );
+        refused(
+            json!({ "@type": "Package", "@id": "x", "ownedElement": ["d"] }),
+            "ownedElement",
+            "Package \"x\" holds \"d\", not a reference",
+        );
+        refused(
+            json!({ "@type": "FeatureTyping", "@id": "x", "type": { "@id": "p" } }),
+            "type",
+            "FeatureTyping \"x\" refers to \"p\", which is a Package and no Type",
+        );
+        refused(
+            json!({ "@type": "FeatureTyping", "@id": "x", "type": "d" }),
+            "type",
+            "FeatureTyping \"x\" is \"d\", not a reference",
         );
     }
 
@@ -5687,7 +5859,6 @@ mod tests {
             { "@type": "StateSubactionMembership", "@id": "e", "kind": "do" },
             { "@type": "TransitionFeatureMembership", "@id": "f", "kind": "guard" },
             { "@type": "TriggerInvocationExpression", "@id": "g", "kind": "after" },
-            { "@type": "AttributeUsage", "@id": "h", "direction": "sideways" },
         ]);
         let (model, roots) = from_json(&json).unwrap();
         let literals: Vec<Option<&Value>> = [
@@ -5698,7 +5869,6 @@ mod tests {
             "kind",
             "kind",
             "kind",
-            "direction",
         ]
         .iter()
         .zip(&roots)
@@ -5718,8 +5888,6 @@ mod tests {
                 Some(&Value::EnumLit("do")),
                 Some(&Value::EnumLit("guard")),
                 Some(&Value::EnumLit("after")),
-                // no literal of the enumeration is spelled that way
-                None,
             ]
         );
     }
