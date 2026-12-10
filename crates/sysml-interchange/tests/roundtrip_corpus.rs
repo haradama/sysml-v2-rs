@@ -196,9 +196,7 @@ fn an_end_written_as_a_dotted_name_round_trips_its_chainings() {
         // ... | ownedRelatedElement += OwnedFeatureChain`
         let refers = objects
             .iter()
-            .find(|it| {
-                it["@id"] == end["owner"]["@id"] || it["referencedFeature"]["@id"] == end["@id"]
-            })
+            .find(|it| it["referencedFeature"]["@id"] == end["@id"])
             .expect("an end refers to it");
         assert_eq!(refers["@type"], "ReferenceSubsetting");
         let referring = objects
