@@ -57,3 +57,37 @@ fn a_closed_pipe_ends_the_output_quietly() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A disk that fills behind a redirect is no reader gone: whatever the
+/// command, what was to be written is not there, and the exit code says
+/// so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stdout_that_cannot_be_written_is_a_failure() {
+    let dir = std::env::temp_dir().join(format!("sysml-full-disk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("m.sysml");
+    std::fs::write(&model, "package P { part def A { attribute n; } }\n").unwrap();
+    let model = model.to_str().unwrap();
+    for args in [
+        vec!["--no-library", "diagram", model],
+        vec!["rustgen", model],
+        vec!["parse", "--tree", model],
+        vec!["--no-library", "export", model],
+        vec!["fmt", model],
+    ] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_sysml"))
+            .args(&args)
+            .stdout(full)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains("cannot write to stdout"), "{args:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

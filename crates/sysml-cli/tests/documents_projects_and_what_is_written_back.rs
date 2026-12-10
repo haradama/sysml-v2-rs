@@ -699,3 +699,106 @@ fn a_connection_of_two_things_has_two_ends() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A name that resolves to nothing leaves a relationship out of the
+/// document, and nothing in the document says so: `export` says it on
+/// stderr. The document and the exit code are what they were.
+#[test]
+fn an_export_of_a_model_with_a_name_unresolved_says_so() {
+    let dir = scratch("unresolved");
+    let file = written(&dir, "m.sysml", "package P { part a : Nope; }\n");
+    let out = sysml(&["export", file.to_str().unwrap()]);
+    assert!(out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("warning: 1 name(s) in this model"), "{said}");
+    assert!(serde_json::from_slice::<Value>(&out.stdout).is_ok());
+    let file = written(&dir, "m.sysml", "package P { part a; }\n");
+    let out = sysml(&["export", file.to_str().unwrap()]);
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writing over the model that was read would leave nothing of it.
+#[test]
+fn a_command_does_not_write_over_what_it_reads() {
+    let dir = scratch("over");
+    let text = "package P { part def A; }\n";
+    let file = written(&dir, "m.sysml", text);
+    let path = file.to_str().unwrap();
+    let roundabout = format!("{}/./m.sysml", dir.display());
+    let whole = dir.to_str().unwrap();
+    for args in [
+        vec!["export", path, "-o", path],
+        vec!["export", path, "-o", &roundabout],
+        vec!["diagram", whole, "-o", path],
+        vec!["rustgen", path, "-o", path],
+        vec!["import", path, "-o", path],
+    ] {
+        let out = sysml(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("is one of the files to read"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{args:?}");
+    }
+    // a file beside it is nobody's source, there already or not
+    let beside = dir.join("m.json");
+    for _ in 0..2 {
+        let out = sysml(&["export", path, "-o", beside.to_str().unwrap()]);
+        assert!(out.status.success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--format json` has a failure be a document too: a program is told
+/// what `stderr` tells a person.
+#[test]
+fn a_failure_is_json_where_json_was_asked_for() {
+    let dir = scratch("json-failure");
+    let good = written(&dir, "good.sysml", "package G { part def A; }\n");
+    let broken = written(&dir, "broken.sysml", "package P { part def ; } }\n");
+    let dangling = written(&dir, "dangling.sysml", "package D { part a : Nope; }\n");
+    let missing = dir.join("missing.sysml");
+    let svg = dir.join("d.svg");
+    let (good, broken, dangling, missing, svg) = (
+        good.to_str().unwrap(),
+        broken.to_str().unwrap(),
+        dangling.to_str().unwrap(),
+        missing.to_str().unwrap(),
+        svg.to_str().unwrap(),
+    );
+    let nowhere = format!("{}/no/such/directory.json", dir.display());
+    for (args, key) in [
+        (vec!["export", missing], "unreadable"),
+        (vec!["export", broken], "broken"),
+        (vec!["export", good, "-o", &nowhere], "error"),
+        (vec!["fmt", missing], "unreadable"),
+        (vec!["fmt", good, broken], "broken"),
+        (vec!["diagram", missing], "unreadable"),
+        (vec!["diagram", good, "--internal", "Nope"], "error"),
+        (vec!["diagram", good, "--skin", "nope"], "error"),
+        (vec!["diagram", dangling, "-o", svg], "unresolved"),
+        (vec!["rustgen", missing], "unreadable"),
+        (vec!["rustgen", broken], "broken"),
+        (vec!["rustgen", dangling], "unresolved"),
+    ] {
+        let out = sysml(&[&["--format", "json"], args.as_slice()].concat());
+        assert!(!out.status.success(), "{args:?}");
+        let said: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|why| panic!("{args:?}: {why}"));
+        assert_eq!(said["command"], args[0], "{said}");
+        assert_eq!(said["ok"], false, "{said}");
+        assert!(said["unreadable"].is_array(), "{said}");
+        let found = &said[key];
+        assert!(
+            !found.is_null() && *found != json!([]),
+            "{args:?}, {key}: {said}"
+        );
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+    // and what does not fail writes what it is for
+    let out = sysml(&["--format", "json", "fmt", good]);
+    assert!(out.status.success());
+    assert!(out.stdout.starts_with(b"package G"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
