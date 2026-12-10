@@ -2064,14 +2064,15 @@ fn a_dangling_typing_does_not_stop_the_implied_walk() {
         .find(|&id| model.kind(id) == sysml_model::ElementKind::AcceptActionUsage)
         .expect("the trigger was reified");
     // `checkAcceptActionUsageTriggerActionSpecialization`: a trigger is
-    // the `accepter` of the transition it is written on
+    // the `accepter` of the transition it is written on, in whose place it
+    // stands (SysML 8.4.14.3)
     let base = model
         .ids()
         .find(|&id| model.name(id) == Some("accepter"))
         .unwrap();
     assert!(model.owned(accept).iter().any(|&child| {
-        model.kind(child) == sysml_model::ElementKind::Subsetting
-            && model.get(child, "subsettedFeature") == Some(&sysml_model::Value::Ref(base))
+        model.kind(child) == sysml_model::ElementKind::Redefinition
+            && model.get(child, "redefinedFeature") == Some(&sysml_model::Value::Ref(base))
             && model.maybe(child, "isImplied") == Some(&sysml_model::Value::Bool(true))
     }));
     // the payload feature itself: its declared typing never resolved, so

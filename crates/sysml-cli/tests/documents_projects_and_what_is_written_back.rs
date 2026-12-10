@@ -147,7 +147,9 @@ fn a_document_is_one_root_namespace_and_follows_the_text() {
             "FeatureTyping",
             "OwningMembership",
             "Subsetting",
-            "OwningMembership"
+            "OwningMembership",
+            // `checkFeatureFeatureMembershipTypeFeaturing`
+            "TypeFeaturing (implied)"
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);

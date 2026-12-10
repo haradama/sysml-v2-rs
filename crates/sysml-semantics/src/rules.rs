@@ -394,7 +394,8 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// subsetting feature reaches by walking up. Read as the metamodel states
 /// it, it is asked of every subsetting, the implied ones too, and half the
 /// corpus fails it. It is run here as the pilot's `checkSubsetting` runs
-/// it: only of a subsetting the model writes, only where the subsetted
+/// it: only of a subsetting the model writes -- which those of the ends
+/// of a binding the standard implies are not -- only where the subsetted
 /// feature has a featuring type, and with `canAccess` recursing up through
 /// a featuring type that is itself a feature. `part e :> A::b::c;` beside
 /// `b` reaches nothing, and is reported; `part e :> b.c;` is not.
@@ -402,7 +403,7 @@ const MISREAD: [(&str, &str, &str); 9] = [
     (
         "validateSubsettingFeaturingTypes",
         "subsettingFeature.canAccess(subsettedFeature)",
-        "not isImplied and subsettingFeature <> null and subsettedFeature <> null and subsettedFeature.featuringType->notEmpty() implies\n\
+        "not isImplied and subsettingFeature <> null and (subsettingFeature.owner.oclIsKindOf(Relationship) implies not subsettingFeature.owner.oclAsType(Relationship).isImplied) and subsettedFeature <> null and subsettedFeature.featuringType->notEmpty() implies\n\
          (subsettingFeature.featuringType->isEmpty() and subsettedFeature.isFeaturedWithin(null) or\n\
          subsettingFeature.featuringType->union(subsettingFeature.featuringType->closure(t |\n\
              if t.oclIsKindOf(Feature) then t.oclAsType(Feature).featuringType else Set{} endif))\n\
@@ -5190,6 +5191,8 @@ mod tests {
     #[test]
     fn a_subsetted_feature_is_one_the_subsetting_feature_can_reach() {
         let mut ws = Workspace::new();
+        ws.load_dir(std::path::Path::new("../sysml-stdlib/library"))
+            .expect("the library is part of the workspace");
         let file = ws.add_file(
             "test.sysml",
             "package P {\n\
@@ -5246,6 +5249,8 @@ mod tests {
     #[test]
     fn what_resolution_reified_is_specialized_too() {
         let mut ws = Workspace::new();
+        ws.load_dir(std::path::Path::new("../sysml-stdlib/library"))
+            .expect("the library is part of the workspace");
         let file = ws.add_file(
             "test.sysml",
             "package T {\n\
