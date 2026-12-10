@@ -85,6 +85,7 @@ pub fn parse_dialect(text: &str, dialect: crate::Dialect) -> Parse {
         dialect,
         clauses: Clauses::Any,
         is_state: false,
+        opens_on_ends: false,
         opens_body: BodyOf::Other,
         within: BodyOf::Package,
         in_loop: false,
@@ -197,6 +198,10 @@ struct Parser<'t> {
     clauses: Clauses,
     /// That declaration is a state, the one thing that is `parallel`.
     is_state: bool,
+    /// The declaration whose tail is about to be read may open on the first
+    /// of the things it relates: `flow a.b to c.d`, `succession a then b`,
+    /// `transition a then b`.
+    opens_on_ends: bool,
     /// What the body about to be opened is the body of.
     opens_body: BodyOf,
     /// What the members being read are members of.
@@ -227,9 +232,75 @@ enum Clauses {
     Classifier,
     /// `PackageDeclaration = ( 'package' | 'namespace' ) Identification`
     Package,
+    /// A usage whose kind is all it is -- `PartUsage =
+    /// OccurrenceUsagePrefix 'part' Usage` -- and not the opening of a
+    /// statement, as `action` is of an `ActionNode` and `connection` of a
+    /// `ConnectorPart`.
+    Usage,
 }
 
 impl Clauses {
+    /// Whether `kind` begins a statement, where this kind of declaration
+    /// goes on to none -- so that it is the next member, and this one was
+    /// left without its `;`. The tail takes such a word for one of the
+    /// declaration's own, and `part def A` before a line `perform b;` was
+    /// one definition that performed nothing.
+    fn ends_before(self, kind: SyntaxKind) -> bool {
+        self != Clauses::Any
+            && matches!(
+                kind,
+                VIA_KW
+                    | THEN_KW
+                    | ELSE_KW
+                    | FIRST_KW
+                    | DO_KW
+                    | ENTRY_KW
+                    | EXIT_KW
+                    | ACCEPT_KW
+                    | SEND_KW
+                    | ASSIGN_KW
+                    | TERMINATE_KW
+                    | CONNECT_KW
+                    | BIND_KW
+                    | ALLOCATE_KW
+                    | IF_KW
+                    | WHILE_KW
+                    | UNTIL_KW
+                    | LOOP_KW
+                    | FOR_KW
+                    | MERGE_KW
+                    | DECIDE_KW
+                    | FORK_KW
+                    | JOIN_KW
+                    | PERFORM_KW
+                    | EXHIBIT_KW
+                    | EVENT_KW
+                    | INCLUDE_KW
+                    | SATISFY_KW
+                    | ASSERT_KW
+                    | ASSUME_KW
+                    | REQUIRE_KW
+                    | VERIFY_KW
+                    | FRAME_KW
+                    | MESSAGE_KW
+                    | TRANSITION_KW
+                    | IMPORT_KW
+                    | ALIAS_KW
+                    | DOC_KW
+                    | COMMENT_KW
+                    | REP_KW
+                    | FILTER_KW
+                    | EXPOSE_KW
+                    | DEPENDENCY_KW
+                    | PACKAGE_KW
+                    | SUBJECT_KW
+                    | ACTOR_KW
+                    | STAKEHOLDER_KW
+                    | OBJECTIVE_KW
+                    | RETURN_KW
+            )
+    }
+
     /// What is wrong with a clause that opens with `kind`, where this
     /// kind of declaration has no such clause.
     fn forbids(self, kind: SyntaxKind) -> Option<&'static str> {
@@ -256,6 +327,10 @@ impl Clauses {
         );
         match self {
             Clauses::Any => None,
+            // `part x to y;`: the words that join what a statement relates
+            Clauses::Usage if matches!(kind, OF_KW | FROM_KW | TO_KW | BY_KW) => {
+                Some("nothing is joined to a declaration of this kind: expected `;` or `{`")
+            }
             Clauses::Definition
                 if of_a_feature || matches!(kind, L_BRACKET | OF_KW | FROM_KW | TO_KW) =>
             {
@@ -1202,7 +1277,11 @@ impl Parser<'_> {
     /// `standard? library? (package | namespace) Name? Body`
     fn package(&mut self, cp: Checkpoint) {
         self.start_node_at(cp, PACKAGE);
-        self.eat(STANDARD_KW);
+        // `LibraryPackage = ( isStandard ?= 'standard' ) 'library' ...`:
+        // only a library is standard
+        if self.eat(STANDARD_KW) && self.at(PACKAGE_KW) {
+            self.error("expected `library` after `standard`: only a library package is standard");
+        }
         // `standard library #M package L;`: `LibraryPackage = 'standard'?
         // 'library' ( ownedRelationship += PrefixMetadataMember )*
         // PackageDeclaration PackageBody`
@@ -1217,7 +1296,16 @@ impl Parser<'_> {
         }
         self.opt_short_name();
         self.named = self.at_name();
-        self.opt_name();
+        // `package for { }`, `package 1;`: the name may be left out, and
+        // what stands in its place was taken for a word of the tail
+        if self.current().is_keyword() && matches!(self.nth(1), SEMICOLON | L_BRACE) {
+            self.keyword_as_name();
+            self.named = true;
+        } else if !self.named && self.at_expr_start() {
+            self.no_name();
+        } else {
+            self.opt_name();
+        }
         self.clauses = Clauses::Package;
         self.opens_body = match packaged {
             true => BodyOf::Package,
@@ -1418,6 +1506,13 @@ impl Parser<'_> {
             }
         }
         self.opt_statement_name(led);
+        if matches!(
+            led,
+            CONNECT_KW | BIND_KW | ALLOCATE_KW | DEPENDENCY_KW | FIRST_KW
+        ) && !self.at(FROM_KW)
+        {
+            self.reserved_operand();
+        }
         self.element_tail_from(led);
         self.finish_node();
     }
@@ -1598,6 +1693,7 @@ impl Parser<'_> {
         }
         self.opt_short_name();
         self.opt_decl_name();
+        self.opens_on_ends = true;
         self.element_tail();
         self.finish_node();
     }
@@ -1662,7 +1758,7 @@ impl Parser<'_> {
             self.named = self.pos != before;
         } else if self.at_expr_start() {
             self.plain_target = true;
-            self.expression();
+            self.reference();
             self.plain_target = false;
             self.named = true;
             // `ExhibitStateUsage = OccurrenceUsagePrefix 'exhibit' (
@@ -1738,7 +1834,7 @@ impl Parser<'_> {
         }
         if led == VARIANT_KW && self.at_name() {
             self.plain_target = true;
-            self.expression();
+            self.reference();
             self.plain_target = false;
             self.named = true;
             self.element_tail();
@@ -1778,6 +1874,14 @@ impl Parser<'_> {
             self.opt_decl_name();
         }
         self.named = self.pos != before;
+        // `subject a-b;`, `actor x.y;`
+        if !self.named
+            && self.at_name()
+            && (matches!(self.nth(1), COLON_COLON | DOT | ARROW)
+                || binary_bp(self.nth(1)).is_some())
+        {
+            self.no_name();
+        }
         // `return part x;`, `variant part v;`: the keyword leads a
         // declaration its kind keyword comes after
         self.element_tail_licensed(led, Licence::Next);
@@ -1866,6 +1970,7 @@ impl Parser<'_> {
         // `abstract message messages : M ...` — message declarations after
         // modifiers behave like a usage kind
         self.carries_payload = self.at(MESSAGE_KW);
+        let carries = self.carries_payload;
         if self.eat(MESSAGE_KW) && self.at(MESSAGE_KW) {
             self.error_and_bump("this is already said of the declaration");
         }
@@ -1956,11 +2061,26 @@ impl Parser<'_> {
                 }
             }
         }
+        // `ExtendedDefinition = BasicDefinitionPrefix?
+        // DefinitionExtensionKeyword+ 'def' Definition` and
+        // `IndividualDefinition = BasicDefinitionPrefix? 'individual' ...
+        // 'def' Definition` are the two that name no kind of their own
+        if kind_kw == DEF_KW
+            && !tagged
+            && prefixes.iter().all(|(prefix, _)| *prefix != INDIVIDUAL_KW)
+        {
+            self.error("a definition says what kind it is of: expected `part`, `action` or another kind before `def`");
+        }
         self.eat(DEF_KW);
-        self.eat(ALL_KW); // `struct all Curve` — sufficiency marker
-                          // `inv false x { ... }` negates the invariant: `Invariant =
-                          // FeaturePrefix 'inv' ( 'true' | isNegated ?= 'false' )?
-                          // FeatureDeclaration? ...`, before the name it declares
+        // `struct all Curve` -- KerML's sufficiency marker, which SysML
+        // reserves the word for and has no use of here: `part def all;` was
+        // a definition with no name
+        if self.dialect == crate::Dialect::KerML {
+            self.eat(ALL_KW);
+        }
+        // `inv false x { ... }` negates the invariant: `Invariant =
+        // FeaturePrefix 'inv' ( 'true' | isNegated ?= 'false' )?
+        // FeatureDeclaration? ...`, before the name it declares
         if kind_kw == INV_KW && matches!(self.current(), TRUE_KW | FALSE_KW) {
             self.bump();
         }
@@ -2044,44 +2164,28 @@ impl Parser<'_> {
         // on from it; `part x` still being typed has its own error.
         let belongs = match self.current() {
             IF_KW | TILDE => true,
-            IDENT | UNRESTRICTED_NAME => !matches!(
-                self.nth(1),
-                // `part x-y;` is a name of no kind
-                COLON_COLON
-                    | DOT
-                    | PLUS
-                    | MINUS
-                    | STAR
-                    | STAR_STAR
-                    | SLASH
-                    | PERCENT
-                    | CARET
-                    | HASH
-            ),
+            IDENT | UNRESTRICTED_NAME => {
+                !matches!(
+                    self.nth(1),
+                    // `part x-y;` is a name of no kind
+                    COLON_COLON | DOT | DOT_QUESTION | ARROW | HASH | QUESTION
+                ) && binary_bp(self.nth(1)).is_none()
+            }
             _ => false,
         };
         if self.pos == before
             && !is_metadata
-            && (kind_kw.is_def_kind_kw() || node == DEFINITION)
+            // `ref x-y;` is one with no kind, and `abstract message a to
+            // b` opens on its ends
+            && (kind_kw.is_def_kind_kw()
+                || node == DEFINITION
+                || (prefixed && !carries && self.at_name()))
             && !connects
             && self.at_expr_start()
             && !self.at(L_PAREN)
             && !belongs
         {
-            let word = &self.text[self.current_range()];
-            let message = if self.at_name() && matches!(self.nth(1), COLON_COLON | DOT) {
-                format!("expected the name it declares: `{word}` goes on into a path, and a declared name is one name")
-            } else if self.at_name() {
-                let joint = self.tokens[self.pos..]
-                    .iter()
-                    .filter(|t| !t.kind.is_trivia())
-                    .nth(1)
-                    .map_or("", |t| &self.text[t.range.clone()]);
-                format!("expected the name it declares: `{word}` is followed by `{joint}`, and a name with that in it is written in single quotes")
-            } else {
-                format!("expected the name it declares, found `{word}`")
-            };
-            self.error(message);
+            self.no_name();
         }
         // `feature by;`, `part of;`, `feature for;`: a reserved word where
         // only a name or a clause of the declaration can stand. The tail
@@ -2154,9 +2258,39 @@ impl Parser<'_> {
         self.clauses = match node {
             DEFINITION if is_classifier => Clauses::Classifier,
             DEFINITION => Clauses::Definition,
+            _ if matches!(
+                kind_kw,
+                PART_KW
+                    | ATTRIBUTE_KW
+                    | ITEM_KW
+                    | PORT_KW
+                    | ENUM_KW
+                    | OCCURRENCE_KW
+                    | STATE_KW
+                    | CALC_KW
+                    | CONSTRAINT_KW
+                    | REQUIREMENT_KW
+                    | CONCERN_KW
+                    | CASE_KW
+                    | ANALYSIS_KW
+                    | VERIFICATION_KW
+                    | USE_KW
+                    | VIEW_KW
+                    | VIEWPOINT_KW
+                    | RENDERING_KW
+                    | FEATURE_KW
+                    | STEP_KW
+                    | EXPR_KW
+                    | BOOL_KW
+                    | INV_KW
+            ) =>
+            {
+                Clauses::Usage
+            }
             _ => Clauses::Any,
         };
         self.is_state = kind_kw == STATE_KW;
+        self.opens_on_ends = connects;
         self.opens_body = match kind_kw {
             VIEW_KW => BodyOf::View,
             _ => BodyOf::Other,
@@ -2178,6 +2312,24 @@ impl Parser<'_> {
         self.stops_at_then = stops;
         self.carries_payload = false;
         self.finish_node();
+    }
+
+    /// Say that what is written where a declaration has its name is none.
+    fn no_name(&mut self) {
+        let word = &self.text[self.current_range()];
+        let message = if self.at_name() && matches!(self.nth(1), COLON_COLON | DOT) {
+            format!("expected the name it declares: `{word}` goes on into a path, and a declared name is one name")
+        } else if self.at_name() {
+            let joint = self.tokens[self.pos..]
+                .iter()
+                .filter(|t| !t.kind.is_trivia())
+                .nth(1)
+                .map_or("", |t| &self.text[t.range.clone()]);
+            format!("expected the name it declares: `{word}` is followed by `{joint}`, and a name with that in it is written in single quotes")
+        } else {
+            format!("expected the name it declares, found `{word}`")
+        };
+        self.error(message);
     }
 
     /// Whether what follows the name of a `multiplicity` is all its
@@ -2261,6 +2413,11 @@ impl Parser<'_> {
         let handed = std::mem::take(&mut self.handed_body);
         let clauses = std::mem::take(&mut self.clauses);
         let is_state = std::mem::take(&mut self.is_state);
+        let opens_on_ends = std::mem::take(&mut self.opens_on_ends);
+        // whether the statement sends, whose `to` and `via` are handed
+        // expressions: `send x via p to q.r#(1)`
+        let mut sends = led == SEND_KW;
+        let mut assigns = led == ASSIGN_KW;
         // `if c action t { }` and `while c action b { }` hand the node its
         // body as a declaration: `ActionBodyParameter = ( 'action'
         // UsageDeclaration? )? '{' ActionBodyItem* '}'`, once, after what
@@ -2317,6 +2474,7 @@ impl Parser<'_> {
         // and `part x [1] [2];` say nothing a model can mean.
         let mut operand = std::mem::take(&mut self.named);
         let mut counted = false;
+        let mut multiplied = false;
         // What a declaration says once: its value and each of `ordered`
         // and `nonunique`. A word that joins a second
         // operand -- `connect a to b`, `first a then b` -- starts afresh.
@@ -2417,6 +2575,32 @@ impl Parser<'_> {
             ) {
                 given.clear();
             }
+            // each thing a statement relates has a count of its own:
+            // `connect [1] a to [1] b`, `binding [1] a = [1] b`
+            multiplied &= !matches!(
+                here,
+                OF_KW
+                    | FROM_KW
+                    | TO_KW
+                    | VIA_KW
+                    | THEN_KW
+                    | ELSE_KW
+                    | FIRST_KW
+                    | DO_KW
+                    | BY_KW
+                    | ACCEPT_KW
+                    | SEND_KW
+                    | ASSIGN_KW
+                    | CONNECT_KW
+                    | BIND_KW
+                    | ALLOCATE_KW
+                    | FOR_KW
+                    | COMMA
+                    | L_PAREN
+                    | EQ
+                    | COLON_EQ
+                    | DEFAULT_KW
+            );
             let was_operand = std::mem::replace(
                 &mut operand,
                 matches!(
@@ -2459,10 +2643,41 @@ impl Parser<'_> {
                     "a multiplicity stands before `ordered` and `nonunique`, not after them",
                 );
             }
+            // `part def A` and `perform b;` on the next line: the word is
+            // the next member's, as a kind keyword is -- save where it stands for the name: `part accept;` is one
+            // declaration, and the word is said to be reserved
+            let for_a_name = previous == EOF && !was_operand && !self.nth_is_name(1);
+            if clauses.ends_before(here) && !for_a_name && !(here == THEN_KW && self.stops_at_then)
+            {
+                let word = self.word();
+                self.error(format!(
+                    "expected `;` or `{{` before `{word}`: the declaration before it is not ended"
+                ));
+                return;
+            }
             let was_counted = std::mem::replace(&mut counted, here == L_BRACKET);
             let after_flow = matches!(previous, THEN_KW | ELSE_KW | FIRST_KW);
             let after_connect = matches!(previous, CONNECT_KW | ALLOCATE_KW);
             let after_do = previous == DO_KW;
+            // whether an operand read now is the name of something this
+            // statement relates, and no value
+            let refers = match previous {
+                OF_KW | FROM_KW | BY_KW | FIRST_KW | THEN_KW | ELSE_KW | CONNECT_KW | BIND_KW
+                | ALLOCATE_KW | DEPENDENCY_KW | ENTRY_KW | DO_KW | EXIT_KW | SUBTYPE_KW
+                | SUBCLASSIFIER_KW | SUBSET_KW | REDEFINITION_KW | TYPING_KW | FEATURING_KW => true,
+                TO_KW => !sends,
+                COMMA => led == DEPENDENCY_KW,
+                EOF => opens_on_ends,
+                _ => false,
+            };
+            sends |= here == SEND_KW;
+            // `AssignmentNodeDeclaration = ... 'assign'
+            // AssignmentTargetMember FeatureChainMember ':='
+            // NodeParameterMember`
+            if assigns && matches!(here, EQ | DEFAULT_KW) {
+                self.error("an assignment is written with `:=`");
+            }
+            assigns = here == ASSIGN_KW || (assigns && here != COLON_EQ);
             previous = here;
             let may_declare = throughout || licensed;
             licensed = opens(here) || (licensed && keeps(here));
@@ -2510,11 +2725,18 @@ impl Parser<'_> {
                 | INVERSE_KW | FEATURED_KW | CONJUGATES_KW | CONJUGATE_KW | TILDE => {
                     self.kerml_relation_part()
                 }
-                L_BRACKET if was_counted => {
+                // `FeatureSpecializationPart = FeatureSpecialization+
+                // MultiplicityPart? FeatureSpecialization* | MultiplicityPart
+                // FeatureSpecialization*`: one, on either side of what it
+                // specializes, as in `part x [1] : T [2];` it is not
+                L_BRACKET if was_counted || multiplied => {
                     self.error("a multiplicity is already given");
                     self.multiplicity();
                 }
-                L_BRACKET => self.multiplicity(),
+                L_BRACKET => {
+                    multiplied = true;
+                    self.multiplicity();
+                }
                 EQ | COLON_EQ | DEFAULT_KW => self.value_part(),
                 ABOUT_KW => self.about_part(),
                 // `( cause1 ::> causer1, ... )` is a parameter list;
@@ -2567,6 +2789,10 @@ impl Parser<'_> {
                     self.bump();
                     if matches!(self.current(), SEMICOLON | L_BRACE | R_BRACE | EOF) {
                         self.error(format!("expected what follows `{word}`"));
+                    } else if !(matches!(here, VIA_KW | THEN_KW) || (here == TO_KW && sends))
+                        && self.reserved_operand()
+                    {
+                        operand = true;
                     }
                 }
                 // `StateUsage = ... 'state' ... ( isParallel ?= 'parallel'
@@ -2793,7 +3019,10 @@ impl Parser<'_> {
                     // `IfNode = ActionNodePrefix 'if'
                     // ExpressionParameterMember ActionBodyParameterMember`
                     hands |= here == IF_KW;
-                    self.expression();
+                    match refers && here != IF_KW {
+                        true => self.reference(),
+                        false => self.expression(),
+                    }
                     operand = true;
                 }
                 _ => self.error_and_bump(format!(
@@ -3520,6 +3749,63 @@ impl Parser<'_> {
             self.bump();
         }
         self.finish_node();
+    }
+
+    /// An operand that refers to a feature: what a `perform` or an `entry`
+    /// performs, what a `connect` or a `first` runs from.
+    ///
+    /// Each is an `OwnedReferenceSubsetting = referencedFeature =
+    /// [QualifiedName] | referencedFeature = OwnedFeatureChain`, or the
+    /// `FeatureChainMember` that comes to the same, and no expression.
+    /// `perform a-b;` was read as one and performed nothing, with not a
+    /// word said -- where the name meant was `'a-b'`.
+    fn reference(&mut self) {
+        let before = self.errors.len();
+        let from = self.pos;
+        let start = self.current_range().start;
+        self.expression();
+        let read = || {
+            self.tokens[from..self.pos]
+                .iter()
+                .filter(|t| !t.kind.is_trivia())
+        };
+        // what is wrong with the expression itself has been said
+        if self.errors.len() > before
+            || read().all(|t| {
+                matches!(
+                    t.kind,
+                    IDENT | UNRESTRICTED_NAME | COLON_COLON | DOT | DOLLAR
+                )
+            })
+        {
+            return;
+        }
+        let end = read().next_back().map_or(start, |t| t.range.end);
+        let written = &self.text[start..end];
+        let message = match written.contains('\n') {
+            true => "expected a name: what is written here is an expression".to_string(),
+            false => format!("expected a name: `{written}` is an expression"),
+        };
+        self.error_at(&(start..end), message);
+    }
+
+    /// A reserved word where a statement names what it relates: `connect
+    /// accept to b;`, `dependency a to if;`. The tail would take it for a
+    /// word of the statement, which then related one thing or none.
+    fn reserved_operand(&mut self) -> bool {
+        let here = self.current();
+        // a declaration or a visibility is the next member, and is said to be
+        let found = here.is_keyword()
+            && !here.is_def_kind_kw()
+            && !here.is_modifier_kw()
+            && !here.is_visibility_kw();
+        if found {
+            let word = self.word();
+            self.error_and_bump(format!(
+                "`{word}` is reserved; write `'{word}'` to use it as a name"
+            ));
+        }
+        found
     }
 
     // --- expressions (Pratt) ----------------------------------------------

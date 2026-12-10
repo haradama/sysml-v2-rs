@@ -1236,3 +1236,135 @@ fn a_user_defined_keyword_may_be_all_a_usage_says() {
     // with nothing after it, it is still being written
     says("part q { #m }", Dialect::SysML, "expected a member");
 }
+
+/// Where a name is declared or referred to, an expression is neither, and
+/// a reserved word is no name. Each of these lost what it said: the
+/// element came out with no name, or relating nothing.
+#[test]
+fn an_expression_or_a_reserved_word_is_no_name() {
+    for (text, wanted) in [
+        ("attribute x and y;", "expected the name it declares"),
+        ("action x-y { }", "expected the name it declares"),
+        ("part x == y;", "expected the name it declares"),
+        ("part x->y;", "expected the name it declares"),
+        ("ref x-y;", "expected the name it declares"),
+        (
+            "requirement r { subject a-b; }",
+            "expected the name it declares",
+        ),
+        ("package 1;", "expected the name it declares, found `1`"),
+        ("package true;", "`true` is reserved"),
+        ("package for { }", "`for` is reserved"),
+        ("part def all;", "`all` is reserved"),
+        ("dependency a-b to c;", "`a-b` is an expression"),
+        ("dependency a to b, c+d;", "`c+d` is an expression"),
+        ("dependency accept to b;", "`accept` is reserved"),
+        ("dependency a to if;", "`if` is reserved"),
+        ("part p { satisfy r by b+c; }", "`b+c` is an expression"),
+        ("part p { satisfy true by x; }", "`true` is an expression"),
+        ("part p { perform d-e; }", "`d-e` is an expression"),
+        ("part p { perform f(x); }", "`f(x)` is an expression"),
+        ("part p { variant a-b; }", "`a-b` is an expression"),
+        ("state s { entry d+e; }", "`d+e` is an expression"),
+        (
+            "state s { state a; accept T do b+c then a; }",
+            "`b+c` is an expression",
+        ),
+        (
+            "state s { state a; transition a-b then a; }",
+            "`a-b` is an expression",
+        ),
+        ("action a { first b-c then d; }", "`b-c` is an expression"),
+        ("action a { first b then c-d; }", "`c-d` is an expression"),
+        ("connect a-b to c;", "`a-b` is an expression"),
+        ("connect a to b-c;", "`b-c` is an expression"),
+        ("connect accept to b;", "`accept` is reserved"),
+        ("connect a to if;", "`if` is reserved"),
+        ("flow a-b to c;", "`a-b` is an expression"),
+        ("flow f from a to b-c;", "`b-c` is an expression"),
+        ("interface a+b to c;", "`a+b` is an expression"),
+    ] {
+        says(text, Dialect::SysML, wanted);
+    }
+    for (text, wanted) in [
+        ("subset a-b subsets c;", "`a-b` is an expression"),
+        ("succession a-b then c;", "`a-b` is an expression"),
+        ("connector c from a to b-c;", "`b-c` is an expression"),
+    ] {
+        says(text, Dialect::KerML, wanted);
+    }
+    // what a statement is handed, as against what it relates, is any
+    // expression
+    for text in [
+        "action a { send x + 1 via p.q to f(y); then send x to b-c; }",
+        "action a { terminate x; while a-b > 0 { } if a-b > 0 { } for i in a+b { } }",
+        "action a { accept s after x + 1; accept when a-b > 0 via p; }",
+        "state s { state a; accept T if a-b > 0 do send x to b-c then a; }",
+        "connect [1] a.b to [1] $::c::d;",
+        "connect (a, b.c);",
+        "succession all a then b;",
+        "part p { perform a.b[1]; event x; satisfy r by b.c; render $::r; }",
+        "part x = y - z;",
+    ] {
+        if text.starts_with("succession all") {
+            reads_kerml(text);
+        } else {
+            reads(text);
+        }
+    }
+}
+
+/// A declaration left without its `;` is said to be where a statement
+/// follows it, as where a declaration does, and the statement is read.
+#[test]
+fn a_statement_ends_no_declaration_before_it() {
+    for (text, kind) in [
+        ("part def A\nperform b;", SyntaxKind::USAGE),
+        ("part x\nconnect a to b;", SyntaxKind::CONNECTOR_STMT),
+        ("part x : X\nperform b;", SyntaxKind::USAGE),
+        ("package P\nimport A::*;", SyntaxKind::IMPORT),
+        ("state s\naccept T then s;", SyntaxKind::CONTROL_STMT),
+        ("attribute a = 1\nfirst a then b;", SyntaxKind::CONTROL_STMT),
+    ] {
+        says(
+            text,
+            Dialect::SysML,
+            "the declaration before it is not ended",
+        );
+        let last = parse(text).syntax().children().last().expect("a member");
+        assert_eq!(last.kind(), kind, "{text}");
+    }
+    for text in ["part x to y;", "attribute x : T of y;", "state s from a;"] {
+        says(text, Dialect::SysML, "nothing is joined to a declaration");
+    }
+    // `part accept;` is one declaration all the same
+    says("part accept;", Dialect::SysML, "`accept` is reserved");
+}
+
+/// What the grammar writes once, or with another word.
+#[test]
+fn a_declaration_is_counted_once_and_a_definition_is_of_a_kind() {
+    for text in ["part x [1] : T [2];", "part x [1] :> y, z [2] = 3;"] {
+        says(text, Dialect::SysML, "a multiplicity is already given");
+    }
+    says(
+        "feature f [1] : A [2];",
+        Dialect::KerML,
+        "a multiplicity is already given",
+    );
+    says("def E;", Dialect::SysML, "what kind it is of");
+    says("abstract def E;", Dialect::SysML, "what kind it is of");
+    says("standard package P;", Dialect::SysML, "expected `library`");
+    says("action a { assign x = 1; }", Dialect::SysML, "with `:=`");
+    for text in [
+        "#m def E; individual def F; abstract #m def G;",
+        "standard library package P; library package Q;",
+        "action a { assign x := 1; action b assign x := a == 1; }",
+        "connect [1] a to [2] b; connection c [3] connect [1] a to [2] b;",
+        "action a { first [1] b then [2] c; }",
+        "part x : T [2] :> y;",
+    ] {
+        reads(text);
+    }
+    reads_kerml("binding [1] a = [1] b; feature f [1] : A; connector c [1] from [1] a to [2] b;");
+}
