@@ -4477,7 +4477,7 @@ mod tests {
     /// implementation refuses every one of these ("no viable alternative
     /// at input"); the word goes in quotes.
     #[test]
-    fn a_reserved_word_where_a_usage_is_named() {
+    fn a_reserved_word_before_what_follows_a_usages_name() {
         for (member, word) in [
             ("ref action join : A;", "join"),
             ("action fork : A;", "fork"),
