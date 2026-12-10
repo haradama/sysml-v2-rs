@@ -182,7 +182,20 @@ impl Writer<'_> {
         self.model
             .owned(owner)
             .iter()
-            .copied()
+            .flat_map(|&child| {
+                // `RelationshipBody = '{' ( ownedRelationship +=
+                // OwnedAnnotation )* '}'`: the documentation an annotation
+                // owns is written in the body of what it annotates
+                let annotates = self.model.kind(child) == K::Annotation;
+                let held = self.model.owned(child).iter().copied();
+                let held: Vec<ElementId> = held
+                    .filter(|&it| annotates && self.model.kind(it).is_a(K::AnnotatingElement))
+                    .collect();
+                match held.is_empty() {
+                    true => vec![child],
+                    false => held,
+                }
+            })
             .filter(|&child| {
                 !self.outside.contains_key(&child)
                     && !self.said_in_the_header(child)
@@ -1134,7 +1147,11 @@ impl Writer<'_> {
             };
             match model.kind(rel) {
                 K::FeatureTyping | K::ConjugatedPortTyping => {
-                    if let Some(name) = target("type").and_then(|t| self.type_name(t)) {
+                    let name = target("type").and_then(|t| match self.chain(t).is_empty() {
+                        true => self.type_name(t),
+                        false => self.feature_ref(t),
+                    });
+                    if let Some(name) = name {
                         say(Said::Typed, name);
                     }
                 }
@@ -1144,12 +1161,12 @@ impl Writer<'_> {
                     }
                 }
                 K::Specialization => {
-                    if let Some(name) = target("general").and_then(|t| self.name_of(t)) {
+                    if let Some(name) = target("general").and_then(|t| self.feature_ref(t)) {
                         say(Said::Specialized, name);
                     }
                 }
                 K::Conjugation => {
-                    conjugates = target("originalType").and_then(|t| self.name_of(t));
+                    conjugates = target("originalType").and_then(|t| self.feature_ref(t));
                 }
                 K::CrossSubsetting => {
                     if let Some(name) = target("crossedFeature").and_then(|t| self.feature_ref(t)) {

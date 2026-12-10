@@ -37,6 +37,63 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 - `attribute a = D;`, where `D` is a definition, and `part x-y;` are
   errors. Neither was reported.
 
+### Expressions, and the ids of library elements, are the standard's
+
+`sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-interchange`, `sysmlv2-cli`
+
+**The `@id` of some standard library elements changes.** An id there
+follows from where the element stands, and some stood where the published
+library does not have them. A document exported before refers to those
+elements by ids this version no longer gives them.
+
+- A body `{ ... }` is inside a reference to it, `xs->select { ... }` is an
+  invocation, `x istype T`, `x as T` and `x meta T` hand over a feature
+  typed by `T`, and a `for` runs over the value of a parameter.
+- An end a definition declares is a member of its body, and only a
+  connector's own ends are `EndFeatureMembership`s.
+- Documentation in the body of an alias or an import is held by an
+  `Annotation`, and is written back.
+- A path is a chain in `unions`, `inverse of`, `~` and a typing too, and
+  is written back there.
+- The text kept beside an expression says it is `kerml` in a KerML file.
+
+### The rest of what the second reading found
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`,
+`sysmlv2-interchange`, `sysmlv2-cli`, `sysmlv2-diagram`, `sysmlv2-rust`
+
+Some models that passed `sysml check` no longer do.
+
+- Now errors: a reserved word as a name, a second multiplicity, `def` with
+  no kind, `standard package`, `assign x = 1`, and a statement after a
+  declaration that was not ended.
+- Now reported by `check`: a second result expression beside an inherited
+  one, a redefinition within the type that declares what it redefines,
+  `accept after` a literal, a filter that calls a function of the model's
+  own, a constructor that gives a feature two values, and a crossing of a
+  chain that is not of two.
+- Now read: `exhibit s parallel`, a `transition` with no source, `$::`
+  names, a payload's short name, `#keyword;`, `then snapshot part b;`,
+  and `message` or `flow a to b`.
+- A feature redefined away is not found under its old name, an alias
+  imports under both its names, `**` follows public imports, and a
+  definition may specialize itself. `xs->N::f()` is read.
+- The relationships the standard implies are written for invocations,
+  chains, objectives, transitions, loop variables, literals and what
+  varies over time. `check --format json` names the rules it evaluated in
+  part or not at all, under `rules`.
+- `import` refuses values of the wrong type; `export` and `api push` warn
+  of names that resolve to nothing; a `.kpar` is validated and what it
+  unpacks to is limited; `-o` onto an input is refused; with `--format
+  json` a failure is JSON; and a write to standard output that fails
+  exits 1. `sysml mcp` is stricter about its arguments.
+- Diagrams draw a transition or connection to the state or part it names,
+  however deep; show what requirements, calculations, sends, accepts and
+  assignments contain; and no longer print labels over each other.
+- Generated Rust carries values from part bodies and redefinitions into
+  `Default`, gives enums `value()`, declines a feature that would contain
+  itself, and is fast on long chains.
+
 ### Reading and checking a model does less work for the same answers
 
 `sysmlv2-model`, `sysmlv2-semantics`

@@ -347,3 +347,101 @@ fn a_subtype_written_out_inherits_what_its_supertype_imports_publicly() {
     assert!(inherited.contains(&named("X")["owningMembership"]));
     assert!(!inherited.contains(&named("Y")["owningMembership"]));
 }
+
+/// The elements of the standard library as they are exported, against the
+/// release's own serialization of them: one id is one element, so an
+/// expression built in another shape than the grammar gives it shows as
+/// ids the release has and the export has not.
+#[test]
+fn the_library_is_exported_with_the_ids_the_release_publishes() {
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/sysml-v2-release");
+    let published = vendor.join("sysml.library.xmi");
+    if !published.exists() {
+        eprintln!("skipping: {} not checked out", published.display());
+        return;
+    }
+    let at = dir().join("the-library.json");
+    let library = vendor.join("sysml.library");
+    let out = sysml(&[
+        "export",
+        "--no-library",
+        library.to_str().unwrap(),
+        "-o",
+        at.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let read: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    let exported: std::collections::HashSet<&str> = read
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|it| it["@id"].as_str())
+        .collect();
+
+    let (mut all, mut absent) = (0usize, Vec::new());
+    let mut pending = vec![published];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for id in text.split("xmi:id=\"").skip(1) {
+                let id = id.split('"').next().unwrap();
+                all += 1;
+                if !exported.contains(id) {
+                    absent.push(id.to_string());
+                }
+            }
+        }
+    }
+    assert!(all > 100_000, "{all}");
+    // most of these are the empty `Multiplicity` the release writes where
+    // the notation says nothing
+    assert!(absent.len() <= 250, "{} of {all}", absent.len());
+}
+
+/// `x->f {...}`, `x->f '+'`, a call through a path and an alias's
+/// documentation, written back from what they are.
+#[test]
+fn what_the_grammar_gives_a_shape_of_its_own_comes_back() {
+    let model = written(
+        "shapes.sysml",
+        "package K {
+            private import ControlFunctions::*;
+            part def V {
+                attribute xs [*];
+                attribute j = xs->select { in x; x > 1 };
+                attribute r = xs->reduce ScalarFunctions::'+';
+            }
+            calc def F { in a; return b; }
+            part q { calc f : F; }
+            attribute z = q.f(1);
+            alias Al for V { doc /* d */ }
+        }\n",
+    );
+    let json = dir().join("shapes.json");
+    let out = sysml(&[
+        "export",
+        model.to_str().unwrap(),
+        "-o",
+        json.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let out = sysml(&["import", json.to_str().unwrap(), "-o", "-"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    for line in [
+        "xs->select { in x; x > 1 }",
+        "xs->reduce ScalarFunctions::'+'",
+        "attribute z = q.f(1);",
+        "doc /* d */",
+    ] {
+        assert!(said.contains(line), "no `{line}` in\n{said}");
+    }
+    let back = dir().join("shapes-back.sysml");
+    std::fs::write(&back, &said).unwrap();
+    let out = sysml(&["check", back.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+}

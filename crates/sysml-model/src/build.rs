@@ -46,8 +46,27 @@ pub fn build_into(model: &mut Model, parse: &Parse) -> Built {
         expressions: Vec::new(),
         dialect: parse.dialect(),
     };
+    let before = model.len();
     for child in parse.syntax().children() {
         build_node(model, &child, None, &mut built);
+    }
+    // what was kept of the text is in the language the file is in
+    if built.dialect == sysml_syntax::Dialect::KerML {
+        let kept: Vec<ElementId> = model
+            .ids()
+            .skip(before)
+            .filter(|&it| {
+                model.kind(it) == ElementKind::TextualRepresentation
+                    && model.maybe(it, "language").and_then(Value::as_str) == Some("sysml")
+                    && model.owner(it).is_some_and(|it| {
+                        model.kind(it).is_a(ElementKind::Expression)
+                            || model.kind(it).is_a(ElementKind::Import)
+                    })
+            })
+            .collect();
+        for it in kept {
+            model.set(it, "language", Value::String("kerml".to_string()));
+        }
     }
     built
 }
