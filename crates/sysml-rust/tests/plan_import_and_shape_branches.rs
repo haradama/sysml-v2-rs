@@ -581,3 +581,80 @@ fn parallel_states_are_declined_and_not_made_exclusive() {
         generated.rust
     );
 }
+
+/// What a plan of a definition's own features left out: what a part's body
+/// says beyond its type, what the members of an enumeration are worth, and
+/// that a machine's states are all of them at once.
+#[test]
+fn a_body_s_redefinitions_an_enumeration_s_values_and_parallel_states_are_planned() {
+    let plan = plan_of(
+        "package P { private import ScalarValues::*;\n\
+         part def Engine { attribute power : Real default 10.0; }\n\
+         part def Car { part eng : Engine { attribute :>> power = 99.0; } part plain : Engine; }\n\
+         enum def Level :> Integer { enum low = 1; enum high = 1 + 9; enum bare; }\n\
+         state def S parallel { state a; state b; }\n\
+         state def T { state a; }\n\
+         }",
+    );
+    let of = |name: &str| plan.definitions.iter().find(|it| it.of == name).unwrap();
+    let [eng, plain] = &of("P::Car").features[..] else {
+        panic!("{:?}", of("P::Car").features);
+    };
+    assert_eq!(eng.features.len(), 1, "{eng:?}");
+    assert_eq!(eng.features[0].name, "power");
+    assert_eq!(
+        eng.features[0].default,
+        Some(sysml_rust::plan::Given::Literal(serde_json::json!(99.0)))
+    );
+    assert!(plain.features.is_empty(), "{plain:?}");
+    let level = of("P::Level");
+    assert_eq!(level.values, ["low", "high", "bare"]);
+    assert_eq!(
+        serde_json::to_value(&level.value_of).unwrap(),
+        serde_json::json!({"low": {"literal": 1}, "high": {"expression": "1 + 9"}})
+    );
+    assert!(of("P::S").is_parallel && !of("P::T").is_parallel);
+    let json = serde_json::to_string(&plan).unwrap();
+    assert_eq!(json.matches("is_parallel").count(), 1, "{json}");
+    assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), plan);
+}
+
+/// What a definition's primitive is was asked of everything above it, for
+/// everything above it: a chain of twice as many took seven times as long.
+#[test]
+fn a_long_chain_of_generals_is_planned_once() {
+    let mut text = "package P { part def D0 :> D599;\n".to_string();
+    for at in 1..600 {
+        text += &format!("part def D{at} :> D{};\n", at - 1);
+    }
+    let begun = std::time::Instant::now();
+    let plan = plan_of(&(text + "}"));
+    assert_eq!(plan.definitions.len(), 600);
+    assert!(
+        begun.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+/// `first start then b;` says where a machine starts as `entry; then b;`
+/// does: `start` is what every action starts with.
+#[test]
+fn a_machine_starts_where_start_leads() {
+    let text = "package P { state def S { first start then b; state a; state b; } }";
+    let generated = rust_of(text);
+    assert!(
+        generated
+            .rust
+            .contains("enters first: `first start then b;`."),
+        "{}",
+        generated.rust
+    );
+    assert!(generated.rust.contains("SState::B\n"), "{}", generated.rust);
+    assert!(
+        !generated.rust.contains("not generated"),
+        "{}",
+        generated.rust
+    );
+    assert_eq!(plan_of(text).definitions[0].initial.as_deref(), Some("b"));
+}

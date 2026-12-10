@@ -24,7 +24,16 @@ use std::collections::HashMap;
 /// arguments can be put back into that order.
 pub(crate) struct Callee {
     pub function: String,
-    pub parameters: Vec<String>,
+    pub parameters: Vec<Parameter>,
+    /// The Rust type of what it gives back, where the caller knows.
+    pub returns: Option<String>,
+}
+
+/// One parameter of a [`Callee`]: its name in the model, and the Rust
+/// type it is declared with, where the caller knows.
+pub(crate) struct Parameter {
+    pub name: String,
+    pub ty: Option<String>,
 }
 
 /// A translated expression and what the caller may want to know of it.
@@ -33,6 +42,8 @@ pub(crate) struct Translated {
     pub rust: String,
     /// The top of the expression yields a boolean.
     pub boolean: bool,
+    /// What kind of number it yields, where that is known.
+    pub number: Number,
     /// The leading name of every reference chain, in order of first use.
     pub references: Vec<String>,
 }
@@ -65,7 +76,11 @@ impl Reference {
             text: ty == "String",
             number: match ty {
                 "f64" => Number::Real,
-                "i64" | "u64" => Number::Whole,
+                "i64" => Number::Whole,
+                "u64" => Number::Natural,
+                _ if ty.starts_with("Option<") || ty.starts_with("Vec<") || ty.starts_with('[') => {
+                    Number::Several
+                }
                 _ => Number::Unknown,
             },
         }
@@ -92,6 +107,7 @@ impl Translated {
         Translated {
             rust,
             boolean: false,
+            number: Number::Unknown,
             references: Vec::new(),
         }
     }
@@ -111,6 +127,20 @@ pub(crate) enum Numbers {
     /// `99999999999999999999` are no such number, and written as they
     /// were they did not compile against the field.
     Integers,
+    /// Whole and not negative, within a `u64`: what a `Natural` holds.
+    Naturals,
+}
+
+impl Numbers {
+    /// How a Rust type of `spelled` wants its whole numbers written.
+    pub(crate) fn of(spelled: Option<&str>) -> Numbers {
+        match spelled {
+            Some("f32" | "f64") => Numbers::Reals,
+            Some("i64" | "i32") => Numbers::Integers,
+            Some("u64" | "u32") => Numbers::Naturals,
+            _ => Numbers::Written,
+        }
+    }
 }
 
 /// `text` as a Rust expression, or `None` where any part of it falls
@@ -153,18 +183,30 @@ pub(crate) fn translate_as(
         resolve_call,
     };
     let top = parser.expression()?;
-    // what a `Real` is asked for and an integer gives is that real
-    // number, and a real number is never an integer without saying how
-    // it is rounded
-    let rust = match (numbers, top.number) {
-        (Numbers::Reals, Number::Whole) => format!("{} as f64", wrap(&top)),
-        (Numbers::Integers, Number::Real) => return None,
-        _ => top.rust,
-    };
+    let (boolean, number) = (top.boolean, top.number);
+    let rust = as_asked(numbers, top)?;
     (parser.at == tokens.len()).then_some(Translated {
         rust,
-        boolean: top.boolean,
+        boolean,
+        number,
         references: parser.references,
+    })
+}
+
+/// `node` as the number `numbers` asks for, or nothing where it is none.
+fn as_asked(numbers: Numbers, node: Node) -> Option<String> {
+    Some(match (numbers, node.number) {
+        // nothing a single number can be read out of
+        (Numbers::Reals | Numbers::Integers | Numbers::Naturals, Number::Several) => return None,
+        // what a `Real` is asked for and an integer gives is that real
+        // number, and a real number is never an integer without saying
+        // how it is rounded
+        (Numbers::Reals, Number::Whole | Number::Natural) => format!("{} as f64", wrap(&node)),
+        (Numbers::Integers | Numbers::Naturals, Number::Real) => return None,
+        // every `Natural` is an `Integer`, and not the other way round
+        (Numbers::Integers, Number::Natural) => format!("{} as i64", wrap(&node)),
+        (Numbers::Naturals, Number::Whole) => return None,
+        _ => node.rust,
     })
 }
 
@@ -359,11 +401,16 @@ pub(crate) enum Number {
     Unknown,
     /// An `f64`.
     Real,
-    /// A whole number held in a Rust integer type.
+    /// An `i64`.
     Whole,
-    /// A whole number written out, `1`, which is either until its
+    /// A `u64`.
+    Natural,
+    /// A whole number written out, `1`, which is any of those until its
     /// neighbour settles it.
     Written,
+    /// An `Option` or a list: however many numbers it holds, it is not
+    /// one, and no operator of Rust's works on it as though it were.
+    Several,
 }
 
 /// A whole number, written or held, as the real number it is.
@@ -383,6 +430,16 @@ fn real(node: &mut Node) {
     node.number = Number::Real;
 }
 
+/// A whole number, held or written, as the integer it is: a `u64` is
+/// converted, since Rust negates none and adds none to an `i64`.
+fn integer(node: &mut Node) {
+    if node.number == Number::Natural {
+        node.rust = format!("{} as i64", wrap(node));
+        node.atomic = false;
+        node.number = Number::Whole;
+    }
+}
+
 /// `lhs` and `rhs` made to agree as numbers, and what they then are.
 ///
 /// A whole number written next to a real is that real number; a whole
@@ -390,11 +447,11 @@ fn real(node: &mut Node) {
 /// `Integer` specializes `Real` and every integer is one.
 fn agreed(lhs: &mut Node, rhs: &mut Node) -> Number {
     match (lhs.number, rhs.number) {
-        (Number::Real, Number::Whole | Number::Written) => {
+        (Number::Real, Number::Whole | Number::Natural | Number::Written) => {
             real(rhs);
             Number::Real
         }
-        (Number::Whole | Number::Written, Number::Real) => {
+        (Number::Whole | Number::Natural | Number::Written, Number::Real) => {
             real(lhs);
             Number::Real
         }
@@ -402,6 +459,23 @@ fn agreed(lhs: &mut Node, rhs: &mut Node) -> Number {
         (Number::Whole, Number::Whole | Number::Written) | (Number::Written, Number::Whole) => {
             Number::Whole
         }
+        (Number::Whole, Number::Natural) | (Number::Natural, Number::Whole) => {
+            integer(lhs);
+            integer(rhs);
+            Number::Whole
+        }
+        // `n > -1`: what is written may be negative, and Rust reads it
+        // as a `u64` beside one
+        (Number::Natural, Number::Written) if rhs.rust.contains('-') => {
+            integer(lhs);
+            Number::Whole
+        }
+        (Number::Written, Number::Natural) if lhs.rust.contains('-') => {
+            integer(rhs);
+            Number::Whole
+        }
+        (Number::Natural, Number::Natural | Number::Written)
+        | (Number::Written, Number::Natural) => Number::Natural,
         (Number::Written, Number::Written) => Number::Written,
         _ => Number::Unknown,
     }
@@ -450,9 +524,13 @@ impl Parser<'_> {
                     (Some(Token::Name(parameter)), Some(Token::Eq)) => {
                         let parameter = parameter.clone();
                         self.at += 2;
-                        named.push((parameter, self.expression()?.rust));
+                        let asked = callee.parameters.iter().find(|it| it.name == parameter)?;
+                        named.push((parameter, self.argument(asked)?));
                     }
-                    _ => positional.push(self.expression()?.rust),
+                    _ => {
+                        let asked = callee.parameters.get(positional.len())?;
+                        positional.push(self.argument(asked)?);
+                    }
                 }
                 if self.eat(&Token::RParen) {
                     break;
@@ -463,7 +541,7 @@ impl Parser<'_> {
             }
         }
         if named.is_empty() {
-            return Some(positional);
+            return (positional.len() == callee.parameters.len()).then_some(positional);
         }
         if !positional.is_empty() || named.len() != callee.parameters.len() {
             return None;
@@ -474,10 +552,29 @@ impl Parser<'_> {
             .map(|parameter| {
                 named
                     .iter()
-                    .find(|(named, _)| named == parameter)
+                    .find(|(named, _)| *named == parameter.name)
                     .map(|(_, argument)| argument.clone())
             })
             .collect()
+    }
+
+    /// One argument, as the parameter it is for holds it: `2` handed to
+    /// an `Integer` inside a formula over reals is `2`, and to a `Real`
+    /// inside one over integers is `2.0`.
+    fn argument(&mut self, asked: &Parameter) -> Option<String> {
+        let outside = self.numbers;
+        self.numbers = Numbers::of(asked.ty.as_deref());
+        let argument = self.expression();
+        let inside = std::mem::replace(&mut self.numbers, outside);
+        let argument = argument?;
+        // a number is no `String`, `bool` or list of numbers
+        if asked.ty.is_some()
+            && inside == Numbers::Written
+            && !matches!(argument.number, Number::Unknown | Number::Several)
+        {
+            return None;
+        }
+        as_asked(inside, argument)
     }
 
     /// Precedence low to high, after KerML: implies, or, xor, and,
@@ -574,12 +671,17 @@ impl Parser<'_> {
         let rhs = self.power()?;
         // a power held by an integer is no `f64`, and `i64::pow` takes a
         // `u32` exponent the model does not promise
-        if self.numbers == Numbers::Integers {
+        if matches!(self.numbers, Numbers::Integers | Numbers::Naturals)
+            || lhs.number == Number::Several
+            || rhs.number == Number::Several
+        {
             return None;
         }
         let exponent = match rhs.rust.parse::<i64>() {
             Ok(whole) => format!("{whole}.0"),
-            Err(_) if rhs.number == Number::Whole => format!("{} as f64", wrap(&rhs)),
+            Err(_) if matches!(rhs.number, Number::Whole | Number::Natural) => {
+                format!("{} as f64", wrap(&rhs))
+            }
             Err(_) => rhs.rust,
         };
         // and the base is a real number too, whatever holds it
@@ -616,20 +718,44 @@ impl Parser<'_> {
                     if spelled.trim() == "+" && lhs.text != rhs.text {
                         return None;
                     }
+                    // nor has a list or an `Option` with anything, though
+                    // two of them may be the same
+                    let equality = matches!(spelled.trim(), "==" | "!=");
+                    if (lhs.number == Number::Several || rhs.number == Number::Several)
+                        && !(equality && lhs.number == rhs.number)
+                    {
+                        return None;
+                    }
                     // `String + &str` is how Rust joins text
                     let borrowed = if lhs.text && rhs.text && spelled.trim() == "+" {
                         "&"
                     } else {
                         ""
                     };
-                    let whole =
-                        |node: &Node| matches!(node.number, Number::Whole | Number::Written);
+                    let whole = |node: &Node| {
+                        matches!(
+                            node.number,
+                            Number::Whole | Number::Natural | Number::Written
+                        )
+                    };
                     // `IntegerFunctions::'/'` gives a `Rational`: `7 / 2`
                     // is 3.5 in the model, where Rust divides two
                     // integers into 3
                     if spelled.trim() == "/" && whole(&lhs) && whole(&rhs) {
                         real(&mut lhs);
                         real(&mut rhs);
+                    }
+                    // the difference of two `Natural`s is an `Integer`,
+                    // and a `u64` below zero is a panic: it stays one
+                    // only where a `Natural` is what the model says the
+                    // formula comes to
+                    if spelled.trim() == "-"
+                        && self.numbers != Numbers::Naturals
+                        && whole(&lhs)
+                        && whole(&rhs)
+                    {
+                        integer(&mut lhs);
+                        integer(&mut rhs);
                     }
                     let number = agreed(&mut lhs, &mut rhs);
                     lhs = Node {
@@ -648,13 +774,20 @@ impl Parser<'_> {
 
     fn unary(&mut self) -> Option<Node> {
         if self.eat(&Token::Minus) {
-            let operand = self.unary()?;
+            let mut operand = self.unary()?;
+            integer(&mut operand);
+            let number = match operand.number {
+                Number::Several => return None,
+                // less than nothing, which a `Natural` never is
+                Number::Written if self.numbers == Numbers::Naturals => Number::Whole,
+                number => number,
+            };
             return Some(Node {
                 rust: format!("-{}", wrap(&operand)),
                 atomic: false,
                 boolean: false,
                 text: false,
-                number: operand.number,
+                number,
             });
         }
         if self.eat(&Token::Not) {
@@ -729,7 +862,14 @@ impl Parser<'_> {
                 atomic: true,
                 boolean: false,
                 text: false,
-                number: Number::Whole,
+                number: Number::Written,
+            }),
+            Token::Num(text) if self.numbers == Numbers::Naturals => Some(Node {
+                rust: text.parse::<u64>().ok()?.to_string(),
+                atomic: true,
+                boolean: false,
+                text: false,
+                number: Number::Written,
             }),
             Token::Num(text) => Some(Node {
                 number: if self.numbers == Numbers::Reals || text.contains(['.', 'e', 'E']) {
@@ -773,12 +913,15 @@ impl Parser<'_> {
                 let callee = (self.resolve_call)(&leading)?;
                 self.at += 1;
                 let arguments = self.arguments(&callee)?;
+                let rust = format!("{}({})", callee.function, arguments.join(", "));
+                let returns = callee.returns.as_deref().unwrap_or_default();
+                let reached = Reference::typed(rust, returns);
                 Some(Node {
-                    rust: format!("{}({})", callee.function, arguments.join(", ")),
+                    rust: reached.rust,
                     atomic: true,
-                    boolean: false,
-                    text: false,
-                    number: Number::Unknown,
+                    boolean: returns == "bool",
+                    text: reached.text,
+                    number: reached.number,
                 })
             }
             Token::Name(leading) => {
@@ -831,6 +974,9 @@ impl Parser<'_> {
                 }
                 let mut otherwise = self.expression()?;
                 // one value either way, so one kind of number
+                if (then.number == Number::Several) != (otherwise.number == Number::Several) {
+                    return None;
+                }
                 let number = agreed(&mut then, &mut otherwise);
                 Some(Node {
                     rust: format!(
@@ -850,7 +996,7 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{led_by, translate, translate_as, Callee, Numbers};
+    use super::{led_by, translate, translate_as, Callee, Numbers, Parameter};
 
     /// Every name resolves to itself, and every call to a lowercase
     /// function of two parameters -- enough to exercise the shapes.
@@ -861,7 +1007,13 @@ mod tests {
             &|name| {
                 Some(Callee {
                     function: name.to_lowercase(),
-                    parameters: vec!["a".to_string(), "b".to_string()],
+                    parameters: ["a", "b"]
+                        .map(|name| Parameter {
+                            name: name.to_string(),
+                            ty: None,
+                        })
+                        .into(),
+                    returns: None,
                 })
             },
         )
