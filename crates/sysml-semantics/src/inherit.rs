@@ -132,7 +132,7 @@ impl Workspace {
                     continue;
                 }
                 for t in targets {
-                    if let Some(target) = self.resolve_from(elem, &t.segments) {
+                    if let Some(target) = self.resolve_clause(elem, part, &t.segments, true, None) {
                         push_supertype(&mut supers, elem, target);
                     }
                 }

@@ -365,17 +365,9 @@ pub struct Workspace {
     /// subject is a kind of parameter, so what an expression is cannot
     /// be told from the metaclass once the model is built.
     expressions: Vec<ElementId>,
-    /// While reading what a redefinition written on an end names.
-    ///
-    /// `assoc HappensWhile specializes HappensDuring { end feature
-    /// thisOccurrence redefines shorterOccurrence ... }` redefines the
-    /// end its supertype declares, so the association is searched with
-    /// what it inherits before anything its ends reach. What an end
-    /// *refers to* is a different question -- `end feature
-    /// transferSource references source` names the source of the
-    /// enclosing transfer and not the one the connector's own type
-    /// inherits -- which is why this is only set for a redefinition.
-    redefining: bool,
+    /// The declaration whose redefinition clause is being read, whose
+    /// names are looked for in what its owner specializes.
+    redefining: Option<ElementId>,
     /// Relationships by the element they name at the end their
     /// association owns -- the way `Feature::typing` is read -- with the
     /// size of the model they were indexed from. Read through
@@ -492,7 +484,7 @@ impl Clone for Workspace {
             // resolved to nothing before one is not settled
             globals: HashMap::new(),
             expressions: Vec::new(),
-            redefining: false,
+            redefining: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
             resolving: Vec::new(),
@@ -543,7 +535,7 @@ impl Workspace {
             supertypes: HashMap::new(),
             globals: HashMap::new(),
             expressions: Vec::new(),
-            redefining: false,
+            redefining: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
             resolving: Vec::new(),

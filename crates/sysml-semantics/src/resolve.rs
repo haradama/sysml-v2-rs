@@ -421,35 +421,19 @@ impl Workspace {
                     // feature may be declared inside it, and the
                     // featuring is written inside it too, so the name is
                     // read from there before it is read from around.
-                    // `connector :HappensDuring from [1] shorterOccurrence
-                    // references thisOccurrence` -- what an end refers to is
-                    // named where the connector is, as `connect a to b` names
-                    // it. Read from the end, the `thisOccurrence` an end's type
-                    // reaches came first and hid the one declared beside it.
-                    let connector = self
-                        .model
-                        .owner(id)
-                        .filter(|&it| self.model.kind(it).is_a(ElementKind::Connector))
-                        .filter(|_| {
-                            part_kind == SyntaxKind::REFERENCES && self.model.flag(id, "isEnd")
-                        });
                     let found = match part_kind {
                         SyntaxKind::FEATURED_KW => self.resolve_inside(id, &t.segments),
-                        _ => connector.and_then(|it| self.resolve_from(it, &t.segments)),
+                        _ => None,
                     };
-                    let redefining = std::mem::replace(
-                        &mut self.redefining,
-                        part_kind == SyntaxKind::REDEFINITION,
-                    );
                     let found = found.or_else(|| {
-                        self.resolve_written(
+                        self.resolve_clause(
                             id,
+                            part_kind,
                             &t.segments,
                             may_name_itself(part_kind, is_definition),
                             expected_kind(part_kind, is_definition, self.model.kind(id)),
                         )
                     });
-                    self.redefining = redefining;
                     match found {
                         Some(target) => {
                             stats.resolved += 1;

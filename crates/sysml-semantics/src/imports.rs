@@ -15,8 +15,47 @@ use std::collections::HashSet;
 use sysml_model::{ElementId, ElementKind, Vis};
 use sysml_syntax::{SyntaxKind, SyntaxNode};
 
+use crate::lookup::Reach;
 use crate::syntax::*;
 use crate::{Access, ImportScope, ImportTarget, Workspace, MAX_ALIAS_NESTING};
+
+/// What an operand of a filter condition comes to.
+#[derive(PartialEq)]
+enum Held {
+    /// A literal, as it is written.
+    Written(String),
+    /// The element a name stands for: one of an enumeration's values.
+    Element(ElementId),
+    /// No value at all.
+    Nothing,
+}
+
+/// What a comparison in a filter condition asks of its two sides.
+fn comparison(operator: SyntaxKind) -> Option<fn(&Held, &Held) -> bool> {
+    fn number(held: &Held) -> Option<f64> {
+        match held {
+            Held::Written(value) => value.parse().ok(),
+            _ => None,
+        }
+    }
+    fn ordered(left: &Held, right: &Held, holds: fn(&f64, &f64) -> bool) -> bool {
+        number(left)
+            .zip(number(right))
+            .is_some_and(|(left, right)| holds(&left, &right))
+    }
+    fn same(left: &Held, right: &Held) -> bool {
+        left == right || ordered(left, right, f64::eq)
+    }
+    Some(match operator {
+        SyntaxKind::EQ_EQ | SyntaxKind::EQ_EQ_EQ => same,
+        SyntaxKind::NOT_EQ | SyntaxKind::NOT_EQ_EQ => |left, right| !same(left, right),
+        SyntaxKind::LT => |left, right| ordered(left, right, f64::lt),
+        SyntaxKind::LT_EQ => |left, right| ordered(left, right, f64::le),
+        SyntaxKind::GT => |left, right| ordered(left, right, f64::gt),
+        SyntaxKind::GT_EQ => |left, right| ordered(left, right, f64::ge),
+        _ => return None,
+    })
+}
 
 impl Workspace {
     /// All references resolving to `target`.
@@ -307,9 +346,15 @@ impl Workspace {
             },
             SyntaxKind::BINARY_EXPR => {
                 // The operator is read before the operands because one
-                // this cannot answer -- `==` and `>` are both in the
-                // corpus -- settles the condition whatever they are.
+                // this cannot answer settles the condition whatever they
+                // are.
                 let operator = operator?;
+                if let Some(holds) = comparison(operator) {
+                    let (left, right) = (operands.next()?, operands.next()?);
+                    let left = self.held(&left, member, at)?;
+                    let right = self.held(&right, member, at)?;
+                    return Some(holds(&left, &right));
+                }
                 if !matches!(
                     operator,
                     SyntaxKind::AND_KW
@@ -344,8 +389,108 @@ impl Workspace {
                     _ => Some(left? != right?),
                 }
             }
+            // `S::isMandatory` and `(as S).isMandatory` ask what the
+            // annotation says: "evaluates to true", and what says nothing
+            // is not true
+            SyntaxKind::NAME_REF | SyntaxKind::PATH_EXPR => {
+                match self.held(condition, member, at)? {
+                    Held::Written(value) => Some(value == "true"),
+                    Held::Nothing => Some(false),
+                    Held::Element(_) => None,
+                }
+            }
             _ => None,
         }
+    }
+    /// What an operand of a filter condition comes to for one candidate
+    /// member, or `None` where that takes more than the model alone.
+    fn held(&mut self, expr: &SyntaxNode, member: ElementId, at: ElementId) -> Option<Held> {
+        match expr.kind() {
+            SyntaxKind::LITERAL => Some(Held::Written(expr.text().to_string().trim().to_string())),
+            SyntaxKind::PAREN_EXPR => {
+                let mut inside = expr.children();
+                match (inside.next(), inside.next()) {
+                    (Some(inner), None) => self.held(&inner, member, at),
+                    _ => None,
+                }
+            }
+            SyntaxKind::NAME_REF => {
+                let named = self.resolve_from(at, &operand_segments(expr))?;
+                let owner = self.model.owner(named)?;
+                if !self.model.kind(owner).is_a(ElementKind::Metaclass)
+                    && self.model.kind(owner) != ElementKind::MetadataDefinition
+                {
+                    return Some(Held::Element(named));
+                }
+                let name = self.model.name(named)?.to_string();
+                self.annotated(member, owner, &name)
+            }
+            // `(as S).isMandatory`
+            SyntaxKind::PATH_EXPR => {
+                let cast = expr.children().next()?;
+                let cast = match cast.kind() {
+                    SyntaxKind::PAREN_EXPR => cast.children().next()?,
+                    _ => cast,
+                };
+                let casts = cast.kind() == SyntaxKind::UNARY_EXPR
+                    && cast
+                        .children_with_tokens()
+                        .any(|it| it.kind() == SyntaxKind::AS_KW);
+                let mut steps = expr
+                    .children_with_tokens()
+                    .filter_map(|it| it.into_token())
+                    .filter(|it| {
+                        matches!(it.kind(), SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME)
+                    });
+                let (Some(step), None, true) = (steps.next(), steps.next(), casts) else {
+                    return None;
+                };
+                let ty = cast
+                    .descendants()
+                    .find(|it| it.kind() == SyntaxKind::QUALIFIED_NAME)?;
+                let ty = self.resolve_from(at, &name_segments(&ty))?;
+                self.annotated(member, ty, &sysml_syntax::unquote(step.text()))
+            }
+            _ => None,
+        }
+    }
+    /// The value the feature `name` of the metadata `ty` is given by what
+    /// annotates `member`: where the annotation is written, or else where
+    /// the metadata is defined.
+    fn annotated(&mut self, member: ElementId, ty: ElementId, name: &str) -> Option<Held> {
+        // what the abstract syntax says of an element -- `Element::name`,
+        // `Type::isAbstract` -- no annotation holds
+        if self.in_reflective_model(ty) {
+            return None;
+        }
+        for child in self.model.owned(member).to_vec() {
+            if !self.model.kind(child).is_a(ElementKind::MetadataFeature)
+                || !self.reaches(child, ty)
+            {
+                continue;
+            }
+            let slot = self.lookup(child, name, Reach::all(Access::Internal))?;
+            let Some(node) = self.source.get(&slot).cloned() else {
+                return None;
+            };
+            let Some(value) = node
+                .children()
+                .find(|it| it.kind() == SyntaxKind::VALUE)
+                .and_then(|clause| clause.children().next())
+            else {
+                return Some(Held::Nothing);
+            };
+            return match value.kind() {
+                SyntaxKind::LITERAL => {
+                    Some(Held::Written(value.text().to_string().trim().to_string()))
+                }
+                SyntaxKind::NAME_REF => self
+                    .resolve_from(slot, &operand_segments(&value))
+                    .map(Held::Element),
+                _ => None,
+            };
+        }
+        Some(Held::Nothing)
     }
     /// Is `member` classified by `wanted`?
     ///

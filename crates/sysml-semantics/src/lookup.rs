@@ -386,52 +386,21 @@ impl Workspace {
         name: &str,
         exclude: Option<ElementId>,
     ) -> Option<ElementId> {
-        // Connector/association ends resolve against the connector's own
-        // ends, then the types those ends relate, then the enclosing scope;
-        // members inherited through the container's typing come last (so a
-        // connector usage's ends prefer its featuring scope over its type).
-        if let Some(container) = self.end_context(elem) {
-            if let Some(hit) = self.lookup(
-                container,
-                name,
-                Reach::all(Access::Internal)
-                    .inheriting(self.redefining)
-                    .excluding(exclude),
-            ) {
-                return Some(hit);
+        // "The qualified name specifies the redefinedFeature of a
+        // Redefinition with an owningFeature that has an owningType. In
+        // this case, the basic name resolution processes is repeated
+        // with the general Type of each ownedSpecialization of the
+        // owningType considered in turn as the local Namespace" (KerML
+        // 8.2.3.5.1): what stands beside the feature is nothing it
+        // could redefine.
+        if self.redefining == Some(elem) {
+            if let Some(owner) = self
+                .model
+                .owner(elem)
+                .filter(|&it| self.model.kind(it).is_a(ElementKind::Type))
+            {
+                return self.resolve_redefined(owner, name, exclude);
             }
-            for end in self.model.owned(container).to_vec() {
-                if !self.is_end_member(end) {
-                    continue;
-                }
-                let mut candidates = self.supertypes_of(end);
-                for nested in self.model.owned(end).to_vec() {
-                    candidates.extend(self.supertypes_of(nested));
-                }
-                for candidate in candidates {
-                    if let Some(hit) = self.lookup(
-                        candidate,
-                        name,
-                        Reach::all(Access::Inherited).excluding(exclude),
-                    ) {
-                        return Some(hit);
-                    }
-                }
-            }
-            let mut scope = self.model.owner(container);
-            while let Some(ns) = scope {
-                if let Some(hit) =
-                    self.lookup(ns, name, Reach::all(Access::Internal).excluding(exclude))
-                {
-                    return Some(hit);
-                }
-                scope = self.model.owner(ns);
-            }
-            return self.lookup(
-                container,
-                name,
-                Reach::all(Access::Internal).excluding(exclude),
-            );
         }
         let mut scope = self.model.owner(elem);
         while let Some(ns) = scope {
@@ -444,15 +413,85 @@ impl Workspace {
         }
         None
     }
-    /// The connector/association owning the nearest enclosing `end` member,
-    /// if `elem` lives inside one.
-    fn end_context(&mut self, elem: ElementId) -> Option<ElementId> {
-        let mut current = elem;
-        loop {
-            if self.is_end_member(current) {
-                return self.model.owner(current);
+    /// The name a redefinition is written with, in each general type of
+    /// the type owning the redefining feature, and then in what that type
+    /// is written in. The standard says only the first; its own library
+    /// writes `:>> causes` of a `causes` declared beside the type, and
+    /// the reference implementation reads it so.
+    fn resolve_redefined(
+        &mut self,
+        owner: ElementId,
+        name: &str,
+        exclude: Option<ElementId>,
+    ) -> Option<ElementId> {
+        let generals = self.supertypes_of(owner);
+        let mut hits = Vec::new();
+        for general in generals {
+            let reach = Reach::all(Access::Inherited).excluding(exclude);
+            if let Some(hit) = self.lookup(general, name, reach) {
+                if !hits.contains(&hit) {
+                    hits.push(hit);
+                }
             }
-            current = self.model.owner(current)?;
+        }
+        if let Some(hit) = most_refined(&self.model, &hits) {
+            return Some(hit);
+        }
+        let mut scope = self.model.owner(owner);
+        while let Some(ns) = scope {
+            let reach = Reach::all(Access::Internal).excluding(exclude);
+            if let Some(hit) = self.lookup(ns, name, reach) {
+                return Some(hit);
+            }
+            scope = self.model.owner(ns);
+        }
+        None
+    }
+    /// Resolve the name one relationship clause of a declaration writes,
+    /// in the namespace the standard reads that relationship from.
+    pub(crate) fn resolve_clause(
+        &mut self,
+        elem: ElementId,
+        part: SyntaxKind,
+        segments: &[String],
+        may_name_itself: bool,
+        expected: Option<ElementKind>,
+    ) -> Option<ElementId> {
+        match part {
+            // `connector :HappensDuring from [1] shorterOccurrence
+            // references thisOccurrence` -- "if the Specialization is a
+            // ReferenceSubsetting, and its referencingFeature is an end
+            // Feature whose owningType is a Connector, then the local
+            // Namespace is the owningNamespace of the Connector" (KerML
+            // 8.2.3.5.2), as `connect a to b` names what it names. Read
+            // from the end, the `thisOccurrence` the connector's type
+            // reaches came first and hid the one declared beside it.
+            SyntaxKind::REFERENCES if self.model.flag(elem, "isEnd") => {
+                let connector = self
+                    .model
+                    .owner(elem)
+                    .filter(|&it| self.model.kind(it).is_a(ElementKind::Connector));
+                self.resolve_written(
+                    connector.unwrap_or(elem),
+                    segments,
+                    may_name_itself,
+                    expected,
+                )
+            }
+            SyntaxKind::REDEFINITION => {
+                let outer = self.redefining.replace(elem);
+                let found = self.resolve_written(elem, segments, may_name_itself, expected);
+                self.redefining = outer;
+                if found.is_some() || segments.len() == 1 {
+                    return found;
+                }
+                // `:>> Base::x` where `Base` is imported beside the type
+                // rather than beside what it specializes: the path says
+                // which feature is meant wherever it is read from, and
+                // the reference implementation reads it from here.
+                self.resolve_written(elem, segments, may_name_itself, expected)
+            }
+            _ => self.resolve_written(elem, segments, may_name_itself, expected),
         }
     }
     /// Look up `name` as a member of `ns`.
@@ -510,7 +549,15 @@ impl Workspace {
     ) -> Option<ElementId> {
         // Direct members and aliases, in the order they are written.
         let mut candidates = self.members_named(ns, name);
-        if ns == self.root && candidates.len() > 1 {
+        // The root stands for every file's root namespace at once, and a
+        // name reaches another file's only through what is visible of
+        // it: "the global Namespace for a root Namespace includes all
+        // the visible Memberships of all other root Namespaces" (KerML
+        // 8.2.3.5.2). What the file declares or imports itself is the
+        // local resolution, and comes first.
+        let at_root = ns == self.root;
+        let here = self.file_of(self.origin);
+        if at_root {
             // Two files may declare a root package of the same name --
             // a model's own `Requirements` and the standard library's.
             // Which one is meant is settled by where the name was
@@ -518,7 +565,15 @@ impl Workspace {
             // the library resolves within the library, a model within
             // its own files. `findings` reports the collision.
             let side = self.in_library(self.origin);
-            candidates.sort_by_key(|&member| self.in_library(member) != side);
+            candidates.sort_by_key(|&member| {
+                (
+                    self.file_of(member) != here,
+                    self.in_library(member) != side,
+                )
+            });
+            candidates.retain(|&member| {
+                self.file_of(member) == here || self.visibility(member) == Vis::Public
+            });
         }
         for child in candidates {
             if Some(child) == reach.exclude || !self.visible(child, reach.access) {
@@ -563,15 +618,7 @@ impl Workspace {
                     }
                 }
             }
-            if let Some(&most) = hits
-                .iter()
-                .find(|&&hit| {
-                    !hits
-                        .iter()
-                        .any(|&other| other != hit && reaches(&self.model, other, hit))
-                })
-                .or(hits.first())
-            {
+            if let Some(most) = most_refined(&self.model, &hits) {
                 return Some(most);
             }
         }
@@ -582,7 +629,11 @@ impl Workspace {
         // with the rest of what it has: `inheritableMemberships` takes its
         // `nonPrivateMemberships`, imported ones included
         for import in self.imports_of(ns) {
-            let shown = match reach.access {
+            let access = match reach.access {
+                Access::Internal if at_root && self.file_of(import) != here => Access::External,
+                access => access,
+            };
+            let shown = match access {
                 Access::Internal => true,
                 Access::Inherited => self.visibility(import) != Vis::Private,
                 Access::External => self.visibility(import) == Vis::Public,
@@ -912,6 +963,19 @@ impl Workspace {
         }
         None
     }
+}
+
+/// Of several features answering to one name, the one no other of them
+/// specializes.
+fn most_refined(model: &sysml_model::Model, hits: &[ElementId]) -> Option<ElementId> {
+    hits.iter()
+        .find(|&&hit| {
+            !hits
+                .iter()
+                .any(|&other| other != hit && reaches(model, other, hit))
+        })
+        .or(hits.first())
+        .copied()
 }
 
 /// `segments` joined the way the source joined them: `a.cc` is a feature

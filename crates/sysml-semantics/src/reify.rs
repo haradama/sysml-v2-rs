@@ -156,7 +156,7 @@ impl Workspace {
         if steps.len() < 2 {
             return target;
         }
-        let chain = self.chain_steps(owner, segments, steps);
+        let chain = self.chain_steps(owner, SyntaxKind::SUBSETTING, segments, steps);
         self.chain_feature(owner, chain)
     }
     /// The relationship a declaration clause writes, where what it names is
@@ -183,7 +183,7 @@ impl Workspace {
         }
         // the steps are named from where the declaration is, not from
         // inside the relationship that will hold them
-        let chain = self.chain_steps(elem, segments, steps);
+        let chain = self.chain_steps(elem, part, segments, steps);
         let relationship = relationship_for(part, self.declares(elem, is_definition));
         self.refers_through_chain(elem, relationship, chain);
     }
@@ -225,17 +225,19 @@ impl Workspace {
         let feature = self.chain_feature(relationship, chain);
         self.try_set(relationship, target_prop, Value::Ref(feature));
     }
-    /// What each step of a dotted operand resolved to, from `scope`.
+    /// What each step of a dotted operand resolved to, from `scope`, where
+    /// the operand stands in a clause of the kind `part`.
     fn chain_steps(
         &mut self,
         scope: ElementId,
+        part: SyntaxKind,
         segments: &[String],
         steps: &[usize],
     ) -> Vec<ElementId> {
         // the whole path already resolved, so every prefix of it does too
         steps
             .iter()
-            .filter_map(|&depth| self.resolve_from(scope, &segments[..depth]))
+            .filter_map(|&depth| self.resolve_clause(scope, part, &segments[..depth], true, None))
             .collect()
     }
     /// Stand the `Feature` a chain is under `holder`, with a
@@ -1066,7 +1068,7 @@ impl Workspace {
     /// the one feature `first a` names, or the chain `first a.b` writes,
     /// which the transition owns as a member and not as a feature.
     fn names_its_source(&mut self, transition: ElementId, segments: &[String], steps: &[usize]) {
-        let chain = self.chain_steps(transition, segments, steps);
+        let chain = self.chain_steps(transition, SyntaxKind::SUBSETTING, segments, steps);
         let member = match chain.as_slice() {
             [] => return,
             [only] => self.reified(
