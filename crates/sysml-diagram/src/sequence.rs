@@ -108,11 +108,18 @@ pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
         let mut ends: Vec<Reach> = model
             .owned(child)
             .iter()
+            // what a message carries is no end of it
+            .filter(|&&end| model.kind(end) != ElementKind::PayloadFeature)
             .filter_map(|&end| reach_of(model, end))
+            // `message =| ... msg-end-node = occurrence | sq-l-node | item
+            // | part | port | ...`: a message may run between the
+            // participants themselves, and only what a succession relates
+            // has to be an event
             .filter(|reach| {
-                model
-                    .kind(reach.event)
-                    .is_a(ElementKind::EventOccurrenceUsage)
+                relation == Relation::Message
+                    || model
+                        .kind(reach.event)
+                        .is_a(ElementKind::EventOccurrenceUsage)
             })
             .collect();
         if ends.is_empty() && relation == Relation::Message {
@@ -218,7 +225,12 @@ struct Reach {
 fn reach_of(model: &Model, end: ElementId) -> Option<Reach> {
     let chain = sysml_model::end_reaches(model, end);
     let (&event, before) = chain.split_last()?;
-    let taking_part = if before.is_empty() {
+    // and one naming a part or an item names a participant, not something
+    // that happens to whatever holds it: `message m from car.engine to b;`
+    // leaves the lifeline of `car.engine`
+    let kind = model.kind(event);
+    let takes_part = kind.is_a(ElementKind::ItemUsage) || kind == ElementKind::OccurrenceUsage;
+    let taking_part = if before.is_empty() || takes_part {
         chain.clone()
     } else {
         before.to_vec()
@@ -735,5 +747,30 @@ mod tests {
         assert_eq!(svg.matches("url(#message)").count(), 2);
         assert!(svg.contains(">vehicle.ctl</tspan>"), "{svg}");
         assert!(svg.contains(">setSpeed of SetSpeed</text>"), "{svg}");
+    }
+
+    #[test]
+    fn a_message_between_the_participants_themselves_is_drawn() {
+        // `msg-end-node = occurrence | sq-l-node | item | part | port ...`:
+        // an event is one of the things it may run to and not the only one
+        let sequence = interaction(
+            "item def Ack; part def S;\n\
+             occurrence def Interaction {\n\
+             \tpart server : S { part log : S; event occurrence sent; }\n\
+             \tpart db : S;\n\
+             \tmessage m of Ack from server to db;\n\
+             \tmessage n from server.sent to server.log;\n\
+             }\n",
+        );
+        let lifelines: Vec<&str> = sequence.lifelines.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(lifelines, ["server", "db", "server.log"]);
+        assert_eq!(
+            sequence
+                .moments
+                .iter()
+                .map(|moment| (moment.from, moment.to, moment.label.as_deref()))
+                .collect::<Vec<_>>(),
+            [(0, 1, Some("m of Ack")), (0, 2, Some("n"))]
+        );
     }
 }
