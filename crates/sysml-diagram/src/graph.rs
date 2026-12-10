@@ -9188,7 +9188,7 @@ mod notation_tests {
              \tpart def Sub :> Base {\n\
              \t\tpart big : V8 :> eng;\n\
              \t\tpart eng3 : V8 redefines eng2;\n\
-             \t\tpart multi : V8[2] subsets eng, eng2;\n\
+             \t\tpart multi : V8[2] subsets eng, 'spare eng';\n\
              \t\tattribute a9 :>> d1;\n\
              \t\tattribute :>> c1 = 2.0;\n\
              \t}\n\
@@ -9210,7 +9210,7 @@ mod notation_tests {
             [
                 ("parts", "big : V8 subsets eng".to_string()),
                 ("parts", "eng3 : V8 redefines eng2".to_string()),
-                ("parts", "multi : V8[2] subsets eng, eng2".to_string()),
+                ("parts", "multi : V8[2] subsets eng, 'spare eng'".to_string()),
                 ("attributes", "a9 redefines d1".to_string()),
                 ("attributes", ":>> c1 = 2.0".to_string()),
                 // drawn alone, so what it specializes is said in words
