@@ -27,57 +27,100 @@ fn library_round_trips_through_json() {
     let model = ws.model();
     assert!(model.len() > 10_000);
 
-    let json = sysml_interchange::to_json(model);
-    // no UUID collisions -- among the elements and among the memberships
-    // synthesized between them alike
-    let objects = json.as_array().unwrap();
-    let ids: std::collections::HashSet<&str> =
-        objects.iter().map(|e| e["@id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), objects.len(), "duplicate element UUIDs");
+    // As text, which is two gigabytes: built whole as a `serde_json::Value`
+    // it is fifteen, and there would be two of them to compare.
+    let extras = sysml_interchange::Extras::default();
+    let mut text = Vec::new();
+    sysml_interchange::write_json(model, &extras, &mut text).unwrap();
+    let (rebuilt, _roots, read) = sysml_interchange::read_json(&text).unwrap();
+    assert_eq!(rebuilt.len(), model.len());
+
+    let objects: Vec<&serde_json::value::RawValue> = serde_json::from_slice(&text).unwrap();
+    assert_eq!(read, objects.len());
     assert!(objects.len() > model.len(), "no memberships were written");
 
-    // strict shape, across the whole library: every object carries every
-    // property its metaclass declares that a model stores (KerML 10.4.5),
-    // and every derived one but those this crate has no derivation for
-    // (Table 13 note 4) -- which are named, and are never written at all
-    for object in objects {
-        let kind = sysml_model::ElementKind::from_name(object["@type"].as_str().unwrap()).unwrap();
-        let mut declared: std::collections::BTreeSet<&str> = std::iter::once(kind)
-            .chain(kind.ancestors().iter().copied())
-            .flat_map(|k| k.own_features())
-            .map(|meta| meta.name)
-            .collect();
-        declared.insert("@type");
-        declared.insert("@id");
-        let written: std::collections::BTreeSet<&str> = object
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let left_out: Vec<&str> = declared.difference(&written).copied().collect();
-        assert!(
-            written.is_subset(&declared),
-            "a {} carries {:?}",
-            kind.name(),
-            written.difference(&declared).collect::<Vec<_>>()
-        );
-        for name in left_out {
-            let derived = kind.feature(name).is_some_and(|meta| meta.derived);
-            // whether an invocation is model-level evaluable is not said
-            // where what it invokes did not resolve
-            let unsaid = name == "isModelLevelEvaluable";
-            assert!(
-                derived && (sysml_interchange::UNDERIVED.contains(&name) || unsaid),
-                "a {} leaves out {name}",
-                kind.name()
-            );
-        }
-    }
+    let mut again = Vec::with_capacity(text.len());
+    sysml_interchange::write_json(&rebuilt, &extras, &mut again).unwrap();
+    let rewritten: Vec<&serde_json::value::RawValue> = serde_json::from_slice(&again).unwrap();
+    assert_eq!(rewritten.len(), objects.len());
 
-    let (rebuilt, _roots) = sysml_interchange::from_json(&json).unwrap();
-    assert_eq!(rebuilt.len(), model.len());
-    assert_eq!(sysml_interchange::to_json(&rebuilt), json);
+    let threads = std::thread::available_parallelism().map_or(1, |it| it.get());
+    let share = objects.len().div_ceil(threads);
+    let mut ids = std::collections::HashSet::new();
+    std::thread::scope(|scope| {
+        let shares: Vec<_> = objects
+            .chunks(share)
+            .zip(rewritten.chunks(share))
+            .map(|(first, second)| {
+                scope.spawn(move || -> Vec<String> {
+                    first
+                        .iter()
+                        .zip(second)
+                        .map(|(first, second)| strict(first, second))
+                        .collect()
+                })
+            })
+            .collect();
+        for share in shares {
+            let share = share.join();
+            ids.extend(share.unwrap_or_else(|why| std::panic::resume_unwind(why)));
+        }
+    });
+    // no UUID collisions -- among the elements and among the memberships
+    // synthesized between them alike
+    assert_eq!(ids.len(), objects.len(), "duplicate element UUIDs");
+}
+
+/// The `@id` of one object, whose shape is what the standard asks.
+///
+/// Every object carries every property its metaclass declares that a model
+/// stores (KerML 10.4.5), and every derived one but those this crate has
+/// no derivation for (Table 13 note 4) -- which are named, and are never
+/// written at all.
+///
+/// `rewritten` is the same object written again, once read back.
+fn strict(
+    written: &serde_json::value::RawValue,
+    rewritten: &serde_json::value::RawValue,
+) -> String {
+    let object: serde_json::Value = serde_json::from_str(written.get()).unwrap();
+    // in whatever order its properties come, which JSON does not hold to
+    if written.get() != rewritten.get() {
+        let again: serde_json::Value = serde_json::from_str(rewritten.get()).unwrap();
+        assert_eq!(again, object, "read back as it was written");
+    }
+    let kind = sysml_model::ElementKind::from_name(object["@type"].as_str().unwrap()).unwrap();
+    let mut declared: std::collections::BTreeSet<&str> = std::iter::once(kind)
+        .chain(kind.ancestors().iter().copied())
+        .flat_map(|k| k.own_features())
+        .map(|meta| meta.name)
+        .collect();
+    declared.insert("@type");
+    declared.insert("@id");
+    let written: std::collections::BTreeSet<&str> = object
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        written.is_subset(&declared),
+        "a {} carries {:?}",
+        kind.name(),
+        written.difference(&declared).collect::<Vec<_>>()
+    );
+    for name in declared.difference(&written).copied() {
+        let derived = kind.feature(name).is_some_and(|meta| meta.derived);
+        // whether an invocation is model-level evaluable is not said
+        // where what it invokes did not resolve
+        let unsaid = name == "isModelLevelEvaluable";
+        assert!(
+            derived && (sysml_interchange::UNDERIVED.contains(&name) || unsaid),
+            "a {} leaves out {name}",
+            kind.name()
+        );
+    }
+    object["@id"].as_str().unwrap().to_string()
 }
 
 /// What a declaration writes as its own relationship's -- a chain under
@@ -241,4 +284,28 @@ fn an_end_written_as_a_dotted_name_round_trips_its_chainings() {
 
     let (rebuilt, _roots) = sysml_interchange::from_json(&json).unwrap();
     assert_eq!(sysml_interchange::to_json(&rebuilt), json);
+}
+
+/// `1e-24` read from the text of a document is the number it was written
+/// as, and not the one beside it.
+#[test]
+fn a_real_number_is_read_as_it_was_written() {
+    let mut ws = sysml_semantics::Workspace::new();
+    ws.add_file(
+        "m.sysml",
+        "package P { attribute a = 1E-24; attribute b = 1.66053906660e-27; }",
+    );
+    ws.resolve_all();
+    let extras = sysml_interchange::Extras::default();
+    let mut text = Vec::new();
+    sysml_interchange::write_json(ws.model(), &extras, &mut text).unwrap();
+    let (model, _roots, _) = sysml_interchange::read_json(&text).unwrap();
+    let reals: Vec<f64> = model
+        .ids()
+        .filter_map(|id| match model.maybe(id, "value")? {
+            sysml_model::Value::Real(it) => Some(*it),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reals, [1E-24, 1.66053906660e-27]);
 }

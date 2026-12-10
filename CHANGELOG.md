@@ -25,6 +25,8 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
   features and is not one itself; `do accept` is a transition's effect
   and not its trigger; a loop's variable has no direction; and `assign
   p.x` assigns to `x` of `p`.
+- A real number is read from JSON as the number that was written; `1e-24`
+  came back as `1.0000000000000001e-24`.
 - Read back from JSON, `(1, 2, 3)` keeps its order, `inv false` stays
   false, and `assign p.x` keeps its path.
 - Generated Rust divides two integers into a real number, takes an

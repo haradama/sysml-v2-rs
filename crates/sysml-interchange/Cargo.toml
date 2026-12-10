@@ -22,8 +22,10 @@ sysmlv2-model.workspace = true
 sysmlv2-syntax.workspace = true
 # `raw_value` is what lets a document be read without becoming one: the
 # array comes back as borrows into the text, and each element is parsed
-# only while it is being read.
-serde_json = { version = "1", features = ["raw_value"] }
+# only while it is being read. `float_roundtrip` is what has a number read
+# as the one that was written: without it `1e-24` came back as
+# `1.0000000000000001e-24`.
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 # `Serialize` for the document written a piece at a time, so that a
 # model's JSON never has to exist whole, and `derive` for the three
 # fields a document's first pass reads -- which is what keeps that pass
