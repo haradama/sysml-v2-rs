@@ -424,46 +424,55 @@ fn a_metadata_annotation_takes_the_base_its_own_language_names() {
 /// reference implementation writes.
 #[test]
 fn the_implied_relationships_written_down_are_a_model_the_standard_accepts() {
-    let Some(root) = vendor() else { return };
-    for examples in ["sysml/src", "kerml/src"] {
-        let mut ws = Workspace::new();
-        let mut files = ws.load_dir(&root.join("sysml.library")).unwrap();
-        files += ws.load_dir(&root.join(examples)).unwrap();
-        ws.resolve_all();
-        assert!(
-            ws.materialize_implied() > 0,
-            "{examples}: something is written"
-        );
+    accepted_with_what_is_implied("sysml/src");
+}
 
-        let checked = ws.check_rules(&(0..files).collect::<Vec<_>>());
-        let at_the_start = |element: sysml_model::ElementId| {
-            let steps: Vec<String> = ws
-                .model()
-                .chaining_feature(element)
-                .iter()
-                .map(|&step| ws.qualified_name_of(step))
-                .collect();
-            steps == ["Base::things::that", "Occurrences::Occurrence::startShot"]
-        };
-        let said: Vec<String> = checked
-            .violations
+/// And the KerML examples, as a test of their own: each is a workspace of
+/// its own, and the two may run at once.
+#[test]
+fn the_implied_relationships_of_kerml_written_down_are_accepted_too() {
+    accepted_with_what_is_implied("kerml/src");
+}
+
+fn accepted_with_what_is_implied(examples: &str) {
+    let Some(root) = vendor() else { return };
+    let mut ws = Workspace::new();
+    let mut files = ws.load_dir(&root.join("sysml.library")).unwrap();
+    files += ws.load_dir(&root.join(examples)).unwrap();
+    ws.resolve_all();
+    assert!(
+        ws.materialize_implied() > 0,
+        "{examples}: something is written"
+    );
+
+    let checked = ws.check_rules(&(0..files).collect::<Vec<_>>());
+    let at_the_start = |element: sysml_model::ElementId| {
+        let steps: Vec<String> = ws
+            .model()
+            .chaining_feature(element)
             .iter()
-            .filter(|violation| {
-                violation.rule != "validateFeatureChainingFeatureConformance"
-                    || !at_the_start(violation.element)
-            })
-            .map(|violation| {
-                format!(
-                    "{} of `{}`",
-                    violation.rule,
-                    ws.qualified_name_of(violation.element)
-                )
-            })
-            .filter(|it| {
-                it != "validateSubsettingUniquenessConformance of \
-                       `Interfaces::Interface::participant::?`"
-            })
+            .map(|&step| ws.qualified_name_of(step))
             .collect();
-        assert!(said.is_empty(), "{examples}:\n{}", said.join("\n"));
-    }
+        steps == ["Base::things::that", "Occurrences::Occurrence::startShot"]
+    };
+    let said: Vec<String> = checked
+        .violations
+        .iter()
+        .filter(|violation| {
+            violation.rule != "validateFeatureChainingFeatureConformance"
+                || !at_the_start(violation.element)
+        })
+        .map(|violation| {
+            format!(
+                "{} of `{}`",
+                violation.rule,
+                ws.qualified_name_of(violation.element)
+            )
+        })
+        .filter(|it| {
+            it != "validateSubsettingUniquenessConformance of \
+                       `Interfaces::Interface::participant::?`"
+        })
+        .collect();
+    assert!(said.is_empty(), "{examples}:\n{}", said.join("\n"));
 }

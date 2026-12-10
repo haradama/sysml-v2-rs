@@ -1,0 +1,8 @@
+# `cargo nextest run` (https://nexte.st) runs the tests of every file at
+# once, where `cargo test` runs the files one after another.
+
+# The longest test there is, by itself most of what a run takes: started
+# last it is all that is left to wait for.
+[[profile.default.overrides]]
+filter = 'test(=library_round_trips_through_json)'
+priority = 100

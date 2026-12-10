@@ -15,8 +15,31 @@ use lsp_types::request::Request as _;
 use serde_json::{json, Value};
 use sysml_corpus::{models, vendor};
 
+/// How many servers the corpus is shared out among, each a test of its
+/// own so that they run at once.
+const SHARES: usize = 4;
+
 #[test]
-fn every_position_in_the_corpus() {
+fn every_position_in_the_first_share_of_the_corpus() {
+    every_position_in_the_corpus(0);
+}
+
+#[test]
+fn every_position_in_the_second_share_of_the_corpus() {
+    every_position_in_the_corpus(1);
+}
+
+#[test]
+fn every_position_in_the_third_share_of_the_corpus() {
+    every_position_in_the_corpus(2);
+}
+
+#[test]
+fn every_position_in_the_fourth_share_of_the_corpus() {
+    every_position_in_the_corpus(3);
+}
+
+fn every_position_in_the_corpus(share: usize) {
     let Some(root) = vendor() else { return };
     let (mut client, handle) = serving();
     client
@@ -31,7 +54,7 @@ fn every_position_in_the_corpus() {
     let all = models(&root);
     eprintln!("{} files", all.len());
 
-    for (n, path) in all.iter().enumerate() {
+    for (n, path) in all.iter().enumerate().skip(share).step_by(SHARES) {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
         };
@@ -126,7 +149,7 @@ fn every_position_in_the_corpus() {
         }
 
         // incremental edits must land where a full replace would
-        if n % 8 == 0 && !text.is_empty() {
+        if (n / SHARES).is_multiple_of(8) && !text.is_empty() {
             let mut mine = text.clone();
             let mut seed = (n as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
             for round in 0..8 {

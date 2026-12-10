@@ -33,11 +33,17 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       # --all-features reaches the metamodel generator, which is behind
       # one: it writes `sysml-model/src/generated.rs`, and its test is
       # what holds the committed file to what it would write
       - name: tests (incl. corpus regressions)
-        run: cargo test --release --all-features
+        run: cargo nextest run --release --all-features
+      # which nextest does not run
+      - name: the examples in the documentation
+        run: cargo test --release --all-features --doc
 
   # Nothing else here would notice the toolchain getting an order of
   # magnitude slower. The gates are correctness gates: a resolver that

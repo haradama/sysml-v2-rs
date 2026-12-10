@@ -17,9 +17,10 @@
 //! target directory. `SYSML_FUZZ_ROUNDS` asks for more rounds per model
 //! than the two CI can afford, and `SYSML_FUZZ_SEED` for different ones.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Once;
 
 use lsp_server::{Message, Notification, Request, RequestId};
 use serde_json::{json, Value};
@@ -190,12 +191,40 @@ fn break_once(rng: &mut Rng, text: &mut Vec<char>) {
     }
 }
 
-/// Where the last panic was, and what it said -- the server's own answer
-/// carries only the second, and two panics with the same words in
-/// different places are different faults.
-fn last_panic() -> &'static Mutex<Option<String>> {
-    static LAST: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-    LAST.get_or_init(|| Mutex::new(None))
+thread_local! {
+    /// Where the last panic was, and what it said -- the server's own
+    /// answer carries only the second, and two panics with the same words
+    /// in different places are different faults. `None` outside the run,
+    /// when a panic is this test failing and is reported as any is.
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Have panics under a request recorded rather than printed: every one
+/// would otherwise put a backtrace in the log, and the report at the end
+/// says it once. The hook is the process's and the shares run at once in
+/// it, so it is set once and asks the thread.
+fn record_panics() {
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let printed = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !RECORDING.get() {
+                return printed(info);
+            }
+            let place = info
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()))
+                .unwrap_or_default();
+            let said = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|it| it.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            LAST_PANIC.set(Some(format!("{place}: {said}")));
+        }));
+    });
 }
 
 fn request(id: i32, method: &str, params: Value) -> Message {
@@ -225,8 +254,32 @@ fn failure(message: &Message) -> Option<String> {
         .then(|| logged.to_string())
 }
 
+/// How many sessions the corpus is shared out among, each a test of its
+/// own so that they run at once. Which seed breaks which model is the
+/// same however it is shared.
+const SHARES: usize = 4;
+
 #[test]
-fn the_corpus_broken_while_it_is_typed() {
+fn the_first_share_of_the_corpus_broken_while_it_is_typed() {
+    the_corpus_broken_while_it_is_typed(0);
+}
+
+#[test]
+fn the_second_share_of_the_corpus_broken_while_it_is_typed() {
+    the_corpus_broken_while_it_is_typed(1);
+}
+
+#[test]
+fn the_third_share_of_the_corpus_broken_while_it_is_typed() {
+    the_corpus_broken_while_it_is_typed(2);
+}
+
+#[test]
+fn the_fourth_share_of_the_corpus_broken_while_it_is_typed() {
+    the_corpus_broken_while_it_is_typed(3);
+}
+
+fn the_corpus_broken_while_it_is_typed(share: usize) {
     let Some(root) = vendor() else { return };
     let rounds: u64 = std::env::var("SYSML_FUZZ_ROUNDS")
         .ok()
@@ -237,21 +290,8 @@ fn the_corpus_broken_while_it_is_typed() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(0);
 
-    // Recorded rather than printed: every panic would otherwise put a
-    // backtrace in the log, and the report at the end says it once.
-    std::panic::set_hook(Box::new(|info| {
-        let place = info
-            .location()
-            .map(|at| format!("{}:{}", at.file(), at.line()))
-            .unwrap_or_default();
-        let said = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|it| it.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        *last_panic().lock().unwrap() = Some(format!("{place}: {said}"));
-    }));
+    record_panics();
+    RECORDING.set(true);
 
     let mut session = Session::new(Files::handed());
     let mut out = Vec::new();
@@ -268,7 +308,7 @@ fn the_corpus_broken_while_it_is_typed() {
     let mut asked = 0usize;
     let mut id = 2;
     let all = models(&root);
-    for (n, path) in all.iter().enumerate() {
+    for (n, path) in all.iter().enumerate().skip(share).step_by(SHARES) {
         let Ok(original) = std::fs::read_to_string(path) else {
             continue;
         };
@@ -394,7 +434,7 @@ fn the_corpus_broken_while_it_is_typed() {
                     let Some(said) = failure(&answer) else {
                         continue;
                     };
-                    let place = last_panic().lock().unwrap().take().unwrap_or(said.clone());
+                    let place = LAST_PANIC.take().unwrap_or(said.clone());
                     found.entry(place).or_insert_with(|| {
                         std::fs::create_dir_all(&findings_dir).unwrap();
                         let kept = findings_dir.join(format!("seed-{seed}.sysml"));
@@ -424,7 +464,7 @@ fn the_corpus_broken_while_it_is_typed() {
         );
         out.clear();
     }
-    let _ = std::panic::take_hook();
+    RECORDING.set(false);
     eprintln!(
         "{} models, {rounds} rounds each, {asked} requests",
         all.len()

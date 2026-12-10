@@ -14,7 +14,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 fn sysml(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sysml"))
@@ -50,43 +49,18 @@ fn aside(at: &Path) -> PathBuf {
     at.with_file_name(name)
 }
 
-/// The document the four tests below share, written once.
-///
-/// Every one of them is asked of a document that carries the library, and
-/// the library is all but the whole of it. So they ask the same model of
-/// it: two part definitions, one specializing the other, and an `Engine`
-/// for the drawing to show.
-///
-/// Writing it and reading it are cheap enough that the four may run at
-/// once, as the harness would have them. That holds only while the
-/// document is never built whole as a `serde_json::Value` on the way out
-/// or in: at that size four at once would exhaust a CI runner's memory.
-fn whole_document() -> PathBuf {
-    static AT: OnceLock<PathBuf> = OnceLock::new();
-    AT.get_or_init(|| {
-        exported(
-            "whole",
-            "package Vehicles {\n  part def PowerSource;\n  part def Engine :> PowerSource;\n}\n",
-        )
-    })
-    .clone()
-}
+const VEHICLES: &str =
+    "package Vehicles {\n  part def PowerSource;\n  part def Engine :> PowerSource;\n}\n";
 
-/// A model, and the document `export` writes for it.
-///
-/// `--include-library`, so that the document stands on its own and the
-/// counts below are of all of it.
-fn exported(name: &str, model: &str) -> PathBuf {
+/// The document `export` writes for a model, asked for as `options` say.
+fn exported(name: &str, model: &str, options: &[&str]) -> PathBuf {
     let source = written(&format!("{name}.sysml"), model);
     let json = dir().join(format!("{name}.json"));
     let beside = aside(&json);
-    let out = sysml(&[
-        "export",
-        source.to_str().unwrap(),
-        "--include-library",
-        "-o",
-        beside.to_str().unwrap(),
-    ]);
+    let mut args = vec!["export", source.to_str().unwrap()];
+    args.extend(options);
+    args.extend(["-o", beside.to_str().unwrap()]);
+    let out = sysml(&args);
     assert!(
         out.status.success(),
         "{}",
@@ -96,9 +70,23 @@ fn exported(name: &str, model: &str) -> PathBuf {
     json
 }
 
+/// What is asked of a document that carries the whole library, which is
+/// two gigabytes of text.
+///
+/// One test, so that it is written once: a runner that gives each test a
+/// process of its own would have each write it again. Both are asked at
+/// once, which holds only while the document is never built whole as a
+/// `serde_json::Value` on the way out or in.
 #[test]
-fn a_document_this_tool_wrote_is_a_document_it_reads() {
-    let json = whole_document();
+fn a_document_that_carries_the_library_is_read_and_counted() {
+    let json = exported("whole", VEHICLES, &["--include-library"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| a_document_this_tool_wrote_is_a_document_it_reads(&json));
+        scope.spawn(|| it_says_the_same_to_a_program(&json));
+    });
+}
+
+fn a_document_this_tool_wrote_is_a_document_it_reads(json: &Path) {
     let out = sysml(&["import", json.to_str().unwrap()]);
     assert!(out.status.success());
     let said = String::from_utf8_lossy(&out.stdout);
@@ -113,9 +101,7 @@ fn a_document_this_tool_wrote_is_a_document_it_reads() {
 
 /// The counts a program reads, under the same key names every other
 /// command writes.
-#[test]
-fn it_says_the_same_to_a_program() {
-    let json = whole_document();
+fn it_says_the_same_to_a_program(json: &Path) {
     let out = sysml(&["--format", "json", "import", json.to_str().unwrap()]);
     assert!(out.status.success());
     let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -137,8 +123,8 @@ fn it_says_the_same_to_a_program() {
 /// without anyone writing it out as notation first.
 #[test]
 fn what_it_read_can_be_drawn() {
+    let json = exported("drawn", VEHICLES, &[]);
     let svg = dir().join("drawn.svg");
-    let json = whole_document();
     let out = sysml(&[
         "import",
         json.to_str().unwrap(),
@@ -163,8 +149,8 @@ fn what_it_read_can_be_drawn() {
 /// before anything is written.
 #[test]
 fn it_is_painted_the_way_the_rest_of_the_tool_paints() {
+    let json = exported("painted", VEHICLES, &[]);
     let svg = dir().join("painted.svg");
-    let json = whole_document();
     let painted = |skin: &str| {
         sysml(&[
             "import",

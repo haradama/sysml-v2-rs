@@ -32,7 +32,7 @@ EXT_ID = $(shell node -p "const m = require('./$(EXT_DIR)/package.json'); m.publ
 EXT_ON_SERVER = $(shell node -p "!!require('./$(EXT_DIR)/package.json').main")
 
 .PHONY: help lsp wasm vscode vscode-package vscode-by-hand vscode-clean web \
-	web-serve web-clean gates fmt-check clippy msrv
+	web-serve web-clean test gates fmt-check clippy msrv
 
 help:
 	@echo "make vscode          build, package and install the VSCode extension"
@@ -43,6 +43,7 @@ help:
 	@echo "make lsp             build the language server as a program"
 	@echo "make vscode-clean    remove the extension's build artifacts"
 	@echo "make web-clean       remove the playground's build artifacts"
+	@echo "make test            every test; needs cargo-nextest (nexte.st)"
 	@echo "make gates           fmt, clippy and the MSRV check, run as CI runs them"
 
 lsp:
@@ -121,6 +122,12 @@ web-serve: wasm $(WEB_DIR)/node_modules
 web-clean:
 	rm -rf $(WEB_DIR)/node_modules $(WEB_DIR)/dist $(WEB_DIR)/package-lock.json
 
+# `cargo test` runs the tests too, a file at a time and so a few times as
+# long. What nextest leaves out is the examples in the documentation.
+test:
+	$(CARGO) nextest run --release --workspace --all-features
+	$(CARGO) test --release --workspace --all-features --doc
+
 # The gates CI runs that pass here and fail there unless they are run
 # exactly as CI runs them. Clippy without `-D warnings` replays nothing
 # for a crate that is already fresh, so a lint CI stops on is silent
@@ -129,8 +136,8 @@ web-clean:
 # `Cargo.lock` resolved weeks ago -- which is how a dependency that
 # raised its own minimum got past a check that had "passed". So `msrv`
 # resolves afresh too, and puts this checkout's lockfile back after.
-# The tests are not here: the workspace suite is the half hour CI
-# spends, and which part of it a change wants is a choice.
+# The tests are not here: they are `make test`, and which part of them a
+# change wants is a choice.
 MSRV = $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
 
 gates: fmt-check clippy msrv

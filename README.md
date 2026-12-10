@@ -227,7 +227,7 @@ resolution, the constraints, the diagrams and the standard library.
 ## Development
 
 ```sh
-cargo test
+cargo test    # or `make test`, several times as fast with cargo-nextest
 cargo clippy --all-targets --all-features
 markdownlint-cli2
 cargo deny check
