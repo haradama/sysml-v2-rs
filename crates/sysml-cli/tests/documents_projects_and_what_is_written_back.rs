@@ -474,6 +474,82 @@ fn a_project_archive_of_the_notation_is_checked_like_its_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The archive `export` writes is one `import` reads: its model
+/// interchange files as one document, since an element of one names those
+/// of another, and as the notation where that is asked for.
+#[test]
+fn a_project_archive_written_is_imported() {
+    let dir = scratch("kpar-imported");
+    let a = written(&dir, "a.sysml", "package A { part def X; }\n");
+    let b = written(&dir, "b.sysml", "package B { part x : A::X; }\n");
+    let archive = dir.join("ab.kpar");
+    let run = |args: &[&str]| {
+        let out = sysml(args);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), out.stdout, stderr)
+    };
+    let archive = archive.to_str().unwrap();
+    let (ok, _, said) = run(&[
+        "export",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-o",
+        archive,
+    ]);
+    assert!(ok, "{said}");
+
+    let (ok, out, said) = run(&["--format", "json", "import", archive]);
+    assert!(ok, "{said}");
+    let read: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(read["roots"], 2, "{read}");
+    assert_eq!(read["counts"]["PartDefinition"], 1, "{read}");
+
+    let back = dir.join("ab.sysml");
+    let (ok, _, said) = run(&["import", archive, "-o", back.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let text = std::fs::read_to_string(&back).unwrap();
+    assert!(text.contains("part x : A::X;"), "{text}");
+    let (ok, _, said) = run(&["check", back.to_str().unwrap()]);
+    assert!(ok, "{said}");
+
+    // what reads only the notation says what does read it
+    for command in ["check", "export", "stats"] {
+        let (ok, _, said) = run(&[command, archive]);
+        assert!(!ok, "{command}");
+        assert!(said.contains("`sysml import` reads an archive"), "{said}");
+    }
+
+    // and an archive of the notation is counted, and not imported
+    let notation = dir.join("n.kpar");
+    std::fs::write(
+        &notation,
+        sysml_cli::kpar::zip(&[
+            (
+                ".project.json".to_string(),
+                br#"{"name":"N","version":"1"}"#.to_vec(),
+            ),
+            (
+                ".meta.json".to_string(),
+                br#"{"index":{},"created":"c"}"#.to_vec(),
+            ),
+            ("a.sysml".to_string(), b"package A { part def X; }".to_vec()),
+        ]),
+    )
+    .unwrap();
+    let notation = notation.to_str().unwrap();
+    let (ok, out, said) = run(&["--format", "json", "stats", notation]);
+    assert!(ok, "{said}");
+    let counted: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(counted["counts"]["PartDefinition"], 1, "{counted}");
+    let (ok, _, said) = run(&["import", notation]);
+    assert!(!ok);
+    assert!(
+        said.contains("`a.sysml` is in the textual notation"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A model that is not the one its archive's `.meta.json` took a checksum
 /// of is not loaded: `check` says which file and what both checksums are,
 /// and fails. The container's own CRC is of the file as it stands, and
@@ -501,6 +577,7 @@ fn a_project_archive_whose_model_was_replaced_is_refused() {
     let stated = read.meta["checksum"]["a.json"]["value"].clone();
     let mut meta = read.meta.clone();
     meta["checksum"] = json!({ "a.sysml": { "value": stated, "algorithm": "SHA256" } });
+    meta["index"] = json!({ "A": "a.sysml" });
     let replaced = b"package A { part def Y; }\n".to_vec();
     let found = sysml_cli::kpar::sha256(&replaced);
     let tampered = dir.join("tampered.kpar");

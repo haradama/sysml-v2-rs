@@ -194,6 +194,15 @@ const ZIP64_END_OF_DIRECTORY: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
 const DIRECTORY_ENTRY: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 const LOCAL_HEADER: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 
+/// How many bytes an archive may always inflate to, however small it is.
+const INFLATED: usize = 64 << 20;
+
+/// And past that, how many times its own size. The deflated form of a
+/// model is a tenth to a thirtieth of it, where a run of one byte, which
+/// is what an archive made to fill the memory of whoever reads it holds,
+/// is a thousandth.
+const INFLATED_TIMES: usize = 100;
+
 /// Every file of a ZIP archive, by its path.
 fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let cut = || "the archive is cut short".to_string();
@@ -223,6 +232,11 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         entries = u64_at(bytes, record + 32).ok_or_else(cut)?;
         at = u64_at(bytes, record + 48).ok_or_else(cut)?;
     }
+    // what all of it together may come to: the directory may name the
+    // same bytes any number of times, so no file is counted by itself
+    let most = INFLATED.max(bytes.len().saturating_mul(INFLATED_TIMES));
+    let mut held = 0;
+    let mut named = std::collections::HashSet::new();
     // no more of them than the bytes there are could hold
     let mut files = Vec::with_capacity(entries.min(bytes.len() / 46));
     for _ in 0..entries {
@@ -290,7 +304,9 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
                 // what the directory says of the size is a hint and no
                 // more: nothing is set aside on its word
                 let mut out = Vec::with_capacity(size.min(64 * data.len()));
+                let room = u64::try_from(most - held).unwrap_or(u64::MAX);
                 flate2::read::DeflateDecoder::new(data)
+                    .take(room.saturating_add(1))
                     .read_to_end(&mut out)
                     .map_err(|why| format!("`{name}` does not inflate: {why}"))?;
                 out
@@ -301,8 +317,22 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
                 ))
             }
         };
+        held += content.len();
+        if held > most {
+            return Err(format!(
+                "`{name}` inflates to more than is read: an archive of {} bytes may hold \
+                 {} MB and no more",
+                bytes.len(),
+                most >> 20
+            ));
+        }
         if usize::try_from(crc32fast::hash(&content)).ok() != Some(crc) {
             return Err(format!("`{name}` does not match its checksum"));
+        }
+        // a path is the file's name in `index` and `checksum`, so two
+        // files under one leave it open which of them is meant
+        if !named.insert(name.clone()) {
+            return Err(format!("it holds more than one `{name}`"));
         }
         files.push((name, content));
     }
@@ -367,13 +397,73 @@ pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+impl Archive {
+    /// Its models in the textual notation, each by its path.
+    ///
+    /// # Errors
+    ///
+    /// A model that is not UTF-8, and an archive that holds none in the
+    /// notation: one whose models are JSON holds them already built,
+    /// which is `import`'s to read.
+    pub fn texts(&self) -> Result<Vec<(&str, &str)>, String> {
+        let mut texts = Vec::new();
+        for (member, content) in &self.members {
+            if member.ends_with(".sysml") || member.ends_with(".kerml") {
+                let text =
+                    std::str::from_utf8(content).map_err(|err| format!("{member}: {err}"))?;
+                texts.push((member.as_str(), text));
+            }
+        }
+        if texts.is_empty() {
+            return Err(
+                "it holds no model in the textual notation; `sysml import` reads an archive \
+                 of models in JSON, and with `-o` writes them as the notation"
+                    .to_string(),
+            );
+        }
+        Ok(texts)
+    }
+
+    /// Its models in JSON as one document, which is what one is that
+    /// holds several root namespaces: an element of one names those of
+    /// another by `@id`, so they are read together.
+    ///
+    /// # Errors
+    ///
+    /// A model that is not a JSON array, and an archive that holds none
+    /// in JSON or holds some in the textual notation beside them.
+    pub fn document(&self) -> Result<Vec<u8>, String> {
+        let mut document: Vec<Json> = Vec::new();
+        let mut any = false;
+        for (member, content) in &self.members {
+            if member.ends_with(".sysml") || member.ends_with(".kerml") {
+                return Err(format!(
+                    "`{member}` is in the textual notation, which is not for importing: \
+                     `sysml check` and `sysml export` read the archive as it is"
+                ));
+            }
+            if member.ends_with(".json") {
+                any = true;
+                let objects: Vec<Json> =
+                    serde_json::from_slice(content).map_err(|why| format!("{member}: {why}"))?;
+                document.extend(objects);
+            }
+        }
+        match any {
+            true => Ok(serde_json::to_vec(&document).expect("JSON of JSON")),
+            false => Err("it holds no model in JSON".to_string()),
+        }
+    }
+}
+
 /// Read a project archive.
 ///
 /// # Errors
 ///
 /// What is wrong with it, as one sentence: not a ZIP archive, damaged, or
 /// without the one `.project.json` and the one `.meta.json` at its top
-/// level that KerML 10.3 requires of it.
+/// level that KerML 10.3 requires of it, with what Tables 12 and 13 make
+/// mandatory in each.
 pub fn read(bytes: &[u8]) -> Result<Archive, String> {
     let mut project = None;
     let mut meta = None;
@@ -392,9 +482,7 @@ pub fn read(bytes: &[u8]) -> Result<Archive, String> {
         if !read.is_object() {
             return Err(format!("its `{name}` is not a JSON object"));
         }
-        if slot.replace(read).is_some() {
-            return Err(format!("it holds more than one `{name}`"));
-        }
+        *slot = Some(read);
     }
     let project = project.ok_or("it holds no `.project.json`, which a project archive must")?;
     let meta = meta.ok_or("it holds no `.meta.json`, which a project archive must")?;
@@ -403,12 +491,84 @@ pub fn read(bytes: &[u8]) -> Result<Archive, String> {
             return Err(format!("its `.project.json` states no `{required}`"));
         }
     }
+    check_usage(&project)?;
+    check_index(&meta, &members)?;
+    if !meta["created"].is_string() {
+        return Err("its `.meta.json` states no `created`".to_string());
+    }
     verify(&meta, &members)?;
     Ok(Archive {
         project,
         meta,
         members,
     })
+}
+
+/// Whether the `usage` of a `.project.json` is what Table 12 has it be:
+/// an array of objects, each naming a project under `resource`.
+fn check_usage(project: &Json) -> Result<(), String> {
+    let used = match &project["usage"] {
+        Json::Null => return Ok(()),
+        Json::Array(used) => used,
+        _ => return Err("the `usage` of its `.project.json` is not a list".to_string()),
+    };
+    match used.iter().all(|it| it["resource"].is_string()) {
+        true => Ok(()),
+        false => Err("a `usage` of its `.project.json` states no `resource`".to_string()),
+    }
+}
+
+/// Whether the `index` of a `.meta.json` is what Table 13 has it be: "a
+/// JSON object with a key for each name, whose associated value is the
+/// path to the model interchange file containing the root namespace for
+/// the named element".
+fn check_index(meta: &Json, members: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let index = match &meta["index"] {
+        Json::Null => return Err("its `.meta.json` states no `index`".to_string()),
+        Json::Object(index) => index,
+        _ => return Err("the `index` of its `.meta.json` is not an object".to_string()),
+    };
+    for (name, path) in index {
+        let Some(path) = path.as_str() else {
+            return Err(format!(
+                "the `index` of its `.meta.json` gives `{name}` no path"
+            ));
+        };
+        if !members.iter().any(|(held, _)| held == path) {
+            return Err(format!(
+                "the `index` of its `.meta.json` has `{name}` in `{path}`, which it does not \
+                 hold"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a checksum algorithm is one Table 13 note 6 lists, spelled
+/// with the hyphens it has there or without. SHA-512 is not among them,
+/// and is let by: the list has the rest of its family.
+fn is_algorithm(name: &str) -> bool {
+    let plain = name.to_ascii_uppercase().replace('-', "");
+    matches!(
+        plain.as_str(),
+        "SHA1"
+            | "SHA224"
+            | "SHA256"
+            | "SHA384"
+            | "SHA512"
+            | "SHA3256"
+            | "SHA3384"
+            | "SHA3512"
+            | "BLAKE2B256"
+            | "BLAKE2B384"
+            | "BLAKE2B512"
+            | "BLAKE3"
+            | "MD2"
+            | "MD4"
+            | "MD5"
+            | "MD6"
+            | "ADLER32"
+    )
 }
 
 /// Whether every checksum `.meta.json` states is the checksum of the
@@ -423,8 +583,9 @@ pub fn read(bytes: &[u8]) -> Result<Archive, String> {
 ///
 /// A file that does not have the SHA-256 stated of it, a checksum stated
 /// of a file the archive does not hold, and a `checksum` of another shape
-/// than the one above, each as one sentence. A checksum by an algorithm
-/// other than SHA-256 is neither worked out nor refused.
+/// than the one above, each as one sentence. A checksum by another
+/// algorithm of Table 13 than SHA-256 is neither worked out nor refused;
+/// one by an algorithm that is not in it is refused.
 fn verify(meta: &Json, members: &[(String, Vec<u8>)]) -> Result<(), String> {
     let stated = match meta.get("checksum") {
         None | Some(Json::Null) => return Ok(()),
@@ -449,6 +610,12 @@ fn verify(meta: &Json, members: &[(String, Vec<u8>)]) -> Result<(), String> {
                      `algorithm`"
                 ));
             };
+            if !is_algorithm(algorithm) {
+                return Err(format!(
+                    "the checksum its `.meta.json` states of `{path}` is by `{algorithm}`, \
+                     which is no algorithm it may be by"
+                ));
+            }
             // Table 13 note 6 spells it `SHA256`; the hyphen is how some
             // of its neighbours there are spelled
             if !matches!(
@@ -746,22 +913,89 @@ mod tests {
             { "value": "00", "algorithm": "SHA256" },
         ]))
         .is_err());
+        let Err(why) = listed(json!({ "value": good, "algorithm": "FOO" })) else {
+            panic!("a checksum by an algorithm there is not");
+        };
+        assert!(why.contains("by `FOO`"), "{why}");
         let Err(why) = listed(json!({ "value": good })) else {
             panic!("a checksum by no algorithm");
         };
         assert!(why.contains("lacks a `value` or an `algorithm`"), "{why}");
 
         // and a checksum of a file that is not there
-        let meta = json!({ "checksum": { "B.json": { "value": good, "algorithm": "SHA256" } } });
+        let meta = json!({ "index": {}, "created": "c", "checksum": { "B.json": { "value": good, "algorithm": "SHA256" } } });
         let Err(why) = read(&with(&serde_json::to_vec(&meta).unwrap(), content)) else {
             panic!("a checksum of nothing");
         };
         assert!(why.contains("`B.json`, which it does not hold"), "{why}");
-        let meta = json!({ "checksum": [] });
+        let meta = json!({ "index": {}, "created": "c", "checksum": [] });
         let Err(why) = read(&with(&serde_json::to_vec(&meta).unwrap(), content)) else {
             panic!("a checksum that is a list");
         };
         assert!(why.contains("is not an object"), "{why}");
+    }
+
+    /// What Tables 12 and 13 make mandatory, missing or of another shape,
+    /// is said -- and so are two files under one path, between which no
+    /// `index` can tell.
+    #[test]
+    fn what_the_tables_make_mandatory_of_a_project_is_held_to() {
+        let archive = |project: Json, meta: Json, twice: bool| {
+            let mut files = vec![
+                (
+                    ".project.json".to_string(),
+                    project.to_string().into_bytes(),
+                ),
+                (".meta.json".to_string(), meta.to_string().into_bytes()),
+                ("A.json".to_string(), b"[]".to_vec()),
+            ];
+            if twice {
+                files.push(("A.json".to_string(), b"[ ]".to_vec()));
+            }
+            read(&zip(&files)).err()
+        };
+        let project = json!({ "name": "P", "version": "1" });
+        let meta = json!({ "index": { "A": "A.json" }, "created": "c" });
+        assert_eq!(archive(project.clone(), meta.clone(), false), None);
+        for (meta, said) in [
+            (json!({ "created": "c" }), "states no `index`"),
+            (json!({ "index": [], "created": "c" }), "is not an object"),
+            (json!({ "index": { "A": 1 }, "created": "c" }), "no path"),
+            (
+                json!({ "index": { "A": "B.json" }, "created": "c" }),
+                "`A` in `B.json`, which it does not hold",
+            ),
+            (json!({ "index": {} }), "states no `created`"),
+        ] {
+            let why = archive(project.clone(), meta, false).expect(said);
+            assert!(why.contains(said), "{why}");
+        }
+        for (usage, said) in [
+            (json!("Systems-Library"), "is not a list"),
+            (json!(["Systems-Library"]), "states no `resource`"),
+        ] {
+            let project = json!({ "name": "P", "version": "1", "usage": usage });
+            let why = archive(project, meta.clone(), false).expect(said);
+            assert!(why.contains(said), "{why}");
+        }
+        let why = archive(project, meta, true).expect("two files under one path");
+        assert!(why.contains("more than one `A.json`"), "{why}");
+    }
+
+    /// An archive that inflates to far more than it is stops being read
+    /// where it passes what a model could be.
+    #[test]
+    fn an_archive_made_to_fill_the_memory_is_refused() {
+        let zeroes = vec![0u8; INFLATED + 1];
+        let bytes = zip(&[("A.json".to_string(), zeroes)]);
+        assert!(bytes.len() < INFLATED / INFLATED_TIMES);
+        let Err(why) = read(&bytes) else {
+            panic!("sixty-four megabytes of nothing");
+        };
+        assert!(
+            why.contains("`A.json` inflates to more than is read"),
+            "{why}"
+        );
     }
 
     /// An archive whose directory is written the ZIP64 way -- the count,

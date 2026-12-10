@@ -123,7 +123,7 @@ enum Command {
     },
     /// Parse files, build the element model and print element counts by kind
     Stats {
-        /// Files to analyze
+        /// Files to analyze, or `.kpar` project archives of them
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -229,7 +229,7 @@ enum Command {
     /// Read standard interchange JSON back into a model: what `export`
     /// writes, and what a SysML v2 API & Services model server hands out
     Import {
-        /// The interchange document
+        /// The interchange document, or a `.kpar` project archive of them
         json: PathBuf,
         /// Draw it instead of counting it: the definitions it holds and
         /// the specializations between them, as SVG
@@ -649,21 +649,44 @@ fn main() -> ExitCode {
     }
 }
 
+/// The text at `path`, or the texts of the models in it where it is a
+/// project archive, each under the name that says its dialect.
+fn texts_at(path: &Path) -> Result<Vec<(PathBuf, String)>, Unreadable> {
+    let failed = |verb, error: String| Unreadable {
+        path: path.display().to_string(),
+        verb,
+        error,
+    };
+    if !is_archive(path) {
+        let text = std::fs::read_to_string(path).map_err(|err| failed("read", err.to_string()))?;
+        return Ok(vec![(path.to_path_buf(), text)]);
+    }
+    let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
+    let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
+    let texts = archive.texts().map_err(|why| failed("load", why))?;
+    Ok(texts
+        .into_iter()
+        .map(|(member, text)| (path.join(member), text.to_string()))
+        .collect())
+}
+
 fn stats(files: &[PathBuf], format: Format) -> ExitCode {
     let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
     let mut total = 0usize;
     let mut errors = 0usize;
     for path in files {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(err) => return Unreadable::refuse(path, err, "stats", format),
+        let texts = match texts_at(path) {
+            Ok(texts) => texts,
+            Err(unreadable) => return unreadable.stop("stats", format),
         };
-        let parse = parse_file(path, &text);
-        errors += parse.errors().len();
-        let (model, _roots) = sysml_model::build_model(&parse);
-        total += model.len();
-        for id in model.ids() {
-            *counts.entry(model.kind(id).name()).or_default() += 1;
+        for (name, text) in texts {
+            let parse = parse_file(&name, &text);
+            errors += parse.errors().len();
+            let (model, _roots) = sysml_model::build_model(&parse);
+            total += model.len();
+            for id in model.ids() {
+                *counts.entry(model.kind(id).name()).or_default() += 1;
+            }
         }
     }
     if format == Format::Json {
@@ -708,8 +731,7 @@ fn export(
     // file" (KerML 10.4.1), and several of them are a project. Asked for a
     // project archive or a directory, that is what is written: a file for
     // each. One file or stdout holds them one after another, each whole.
-    let apart =
-        output.filter(|path| path.extension().is_some_and(|it| it == "kpar") || path.is_dir());
+    let apart = output.filter(|path| is_archive(path) || path.is_dir());
     if let Some(path) = apart {
         return export_apart(&ws, &extras, path, version);
     }
@@ -1089,6 +1111,11 @@ impl Unreadable {
     }
 }
 
+/// Whether `path` is named as a project archive (KerML 10.3) is.
+fn is_archive(path: &Path) -> bool {
+    path.extension().is_some_and(|it| it == "kpar")
+}
+
 /// Load every path -- file or directory -- into `ws`, stopping at the
 /// first one that cannot be read.
 ///
@@ -1110,28 +1137,11 @@ fn load_paths(ws: &mut sysml_semantics::Workspace, paths: &[PathBuf]) -> Result<
         // A project archive (KerML 10.3) is its model interchange files,
         // each loaded as the file it is and named by where it sits in the
         // archive.
-        if path.extension().is_some_and(|it| it == "kpar") {
+        if is_archive(path) {
             let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
             let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
-            let mut textual = 0;
-            for (member, content) in &archive.members {
-                if !(member.ends_with(".sysml") || member.ends_with(".kerml")) {
-                    continue;
-                }
-                let text = std::str::from_utf8(content)
-                    .map_err(|err| failed("read", format!("{member}: {err}")))?;
+            for (member, text) in archive.texts().map_err(|why| failed("load", why))? {
                 ws.add_file(format!("{}/{member}", path.display()), text);
-                textual += 1;
-            }
-            // one whose models are JSON holds a model already built, which
-            // is `import`'s to read and nothing a workspace of text checks
-            if textual == 0 {
-                return Err(failed(
-                    "load",
-                    "it holds no model in the textual notation; `sysml import` reads a model \
-                     interchange file in JSON"
-                        .to_string(),
-                ));
             }
             continue;
         }
@@ -1693,6 +1703,15 @@ fn import(
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) => return Unreadable::refuse(path, err, "import", format),
+    };
+    // a project archive is its model interchange files, read as the one
+    // document they are parts of
+    let bytes = match is_archive(path) {
+        false => bytes,
+        true => match sysml_cli::kpar::read(&bytes).and_then(|archive| archive.document()) {
+            Ok(document) => document,
+            Err(why) => return refuse_import(path, &why, format),
+        },
     };
     let mut library = sysml_semantics::Workspace::new();
     let read = match sysml_cli::exchange::read_document(&bytes, &library, None) {
