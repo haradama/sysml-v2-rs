@@ -608,3 +608,192 @@ fn the_pass_reads_no_order() {
     assert_eq!(used_first, declared_first);
     assert_eq!(used_first, [subsets("Items::Item::subparts")]);
 }
+
+const INVOKED: &str = "package N {
+    calc def F { in a; return r; }
+    part def Q { attribute n; }
+    part q : Q;
+    case def A { objective o; }
+    case def B :> A;
+    case def C :> B { objective o2; }
+    analysis def AN { subject ns; objective no; }
+    action def D {
+        action a; decide d;
+        first d if true then a;
+        action loops { for i in (1, 2) { } }
+    }
+    state def S { state s1; state s2; transition t first s1 then s2; }
+    action def Act;
+    part def V { part x; attribute y; snapshot part z; }
+    attribute fx = F(3);
+    attribute qn = q.n;
+    attribute lf = q.metadata;
+    attribute one = 1;
+    attribute acted = Act();
+}
+";
+
+/// What an expression, a transition, a loop and an objective specialize
+/// and bind, as the library's own files with the implied relationships
+/// written into them have it.
+#[test]
+fn what_is_invoked_chained_and_stood_for_is_written_as_the_standard_states_it() {
+    let mut ws = Workspace::new();
+    ws.load_dir(&sysml_corpus::library())
+        .expect("the library loads");
+    ws.add_file("n.sysml", INVOKED);
+    ws.resolve_all();
+    assert!(ws.unresolved().is_empty(), "{:?}", ws.unresolved());
+    ws.materialize_implied();
+    let ws = &ws;
+    let model = ws.model();
+    let named = |of: ElementId| {
+        let name = ws.qualified_name_of(of);
+        name.rsplit_once("::")
+            .map_or(name.clone(), |(_, last)| last.to_string())
+    };
+    let value_of = |path: &str| -> ElementId {
+        model
+            .owned(at(ws, path))
+            .iter()
+            .find(|&&it| model.kind(it) == ElementKind::FeatureValue)
+            .and_then(|&it| model.maybe(it, "value").and_then(Value::as_id))
+            .expect("it has a value")
+    };
+    let directed = |of: ElementId, way: &'static str| -> ElementId {
+        let found = model
+            .owned(of)
+            .iter()
+            .copied()
+            .find(|&it| model.maybe(it, "direction") == Some(&Value::EnumLit(way)));
+        found.expect("a parameter")
+    };
+    // the chains a feature's implied subsettings name
+    let chains = |of: ElementId| -> Vec<Vec<ElementId>> {
+        model
+            .owned(of)
+            .iter()
+            .filter(|&&it| model.flag(it, "isImplied"))
+            .filter_map(|&it| model.maybe(it, "subsettedFeature").and_then(Value::as_id))
+            .map(|it| model.chaining_feature(it).to_vec())
+            .filter(|steps| !steps.is_empty())
+            .collect()
+    };
+    // what each binding the standard implies relates
+    let bound = |of: ElementId| -> Vec<Vec<ElementId>> {
+        model
+            .owned(of)
+            .iter()
+            .filter(|&&it| model.kind(it) == ElementKind::BindingConnector)
+            .filter(|&&it| model.flag(it, "isImplied"))
+            .map(|&it| model.related_feature(it).to_vec())
+            .collect()
+    };
+
+    // `checkInvocationExpressionSpecialization`: "specializes(
+    // instantiatedType)"
+    let invocation = value_of("N::fx");
+    assert!(implied(ws, invocation).contains(&(ElementKind::FeatureTyping, "N::F".to_string())));
+    // and `...BehaviorBindingConnector` of what is no function
+    let acted = value_of("N::acted");
+    assert_eq!(bound(acted), [[acted, directed(acted, "out")]]);
+    assert_eq!(bound(invocation), Vec::<Vec<ElementId>>::new());
+
+    // `checkFeatureChainExpressionTargetRedefinition`, `...SourceTarget
+    // Redefinition` and `...ResultSpecialization`
+    let chain = value_of("N::qn");
+    let source = directed(chain, "in");
+    let target = model
+        .owned(source)
+        .iter()
+        .copied()
+        .find(|&it| model.kind(it) == ElementKind::Feature)
+        .expect("the source has a target");
+    assert_eq!(
+        implied(ws, target),
+        [
+            redefines("ControlFunctions::.::source::target"),
+            redefines("N::Q::n")
+        ]
+    );
+    assert_eq!(chains(directed(chain, "out")), [[source, target]]);
+
+    // `checkFeatureValuationSpecialization`, of a literal as of
+    // anything else, though it inherits the result it has
+    for path in ["N::one", "N::fx", "N::qn"] {
+        let chains = chains(at(ws, path));
+        assert!(
+            matches!(&chains[..], [steps] if steps[0] == value_of(path) && steps.len() == 2),
+            "{path}"
+        );
+    }
+
+    // what a metadata access comes to is typed by nothing it names
+    let metadata = implied(ws, directed(value_of("N::lf"), "out"));
+    assert_eq!(
+        metadata,
+        [redefines("Performances::MetadataAccessEvaluation::result")]
+    );
+
+    // `checkRequirementUsageObjectiveRedefinition`: the objective each
+    // case has, the one it inherits where it declares none
+    assert_eq!(implied(ws, at(ws, "N::C::o2"))[0], redefines("N::A::o"));
+    assert_eq!(
+        implied(ws, at(ws, "N::AN::no"))[0],
+        redefines("Cases::Case::obj")
+    );
+
+    // `checkForLoopActionUsageVarRedefinition`
+    let variable = model
+        .ids()
+        .find(|&it| {
+            model.name(it) == Some("i") && ws.qualified_name_of(it).starts_with("N::D::loops")
+        })
+        .expect("the loop has a variable");
+    assert!(implied(ws, variable).contains(&redefines("Actions::ForLoopAction::var")));
+
+    // `checkFeatureFeatureMembershipTypeFeaturing`: what may vary over
+    // time -- `mayTimeVary`, which no keyword says -- is a feature of the
+    // snapshots of what owns it
+    let featured = |path: &str| -> Vec<ElementId> {
+        model
+            .owned(at(ws, path))
+            .iter()
+            .filter(|&&it| model.kind(it) == ElementKind::TypeFeaturing)
+            .flat_map(|&it| model.featuring_type(it).to_vec())
+            .collect()
+    };
+    for path in ["N::V::x", "N::V::y"] {
+        let [snapshots] = featured(path)[..] else {
+            panic!("featured by one thing");
+        };
+        assert_eq!(model.name(snapshots), Some("V_snapshots"));
+    }
+    assert_eq!(featured("N::V::z"), [at(ws, "N::V")]);
+
+    // `checkTransitionUsageSuccessionBindingConnector` and `...Source
+    // BindingConnector`, and the parameter of one in an action stands
+    // for no state transition's
+    for (holder, stands_for) in [
+        ("N::D", "Actions::TransitionAction::transitionLinkSource"),
+        (
+            "N::S",
+            "States::StateTransitionAction::transitionLinkSource",
+        ),
+    ] {
+        let transition = model
+            .owned(at(ws, holder))
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == ElementKind::TransitionUsage)
+            .expect("a transition");
+        let handed = directed(transition, "in");
+        assert_eq!(implied(ws, handed)[0], redefines(stands_for));
+        let [link, from] = &bound(transition)[..] else {
+            panic!("{holder}: two bindings");
+        };
+        assert_eq!(model.kind(link[0]), ElementKind::SuccessionAsUsage);
+        assert_eq!(named(link[1]), "transitionLink");
+        assert_eq!(from[1], handed);
+    }
+}

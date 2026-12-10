@@ -287,6 +287,8 @@ struct ImportTarget {
     scope: ImportScope,
     /// leaf name for member imports (`import A::Alias;`)
     leaf: Option<String>,
+    /// the other name of the alias a member import names
+    also: Vec<String>,
     /// `import all ...` also exposes non-public members
     all: bool,
     /// The conditions an imported member has to satisfy -- the ones in
@@ -451,6 +453,11 @@ pub struct Workspace {
     aliases: HashMap<ElementId, Option<ElementId>>,
     visibilities: HashMap<ElementId, Vis>,
     semantic_bases: HashMap<ElementId, Vec<ElementId>>,
+    /// The features of a namespace that redefine others, with what each
+    /// redefines. Read through `Workspace::redefined_in`.
+    redefined: HashMap<ElementId, Vec<(ElementId, Vec<ElementId>)>>,
+    /// The namespaces that is being worked out for.
+    redefining_in: Vec<ElementId>,
     /// Members of a namespace by the names they answer to, in the
     /// order a lookup would have walked them. Searching the list itself
     /// costs a scan of every member of the namespace per lookup, which
@@ -512,6 +519,8 @@ impl Clone for Workspace {
             aliases: self.aliases.clone(),
             visibilities: self.visibilities.clone(),
             semantic_bases: self.semantic_bases.clone(),
+            redefined: self.redefined.clone(),
+            redefining_in: Vec::new(),
             members: self.members.clone(),
             claimed: HashSet::new(),
             settled: self.settled.clone(),
@@ -564,6 +573,8 @@ impl Workspace {
             aliases: HashMap::new(),
             visibilities: HashMap::new(),
             semantic_bases: HashMap::new(),
+            redefined: HashMap::new(),
+            redefining_in: Vec::new(),
             members: HashMap::new(),
             claimed: HashSet::new(),
             settled: HashSet::new(),
@@ -1731,8 +1742,9 @@ pub(crate) fn implicit_supertype(kind: ElementKind) -> &'static [&'static str] {
         ActionDefinition | ActionUsage | PerformActionUsage => &["Actions::Action"],
         SendActionUsage => &["Actions::SendAction"],
         // the library calls TransitionAction "the base type of all
-        // TransitionUsages"; it owns accepter and effect
-        TransitionUsage => &["States::StateTransitionAction", "Actions::TransitionAction"],
+        // TransitionUsages"; it owns accepter and effect. One in a state
+        // is a `StateTransitionAction` too: see `implied_bases_of`
+        TransitionUsage => &["Actions::TransitionAction"],
         AcceptActionUsage => &["Actions::AcceptAction"],
         CalculationDefinition | CalculationUsage => &["Calculations::Calculation"],
         StateDefinition | StateUsage | ExhibitStateUsage => &["States::StateAction"],
@@ -1789,6 +1801,7 @@ pub(crate) fn implicit_supertype(kind: ElementKind) -> &'static [&'static str] {
         Feature | Usage | ReferenceUsage => &["Base::things"],
         Step => &["Performances::performances"],
         Expression => &["Performances::evaluations"],
+        MetadataAccessExpression => &["Performances::metadataAccessEvaluations"],
         BooleanExpression => &["Performances::booleanEvaluations"],
         Invariant => &["Performances::trueEvaluations"],
         // Each kind of literal has an evaluation of its own in the

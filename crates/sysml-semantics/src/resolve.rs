@@ -35,6 +35,7 @@ impl Workspace {
         for id in std::mem::take(&mut self.incomplete) {
             self.supertypes.remove(&id);
             self.semantic_bases.remove(&id);
+            self.redefined.remove(&id);
         }
         // The new file's members are members of the root namespace, and
         // its own namespaces have none indexed yet. An index holds a
@@ -594,6 +595,7 @@ impl Workspace {
                 self.aliases.remove(&id);
                 self.supertypes.remove(&id);
                 self.semantic_bases.remove(&id);
+                self.redefined.remove(&id);
             }
         }
     }

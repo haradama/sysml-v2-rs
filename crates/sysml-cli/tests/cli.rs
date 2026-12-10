@@ -565,6 +565,39 @@ fn fmt_write_reports_readonly_failures() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot write"));
 }
 
+/// `ownedRelationship +=` once per end, in the order the ends are
+/// written: the one that declares a name is written where it is, whether
+/// or not the connector is typed.
+#[test]
+fn the_ends_of_a_connector_are_written_in_the_order_the_text_has_them() {
+    let dir = temp_dir("connector-ends");
+    let model = write(
+        &dir,
+        "m.sysml",
+        "package P {\n\tpart s1; part s2;\n\tconnection def C { end x; end y; }\n\
+         \tconnection c : C connect a ::> s1 to s2;\n\tconnection d : C connect s1 to b ::> s2;\n}\n",
+    );
+    let json = json_of(&sysml(&["export", model.to_str().unwrap()]));
+    let elements = json.as_array().unwrap();
+    let named = |reference: &serde_json::Value| {
+        let found = elements.iter().find(|it| it["@id"] == reference["@id"]);
+        found.unwrap()["declaredName"].clone()
+    };
+    let related: Vec<Vec<serde_json::Value>> = elements
+        .iter()
+        .filter(|it| it["@type"] == "ConnectionUsage")
+        .map(|it| {
+            it["relatedFeature"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(named)
+                .collect()
+        })
+        .collect();
+    assert_eq!(related, [["s1", "s2"], ["s1", "s2"]]);
+}
+
 #[test]
 fn check_resolves_and_reports_unresolved() {
     let dir = temp_dir("check");
@@ -726,6 +759,21 @@ fn check_answers_for_the_constraints_the_specification_states() {
     );
     assert_eq!(json["violations"][0]["line"], 3);
     assert!(json["rules"]["held"].as_u64().unwrap() > 0, "{json}");
+    // and which were not asked, which the text counts
+    let unevaluated = json["rules"]["unevaluated_rules"].as_array().unwrap();
+    assert_eq!(json["rules"]["unevaluated"], unevaluated.len(), "{json}");
+    assert!(
+        unevaluated.iter().any(|it| {
+            it["rule"] == "validateMergeNodeIncomingSuccessions" && it["why"].is_string()
+        }),
+        "{json}"
+    );
+    let partly = json["rules"]["partly_rules"].as_array().unwrap();
+    assert_eq!(json["rules"]["partly"], partly.len(), "{json}");
+    assert!(
+        stdout.contains(&format!("{} not evaluated)", unevaluated.len())),
+        "{stdout}"
+    );
 
     // the same model, put where it belongs, holds
     let right = write(

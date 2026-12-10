@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use sysml_model::{ElementId, ElementKind, Value};
-use sysml_syntax::{SyntaxKind, SyntaxNode};
+use sysml_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::lookup::Reach;
 use crate::syntax::*;
@@ -108,11 +108,11 @@ impl Workspace {
                 // and a name is a reference whether or not it resolves:
                 // `new Nope()` was a model that resolved
                 (None, None) => {
-                    let (segments, range, counted) = match invoked_through_arrow(&node) {
+                    let (segments, range, counted) = match &invoked_through_arrow(&node)[..] {
                         // what `xs->f()` invokes is looked up with the
                         // names of the expression it is written in
-                        Some(named) => (vec![named], node.text_range(), true),
-                        None => {
+                        named @ [_, ..] => (spelled(named), node.text_range(), true),
+                        [] => {
                             // `F(x)` writes `F` where the names of the
                             // expression are looked up already
                             let callee = invoked_by_name(&node);
@@ -178,6 +178,11 @@ impl Workspace {
             // and `validateInvocationExpressionInstantiatedType` holds
             // what invokes it to invoking something typed by a
             // behaviour. The notation writes that type nowhere.
+            // `x.metadata` names an element and invokes nothing: what it
+            // comes to is a `Metaobject`, and no `x`
+            if self.model.kind(elem) == ElementKind::MetadataAccessExpression {
+                continue;
+            }
             self.type_by_implied_bases(target);
             self.hands_over_what_it_takes(elem, target, stats);
             if self.model.kind(elem) == ElementKind::ConstructorExpression {
@@ -258,7 +263,13 @@ impl Workspace {
             }
             from = owner;
         }
-        from
+        // The value of a feature is written beside the feature and not
+        // in it: `attribute col : Color = red;` does not name the `red`
+        // of a `Color`, here as where the name is counted.
+        match self.model.kind(from) {
+            ElementKind::FeatureValue => self.model.owner(from).unwrap_or(from),
+            _ => from,
+        }
     }
     /// What an index expression comes to.
     ///
@@ -629,7 +640,10 @@ impl Workspace {
         // comes to is the thing itself: `new A(...)` comes to an `A`,
         // and a classifier hands nothing back for the result to
         // redefine.
-        let a_function = self.model.kind(function).is_a(ElementKind::Function)
+        // `expr at { ... }` is typed by a function it does not name.
+        let kind = self.model.kind(function);
+        let a_function = kind.is_a(ElementKind::Function)
+            || kind.is_a(ElementKind::Expression)
             || self
                 .supertypes_of(function)
                 .into_iter()
@@ -997,28 +1011,25 @@ impl Workspace {
             .filter(|arrow| !self.declared_in_a_body(file, arrow, expr))
             .collect();
         for arrow in arrows {
-            let Some(name) = arrow
-                .children_with_tokens()
-                .filter_map(|it| it.into_token())
-                .skip_while(|it| it.kind() != SyntaxKind::ARROW)
-                .find(|it| matches!(it.kind(), SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME))
-            else {
+            let named = invoked_through_arrow(&arrow);
+            let ranges: Vec<TextRange> = named.iter().map(|it| it.text_range()).collect();
+            let (Some(&first), Some(&last)) = (ranges.first(), ranges.last()) else {
                 continue;
             };
-            let spelled = sysml_syntax::unquote(name.text());
-            let range = name.text_range();
-            let found = match spelled.as_str() {
-                "select" | "collect" => {
-                    self.named_globally(&format!("ControlFunctions::{spelled}"))
+            let range = first.cover(last);
+            let segments = spelled(&named);
+            let found = match &segments[..] {
+                [alone] if matches!(alone.as_str(), "select" | "collect") => {
+                    self.named_globally(&format!("ControlFunctions::{alone}"))
                 }
-                _ => self.resolve_operand(owner, std::slice::from_ref(&spelled)),
+                _ => self.resolve_operand(owner, &segments),
             };
             match found {
                 Some(target) => {
                     stats.resolved += 1;
-                    self.record(owner, file, range, range, &[range], target);
+                    self.record(owner, file, range, last, &ranges, target);
                 }
-                None => self.record_miss(file, range, &[spelled], stats),
+                None => self.record_miss(file, range, &segments, stats),
             }
         }
     }
@@ -1224,4 +1235,12 @@ fn names_a_value(name: &SyntaxNode) -> bool {
             }),
         _ => false,
     }
+}
+
+/// The names those tokens write.
+fn spelled(tokens: &[SyntaxToken]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|it| sysml_syntax::unquote(it.text()))
+        .collect()
 }

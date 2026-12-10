@@ -16,6 +16,18 @@ use sysml_syntax::{SyntaxKind, SyntaxNode, TextRange};
 use crate::syntax::*;
 use crate::{reaches, Access, Reference, ResolveStats, Unresolved, Workspace, MAX_INHERITANCE};
 
+/// Where one lookup has been.
+#[derive(Default)]
+struct Been {
+    /// The namespaces searched, each with the way it was searched in.
+    seen: HashSet<(ElementId, Access, bool)>,
+    /// What a search found and the filter of the import that asked for it
+    /// turned away. The search is not made twice, and another import of
+    /// the same namespace -- `import Lib::*[@A]; import Lib::*[@B];` --
+    /// filters by something else.
+    turned_away: HashMap<(ElementId, Access, bool), ElementId>,
+}
+
 /// How far a lookup may reach past a namespace's own members.
 ///
 /// These four travelled as loose arguments through a chain of three
@@ -462,7 +474,7 @@ impl Workspace {
                 }
             }
         }
-        if let Some(hit) = most_refined(&self.model, &hits) {
+        if let Some(hit) = self.most_refined(&hits) {
             return Some(hit);
         }
         let mut scope = self.model.owner(owner);
@@ -524,7 +536,7 @@ impl Workspace {
     }
     /// Look up `name` as a member of `ns`.
     pub(crate) fn lookup(&mut self, ns: ElementId, name: &str, reach: Reach) -> Option<ElementId> {
-        let mut guard = HashSet::new();
+        let mut guard = Been::default();
         self.lookup_guarded(ns, name, reach, &mut guard)
     }
 
@@ -538,10 +550,11 @@ impl Workspace {
         ns: ElementId,
         name: &str,
         reach: Reach,
-        guard: &mut HashSet<(ElementId, Access, bool)>,
+        guard: &mut Been,
     ) -> Option<ElementId> {
-        if !guard.insert((ns, reach.access, reach.inherited)) {
-            return None;
+        let key = (ns, reach.access, reach.inherited);
+        if !guard.seen.insert(key) {
+            return guard.turned_away.get(&key).copied();
         }
         // An alias was set aside for being too deep to work out here, and
         // everything until the outermost alias takes it up again is held
@@ -573,7 +586,7 @@ impl Workspace {
         ns: ElementId,
         name: &str,
         reach: Reach,
-        guard: &mut HashSet<(ElementId, Access, bool)>,
+        guard: &mut Been,
     ) -> Option<ElementId> {
         // Direct members and aliases, in the order they are written.
         let mut candidates = self.members_named(ns, name);
@@ -604,7 +617,10 @@ impl Workspace {
             });
         }
         for child in candidates {
-            if Some(child) == reach.exclude || !self.visible(child, reach.access) {
+            if Some(child) == reach.exclude
+                || !self.visible(child, reach.access)
+                || self.refers_to_the_same(child, self.origin)
+            {
                 continue;
             }
             // an import is a member of the namespace but answers to no
@@ -646,7 +662,8 @@ impl Workspace {
                     }
                 }
             }
-            if let Some(most) = most_refined(&self.model, &hits) {
+            let hits = self.not_redefined(ns, hits, reach);
+            if let Some(most) = self.most_refined(&hits) {
                 return Some(most);
             }
         }
@@ -685,11 +702,14 @@ impl Workspace {
                 // Where it is an alias's -- `import A::Alias;`
                 // -- the member's own name was not imported,
                 // and offering it as well would let a name the
-                // importing file never wrote resolve.
+                // importing file never wrote resolve. The alias's
+                // other name was: what is imported is the membership,
+                // `alias <s> N for X;`, with both.
                 let wrote = imp.leaf.as_deref();
                 let by_its_own_name =
                     wrote.is_some_and(|leaf| self.member_name_matches(imp.target, leaf));
                 if (wrote == Some(name)
+                    || imp.also.iter().any(|it| it == name)
                     || (by_its_own_name && self.member_name_matches(imp.target, name)))
                     && self.admits(imp.target, &imp.filters)
                 {
@@ -698,15 +718,14 @@ impl Workspace {
             }
             if imp.scope.brings_its_members() {
                 let inherited = self.inherits_into_imports(imp.target);
-                if let Some(hit) = self.lookup_guarded(
-                    imp.target,
-                    name,
-                    reach.narrowed_to(target_access).inheriting(inherited),
-                    guard,
-                ) {
+                let within = reach.narrowed_to(target_access).inheriting(inherited);
+                if let Some(hit) = self.lookup_guarded(imp.target, name, within, guard) {
                     if self.admits(hit, &imp.filters) {
                         return Some(hit);
                     }
+                    guard
+                        .turned_away
+                        .insert((imp.target, target_access, inherited), hit);
                 }
                 if imp.scope.reaches_below() {
                     for desc in self.nested_visible(imp.target, target_access) {
@@ -727,10 +746,155 @@ impl Workspace {
                             return Some(found);
                         }
                     }
+                    // "ownedMember->selectAsKind(Namespace)...
+                    // visibleMemberships(excluded, true, includeAll)": what
+                    // a namespace below imports publicly is visible there,
+                    // and so is reached as what it declares is
+                    for below in self.nested_visible(imp.target, target_access) {
+                        if !self.re_exports(below) {
+                            continue;
+                        }
+                        let within = reach.narrowed_to(target_access).inheriting(false);
+                        if let Some(hit) = self.lookup_guarded(below, name, within, guard) {
+                            if self.admits(hit, &imp.filters) {
+                                return Some(hit);
+                            }
+                            guard.turned_away.insert((below, target_access, false), hit);
+                        }
+                    }
                 }
             }
         }
         None
+    }
+    /// Does a namespace import anything publicly?
+    fn re_exports(&mut self, ns: ElementId) -> bool {
+        self.imports_of(ns)
+            .into_iter()
+            .any(|import| self.visibility(import) == Vis::Public)
+    }
+    /// Of what `ns` inherits under one name, what it does not redefine.
+    ///
+    /// `Type::removeRedefinedFeatures`: a type does not inherit "Features
+    /// that are redefined by Features owned by the Type". So `part x2 :>>
+    /// x;` leaves nothing called `x`, as `part :>> x;` -- named by what it
+    /// redefines, however it wrote that: "the effectiveName of a Feature
+    /// is ... that of its namingFeature" -- answers to each of its names.
+    fn not_redefined(
+        &mut self,
+        ns: ElementId,
+        hits: Vec<ElementId>,
+        reach: Reach,
+    ) -> Vec<ElementId> {
+        if hits.is_empty() {
+            return hits;
+        }
+        let redefined = self.redefined_in(ns);
+        let mut kept = Vec::new();
+        for hit in hits {
+            let by = redefined
+                .iter()
+                .find(|(own, over)| {
+                    Some(*own) != reach.exclude && *own != hit && over.contains(&hit)
+                })
+                .map(|(own, _)| *own);
+            let left = match by {
+                None => Some(hit),
+                Some(own) => Some(own)
+                    .filter(|&it| self.model.name(it).is_none())
+                    .filter(|&it| self.visible(it, reach.access)),
+            };
+            kept.extend(left.filter(|it| !kept.contains(it)));
+        }
+        kept
+    }
+    /// The features of `ns` that say they redefine another, each with what
+    /// it redefines and what that redefines in turn.
+    fn redefined_in(&mut self, ns: ElementId) -> Vec<(ElementId, Vec<ElementId>)> {
+        if let Some(known) = self.redefined.get(&ns) {
+            return known.clone();
+        }
+        if self.redefining_in.contains(&ns) {
+            // asked while working it out: what it comes to now is the
+            // recursion's, and nothing that rests on it is kept
+            self.blocked += 1;
+            return Vec::new();
+        }
+        self.redefining_in.push(ns);
+        let cut = self.misses;
+        let refused = self.blocked;
+        let mut found = Vec::new();
+        for member in self.model.owned(ns).to_vec() {
+            let mut over: Vec<ElementId> = Vec::new();
+            let mut pending = vec![member];
+            while let Some(feature) = pending.pop() {
+                for up in self.redefines_as_written(feature) {
+                    if up != member && !over.contains(&up) {
+                        over.push(up);
+                        pending.push(up);
+                    }
+                }
+            }
+            if !over.is_empty() {
+                found.push((member, over));
+            }
+        }
+        self.redefining_in.pop();
+        if self.misses != cut {
+            self.incomplete.insert(ns);
+        }
+        if self.blocked != refused {
+            self.provisional.insert(ns);
+        }
+        self.redefined.insert(ns, found.clone());
+        found
+    }
+    /// The features a declaration's own clauses say it redefines. A dotted
+    /// one names a chain, which is a feature of its own.
+    fn redefines_as_written(&mut self, feature: ElementId) -> Vec<ElementId> {
+        let Some(node) = self.source.get(&feature).cloned() else {
+            return Vec::new();
+        };
+        if node.kind() != SyntaxKind::USAGE {
+            return Vec::new();
+        }
+        relationship_parts(&node)
+            .into_iter()
+            .filter(|(part, _)| *part == SyntaxKind::REDEFINITION)
+            .flat_map(|(_, targets)| targets)
+            .filter(|target| target.chain.len() <= 1)
+            .filter_map(|target| {
+                self.resolve_clause(
+                    feature,
+                    SyntaxKind::REDEFINITION,
+                    &target.segments,
+                    false,
+                    Some(ElementKind::Feature),
+                )
+            })
+            .collect()
+    }
+    /// Of several features answering to one name, the one no other of
+    /// them specializes -- by what each declares, whether or not that has
+    /// been reified yet: asked of the model alone, the answer changed with
+    /// the order the declarations, and the files, came in.
+    fn most_refined(&mut self, hits: &[ElementId]) -> Option<ElementId> {
+        if let [] | [_] = hits {
+            return hits.first().copied();
+        }
+        for &hit in hits {
+            let mut refined = false;
+            for &other in hits {
+                if other != hit && (reaches(&self.model, other, hit) || self.reaches(other, hit)) {
+                    refined = true;
+                    break;
+                }
+            }
+            if !refined {
+                return Some(hit);
+            }
+        }
+        hits.first().copied()
     }
     /// The members of `ns` that answer to `name`, in the order a walk
     /// of the namespace would have met them.
@@ -747,18 +911,8 @@ impl Workspace {
     /// a namespace is relationships and connector ends, and neither has
     /// a name to be found under.
     fn member_index(&self, ns: ElementId) -> HashMap<String, Vec<ElementId>> {
-        // An `end` member's body can nest further -- an association
-        // whose end holds a feature which itself holds the one being
-        // named -- and the whole of it belongs to the connector's
-        // scope, so a subtype naming it inherits the lot.
-        let mut members = self.model.owned(ns).to_vec();
-        for &child in self.model.owned(ns) {
-            if self.is_end_member(child) {
-                members.extend(self.model.descendants(child));
-            }
-        }
         let mut index: HashMap<String, Vec<ElementId>> = HashMap::new();
-        for member in members {
+        for &member in self.model.owned(ns) {
             for name in self.member_names(member) {
                 index.entry(name).or_default().push(member);
             }
@@ -812,7 +966,9 @@ impl Workspace {
             return self.resolve_from(elem, &written);
         };
         for seg in segments {
-            current = self.lookup(current, seg, Reach::all(Access::External))?;
+            // whatever it declares, `protected ref var` among it: the
+            // path is the standard's and not a reference from outside
+            current = self.lookup(current, seg, Reach::all(Access::Inherited))?;
         }
         Some(current)
     }
@@ -874,21 +1030,26 @@ impl Workspace {
             Access::External => self.visibility(elem) == Vis::Public,
         }
     }
-    /// Is this an end of the connector or association that owns it?
-    ///
-    /// What an end relates is reached through the types of the other
-    /// ends, so an end is where a name lookup carries on from.
-    fn is_end_member(&self, elem: ElementId) -> bool {
-        self.model.flag(elem, "isEnd")
-    }
     pub(crate) fn member_name_matches(&self, elem: ElementId, name: &str) -> bool {
         self.member_names(elem).iter().any(|known| known == name)
+    }
+    /// Whether two usages are each named after one written reference:
+    /// `perform q; perform q;`. Neither is what the other performs.
+    fn refers_to_the_same(&self, one: ElementId, other: ElementId) -> bool {
+        if one == other
+            || self.model.name(one).is_some()
+            || self.model.owner(one) != self.model.owner(other)
+        {
+            return false;
+        }
+        let refers = |it: ElementId| self.source.get(&it).and_then(adapter_target_segments);
+        refers(one).is_some_and(|written| refers(other) == Some(written))
     }
     /// Every name a member answers to: the one it was declared with or,
     /// where it declared none, the one it borrows from what it
     /// redefines (`attribute :>> mass = 10.0;` is found as `mass`), and
     /// its short name.
-    fn member_names(&self, elem: ElementId) -> Vec<String> {
+    pub(crate) fn member_names(&self, elem: ElementId) -> Vec<String> {
         let mut names = Vec::new();
         match self.model.name(elem) {
             Some(name) => names.push(name.to_string()),
@@ -991,19 +1152,6 @@ impl Workspace {
         }
         None
     }
-}
-
-/// Of several features answering to one name, the one no other of them
-/// specializes.
-fn most_refined(model: &sysml_model::Model, hits: &[ElementId]) -> Option<ElementId> {
-    hits.iter()
-        .find(|&&hit| {
-            !hits
-                .iter()
-                .any(|&other| other != hit && reaches(model, other, hit))
-        })
-        .or(hits.first())
-        .copied()
 }
 
 /// `segments` joined the way the source joined them: `a.cc` is a feature

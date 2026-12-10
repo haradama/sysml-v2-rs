@@ -11,7 +11,7 @@
 //! two told apart only by whether the first argument was a `SyntaxNode`.
 
 use sysml_model::ElementKind;
-use sysml_syntax::{is_name_chain, SyntaxKind, SyntaxNode, TextRange};
+use sysml_syntax::{is_name_chain, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 /// The `TYPING`/`SUBSETTING`/`REDEFINITION`/`REFERENCES` parts of a
 /// definition or usage node, with the name segments and range of each target.
@@ -319,24 +319,25 @@ pub(crate) fn evaluable_at_model_level(qualified: &str) -> Option<bool> {
         .map(|(.., evaluable)| *evaluable)
 }
 
-/// The name an invocation writes after an arrow.
+/// The name an invocation writes after an arrow, one token a segment.
 ///
 /// `xs->minimize{ ... }` invokes `minimize` and hands it what stands in
-/// front of the arrow, so the name is a token of the expression rather
-/// than a node under it.
-pub(crate) fn invoked_through_arrow(node: &SyntaxNode) -> Option<String> {
+/// front of the arrow, so the name is written in tokens of the expression
+/// rather than in a node under it: `InstantiatedTypeReference =
+/// [QualifiedName]`, so `xs->ControlFunctions::reduce max` writes two.
+pub(crate) fn invoked_through_arrow(node: &SyntaxNode) -> Vec<SyntaxToken> {
     if node.kind() != SyntaxKind::ARROW_EXPR {
-        return None;
+        return Vec::new();
     }
     node.children_with_tokens()
         .filter_map(|it| it.into_token())
-        .find(|token| {
+        .filter(|token| {
             matches!(
                 token.kind(),
                 SyntaxKind::IDENT | SyntaxKind::UNRESTRICTED_NAME
             )
         })
-        .map(|token| token.text().to_string())
+        .collect()
 }
 
 /// What a control node asks, or hands over, written as expressions.
@@ -734,11 +735,10 @@ pub(crate) fn expected_kind(
 ///
 /// `part p4 :> p4;` says the feature is the one its type already
 /// declares, and the language reads it that way even where the type
-/// declares no such thing. Nothing else that specializes can mean
-/// that: `part v : v;` would make a feature its own type and `part def C
-/// :> C;` a definition its own supertype -- loops that say nothing, that
-/// every reader of the model would have to know to stop at, and that
-/// the pilot implementation does not resolve either.
+/// declares no such thing. `part def C :> C;` says as little, and is as
+/// allowed: "Circularity is allowed for Imports and Specializations"
+/// (KerML 8.2.3.5.1), of one step as of two. `part v : v;` would make a
+/// feature its own type, and is not read so.
 ///
 /// Four clauses are not specializations, and of those the
 /// specification says outright that naming oneself is a mistake of its
@@ -754,7 +754,8 @@ pub(crate) fn may_name_itself(part: SyntaxKind, is_definition: bool) -> bool {
         // -- what an end crosses to is reached through the ends of the
         // association, this one included, so the path may start with
         // the very name being declared
-        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW => !is_definition,
+        SyntaxKind::SUBSETTING => true,
+        SyntaxKind::CROSSES_KW => !is_definition,
         SyntaxKind::REFERENCES => true,
         SyntaxKind::UNIONS_KW
         | SyntaxKind::INTERSECTS_KW
