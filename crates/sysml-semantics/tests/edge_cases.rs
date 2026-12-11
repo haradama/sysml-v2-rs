@@ -958,6 +958,28 @@ fn load_dir_ignores_missing_directories() {
     assert_eq!(count, 0);
 }
 
+/// `import N::**` reaches what is visible in each namespace below, which
+/// for a type is what it inherits too (`Type::visibleMemberships`); and
+/// what is written there is found ahead of it.
+#[test]
+fn a_recursive_import_reaches_what_a_type_below_inherits() {
+    let text = "package Out { part def Base { part inner; part own; private part hid; } }
+        package Lib { package Sub { part def Der :> Out::Base { part own2; } } }
+        package R { private import Lib::**; part x { part :>> inner; } part def U :> Der;
+            alias i for inner; alias h for hid; }";
+    let ws = ws(&[("a.sysml", text)]);
+    let names: Vec<&str> = ws.unresolved().iter().map(|u| u.name.as_str()).collect();
+    assert!(!names.contains(&"inner"), "{names:?}");
+    assert!(names.contains(&"hid"), "{names:?}");
+    // and is offered there as one types
+    let mut ws = ws;
+    let at = offset_of(text, "part x {");
+    let offered = ws.visible_names(0, at);
+    let offered: Vec<&str> = offered.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(offered.contains(&"inner"), "{offered:?}");
+    assert!(!offered.contains(&"hid"), "{offered:?}");
+}
+
 #[test]
 fn plain_imports_hide_private_members_in_completion() {
     let mut ws = ws(&[(

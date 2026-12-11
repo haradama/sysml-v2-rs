@@ -1086,6 +1086,14 @@ fn bound_expression(
             return value_expression(model, range, expression, built);
         }
     }
+    // `[1.5]` and `["a"]` count nothing, which the rules say of the literal
+    // they are
+    let literal = node.and_then(|it| literal_value(it).map(|(kind, _)| (it, kind)));
+    if let Some((literal, kind)) = literal {
+        if kind != ElementKind::LiteralInteger && kind != ElementKind::LiteralInfinity {
+            return value_expression(model, range, literal, built);
+        }
+    }
     let (kind, value) = match single {
         Some(DECIMAL) => match written.parse() {
             Ok(int) => (ElementKind::LiteralInteger, Value::Int(int)),

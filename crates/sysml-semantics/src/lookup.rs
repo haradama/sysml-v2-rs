@@ -748,18 +748,22 @@ impl Workspace {
                     }
                     // "ownedMember->selectAsKind(Namespace)...
                     // visibleMemberships(excluded, true, includeAll)": what
-                    // a namespace below imports publicly is visible there,
-                    // and so is reached as what it declares is
+                    // a namespace below imports publicly, and what a type
+                    // below inherits, is visible there, and so is reached
+                    // as what it declares is
                     for below in self.nested_visible(imp.target, target_access) {
-                        if !self.re_exports(below) {
+                        let inherited = self.inherits_into_imports(below);
+                        if !inherited && !self.re_exports(below) {
                             continue;
                         }
-                        let within = reach.narrowed_to(target_access).inheriting(false);
+                        let within = reach.narrowed_to(target_access).inheriting(inherited);
                         if let Some(hit) = self.lookup_guarded(below, name, within, guard) {
                             if self.admits(hit, &imp.filters) {
                                 return Some(hit);
                             }
-                            guard.turned_away.insert((below, target_access, false), hit);
+                            guard
+                                .turned_away
+                                .insert((below, target_access, inherited), hit);
                         }
                     }
                 }

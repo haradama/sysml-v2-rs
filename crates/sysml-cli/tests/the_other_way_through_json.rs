@@ -360,23 +360,22 @@ fn the_library_is_exported_with_the_ids_the_release_publishes() {
         eprintln!("skipping: {} not checked out", published.display());
         return;
     }
-    let at = dir().join("the-library.json");
-    let library = vendor.join("sysml.library");
-    let out = sysml(&[
-        "export",
-        "--no-library",
-        library.to_str().unwrap(),
-        "-o",
-        at.to_str().unwrap(),
-    ]);
-    assert!(out.status.success(), "{out:?}");
-    let read: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
-    let exported: std::collections::HashSet<&str> = read
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|it| it["@id"].as_str())
-        .collect();
+    // read as it is written, a line at a time and only the line that says
+    // which element an object is: the whole of it is two gigabytes
+    let mut export = Command::new(env!("CARGO_BIN_EXE_sysml"))
+        .args(["export", "--no-library"])
+        .arg(vendor.join("sysml.library"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut exported: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let lines = std::io::BufReader::new(export.stdout.take().unwrap());
+    for line in std::io::BufRead::lines(lines) {
+        let line = line.unwrap();
+        let id = line.strip_prefix("    \"@id\": \"");
+        exported.extend(id.and_then(|it| it.split('"').next()).map(str::to_string));
+    }
+    assert!(export.wait().unwrap().success());
 
     let (mut all, mut absent) = (0usize, Vec::new());
     let mut pending = vec![published];

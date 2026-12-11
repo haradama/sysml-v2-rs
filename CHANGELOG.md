@@ -90,6 +90,10 @@ Some models that passed `sysml check` no longer do.
 - Diagrams draw a transition or connection to the state or part it names,
   however deep; show what requirements, calculations, sends, accepts and
   assignments contain; and no longer print labels over each other.
+- `[1.5]`, `["a"]` and `[true]` are reported by `check`; `import N::**`
+  reaches what a type below `N` inherits; a directory that cannot be read
+  is an error rather than passed over; and `sysml mcp` names the rules it
+  did not evaluate, as `check --format json` does.
 - Generated Rust carries values from part bodies and redefinitions into
   `Default`, gives enums `value()`, declines a feature that would contain
   itself, and is fast on long chains.
@@ -303,8 +307,8 @@ looked up, and the model was short of what the text said.
 - `xs->P::F(1)`, `= istype B`, `= hastype B`, `= as B` and `standard
   library #M package L;` parse.
 - A comment says what KerML 8.2.3.3.2 leaves of its text: a body closed
-  on a line of its own ends in a line terminator, `/* said */` is `said `
-  with its space, and each line loses its white space, one `*` and one
+  on a line of its own ends in a line terminator, `/* said */` keeps its
+  closing space, and each line loses its white space, one `*` and one
   space. The bodies now match the standard library's own interchange
   files.
 - `entry action e;`, `do action d;`, `exit action x;` and the `do action
@@ -554,7 +558,8 @@ identities, scope and derived values, and nothing else could read it.
 - A heading is written in the order the model holds it, and metadata
   owned ahead of it as `#M` in front.
 - `entry action x { }` is written back as that, and a comment so that it
-  reads back the same: `/* said */` for `said `, `/* said*/` for `said`,
+  reads back the same: `/* said */` where the body ends in a space,
+  `/* said*/` where it does not,
   and `*/` on a line of its own only where the body ends in a line
   terminator.
 - `perform a;`, `verify r;` and `frame R1;` are written with the short

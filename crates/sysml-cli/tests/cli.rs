@@ -1160,6 +1160,42 @@ fn check_reports_unreadable_directories() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot load"));
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    // and a directory below it that cannot be read is no less a part of
+    // the model than a file is
+    let below = dir.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o000)).unwrap();
+    for command in ["check", "corpus"] {
+        let out = sysml(&[command, dir.to_str().unwrap()]);
+        assert!(!out.status.success(), "{command}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("below: "), "{command}: {said}");
+    }
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A bound that counts nothing is reported, and is written back from the
+/// literal it is.
+#[test]
+fn a_bound_that_is_no_number_of_things_is_reported() {
+    let dir = temp_dir("check-bounds");
+    let file = write(
+        &dir,
+        "m.sysml",
+        "package M {\n\tpart a [1.5];\n\tpart b [\"x\"];\n\tpart c [true];\n\t\
+         part d [2..*];\n\tattribute n;\n\tpart e [n];\n}\n",
+    );
+    let out = sysml(&["check", "--format", "json", file.to_str().unwrap()]);
+    let json = json_of(&out);
+    let reported: Vec<_> = json["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| (it["rule"].as_str().unwrap(), it["line"].as_u64().unwrap()))
+        .collect();
+    let rule = "validateMultiplicityRangeBoundResultTypes";
+    assert_eq!(reported, [(rule, 2), (rule, 3), (rule, 4)], "{json}");
 }
 
 #[test]

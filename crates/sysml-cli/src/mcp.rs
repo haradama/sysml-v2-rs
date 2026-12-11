@@ -351,11 +351,13 @@ impl Server {
         // a root inside another reaches its files twice; read twice, every
         // declaration in them would be made twice
         let mut seen = HashSet::new();
-        for path in project
-            .roots
-            .iter()
-            .flat_map(|root| sysml_semantics::model_files(Path::new(root)))
-        {
+        for path in project.roots.iter().flat_map(|root| {
+            let root = Path::new(root);
+            sysml_semantics::find_model_files(root).unwrap_or_else(|err| {
+                eprintln!("warning: cannot read {err}");
+                sysml_semantics::model_files(root)
+            })
+        }) {
             let name = canonical(&path.to_string_lossy());
             if !seen.insert(name.clone()) {
                 continue;
@@ -856,10 +858,6 @@ impl Server {
             .filter(|f| in_report(f.file))
             .map(|f| place(f, json!({ "message": f.what })))
             .collect();
-        // `unevaluated` is a count and not a list: it says nothing about
-        // this model -- it says which parts of the abstract syntax this
-        // toolchain does not build -- and what a client acts on is the
-        // violations.
         let checked = &diagnosed.rules;
         let violations: Vec<Value> = checked
             .violations
@@ -914,6 +912,20 @@ impl Server {
                 // of the rest: a violation among those is not reported
                 "partly": checked.partly.len(),
                 "unevaluated": checked.unevaluated.len(),
+                // which those are and why, as `sysml check --format json`
+                // has it: a constraint not asked is not a constraint held
+                "unevaluated_rules": checked
+                    .unevaluated
+                    .iter()
+                    .map(|(rule, why)| json!({ "rule": rule, "why": why }))
+                    .collect::<Vec<_>>(),
+                "partly_rules": checked
+                    .partly
+                    .iter()
+                    .map(|(rule, elements, why)| {
+                        json!({ "rule": rule, "elements": elements, "why": why })
+                    })
+                    .collect::<Vec<_>>(),
             },
         }))
     }
@@ -3855,7 +3867,7 @@ fn tools() -> Value {
     let mut every = json!([
         {
             "name": "check",
-            "description": "Parse a SysML v2 / KerML model, resolve every name in it against the standard library, and run the well-formedness constraints the specification itself states. Answers which references resolve to nothing and where -- across every file that was opened, each finding under its own path, each with what it might have meant: `declared_as` names the elements that answer to it somewhere, so the name is right and wants an import, while `did_you_mean` names what is near it, so the name itself is wrong -- which root packages of your own take a name the standard library has already taken (`collisions`: both sides still resolve, but the name means one thing in your model and another in the library), and which constraints the model breaks. `library` and `project` say what was loaded, or are null; without the library every reference into it reads as unresolved. The constraints are put only to a model that parses, resolves and has the library to be asked against -- one asked with a name still dangling answers about the hole and not about the model -- so read `rules.asked` before reading an empty `rules.violations` as a clean bill. `rules.unevaluated` counts the constraints that could not be asked at all, and `rules.partly` those some elements could not answer -- a violation among those is not reported -- both of which say what this toolchain does not yet build rather than anything about the model. Use this on anything you write before believing it.",
+            "description": "Parse a SysML v2 / KerML model, resolve every name in it against the standard library, and run the well-formedness constraints the specification itself states. Answers which references resolve to nothing and where -- across every file that was opened, each finding under its own path, each with what it might have meant: `declared_as` names the elements that answer to it somewhere, so the name is right and wants an import, while `did_you_mean` names what is near it, so the name itself is wrong -- which root packages of your own take a name the standard library has already taken (`collisions`: both sides still resolve, but the name means one thing in your model and another in the library), and which constraints the model breaks. `library` and `project` say what was loaded, or are null; without the library every reference into it reads as unresolved. The constraints are put only to a model that parses, resolves and has the library to be asked against -- one asked with a name still dangling answers about the hole and not about the model -- so read `rules.asked` before reading an empty `rules.violations` as a clean bill. `rules.unevaluated` counts the constraints that could not be asked at all, and `rules.partly` those some elements could not answer -- a violation among those is not reported -- both of which say what this toolchain does not yet build rather than anything about the model. `rules.unevaluated_rules` and `rules.partly_rules` name them, each with its `why`. Use this on anything you write before believing it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

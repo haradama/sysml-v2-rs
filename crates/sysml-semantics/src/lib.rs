@@ -631,7 +631,7 @@ impl Workspace {
 
     /// Recursively load every `.sysml`/`.kerml` file under `dir`.
     pub fn load_dir(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
-        let paths = model_files(dir);
+        let paths = find_model_files(dir)?;
         let count = paths.len();
         for path in paths {
             // the error names the file, not just the directory the
@@ -1389,6 +1389,18 @@ impl Workspace {
                             if let Some(name) = self.model.name(desc) {
                                 out.push((name.to_string(), self.model.kind(desc)));
                             }
+                            // and what a type below inherits
+                            if self.model.kind(desc).is_a(ElementKind::Type) {
+                                for sup in self.supertypes_of(desc) {
+                                    self.collect_visible(
+                                        sup,
+                                        target_access,
+                                        out,
+                                        seen,
+                                        &imp.filters,
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1854,14 +1866,42 @@ pub fn is_model_file(path: &std::path::Path) -> bool {
 /// ones open in a buffer are read from the buffer, not from disk.
 pub fn model_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
-    collect_files(dir, &mut paths);
+    walk_files(dir, &mut paths, &mut Vec::new());
     paths.sort();
     paths
 }
 
-fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+/// [`model_files`], refusing a directory that cannot be read rather than
+/// passing it over: what it holds is part of the model, and without it
+/// every name it declares is reported as one that resolves to nothing.
+/// The error names the directory. One that is not there has nothing under
+/// it, which the caller can see.
+pub fn find_model_files(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut paths = Vec::new();
+    let mut unreadable = Vec::new();
+    walk_files(dir, &mut paths, &mut unreadable);
+    let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    if let Some((at, err)) = unreadable.into_iter().find(|(_, err)| !missing(err)) {
+        return Err(std::io::Error::new(
+            err.kind(),
+            format!("{}: {err}", at.display()),
+        ));
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn walk_files(
+    dir: &std::path::Path,
+    out: &mut Vec<std::path::PathBuf>,
+    unreadable: &mut Vec<(std::path::PathBuf, std::io::Error)>,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            unreadable.push((dir.to_path_buf(), err));
+            return;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -1870,7 +1910,7 @@ fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         // per level the kernel allows, or never coming back at all.
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
         if is_dir {
-            collect_files(&path, out);
+            walk_files(&path, out, unreadable);
         } else if is_model_file(&path) {
             out.push(path);
         }

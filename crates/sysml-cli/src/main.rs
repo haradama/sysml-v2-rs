@@ -1283,7 +1283,8 @@ fn load_paths(ws: &mut sysml_semantics::Workspace, paths: &[PathBuf]) -> Result<
         }
         let is_dir = path.is_dir();
         let files = if is_dir {
-            let found = sysml_semantics::model_files(path);
+            let found = sysml_semantics::find_model_files(path)
+                .map_err(|err| failed("load", err.to_string()))?;
             if found.is_empty() {
                 return Err(failed(
                     "load",
@@ -2825,10 +2826,13 @@ fn texts_of(
 /// to read the rate out of the text -- and `--format json` prints that
 /// text too.
 fn corpus(dir: &Path, worst: usize, list_failures: bool, format: Format) -> ExitCode {
-    let files = sysml_semantics::model_files(dir);
+    let files = match sysml_semantics::find_model_files(dir) {
+        Ok(files) => files,
+        Err(err) => return Unreadable::refuse(dir, err, "corpus", format),
+    };
     if files.is_empty() {
-        // the walk takes what it can reach, so a directory that is not
-        // there and one with nothing under it look the same from here
+        // a directory that is not there and one with nothing under it
+        // look the same from here
         if let Err(err) = std::fs::read_dir(dir) {
             return Unreadable::refuse(dir, err, "corpus", format);
         }

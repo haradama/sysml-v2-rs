@@ -1241,9 +1241,23 @@ fn a_project_file_that_cannot_be_read_is_left_out_and_said_so() {
         return; // running as root, and there is nothing to prove
     }
 
+    // nor is a directory of it
+    let below = dir.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
     // the rest of the project is still the model
     let answer = answered(&in_project(&dir, &[call("check", json!({}))])[0]);
     assert_eq!(answer["ok"], true, "{answer}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 /// Beyond every name resolving, the specification states constraints a
@@ -1302,6 +1316,19 @@ fn check_runs_the_constraints_the_specification_states() {
         sound["rules"]["unevaluated"].as_u64().unwrap() > 0,
         "{sound}"
     );
+    for (count, named) in [
+        ("unevaluated", "unevaluated_rules"),
+        ("partly", "partly_rules"),
+    ] {
+        let rules = sound["rules"][named].as_array().unwrap();
+        assert_eq!(sound["rules"][count], rules.len(), "{sound}");
+        assert!(
+            rules
+                .iter()
+                .all(|it| it["rule"].is_string() && it["why"].is_string()),
+            "{sound}"
+        );
+    }
 }
 
 /// The same model, checked by a server that was given no library: the

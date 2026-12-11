@@ -469,7 +469,24 @@ const UNCLOSED: [(&str, &str, &str); 5] = [
 /// then the first chainingFeature must be the other" -- writes the two
 /// sentences with one `and` and a second `implies`, so a chain that is
 /// not of two was held to nothing.
-const MISREAD: [(&str, &str, &str); 14] = [
+///
+/// `validateMultiplicityRangeBoundResultTypes` holds every bound to coming
+/// to a `ScalarValues::Integer`, and `[nCauses]` counts with an attribute
+/// the notation gives no type. Some of the corpus's ranges are written
+/// that way, the standard library's own among them. The pilot does not run
+/// the OCL at all: `checkMultiplicityRange` carries "TODO: Correct
+/// validateMultiplicityBoundResults OCL from KERML-199" and asks instead
+/// whether the bound evaluates to an integer. So it is asked of the bounds
+/// that are literals, `[1.5]`, which are in no doubt, and whose sign the
+/// notation does not write.
+const MISREAD: [(&str, &str, &str); 15] = [
+    (
+        "validateMultiplicityRangeBoundResultTypes",
+        "b.result.specializesFromLibrary('ScalarValues::Integer') and\n    let value : \
+         UnlimitedNatural = valueOf(b) in\n    value <> null implies value >= 0",
+        "b.oclIsKindOf(LiteralExpression) implies\n    \
+         b.resultSpecializesFromLibrary('ScalarValues::Integer')",
+    ),
     (
         "validateFunctionResultExpressionMembership",
         "membership->selectByKind",
@@ -693,26 +710,10 @@ fn closed(name: &str, ocl: &'static str) -> std::borrow::Cow<'static, str> {
 /// one of them. The pilot implementation runs none of these four and
 /// records an issue of its own, SYSML21-306.
 ///
-/// `validateMultiplicityRangeBoundResultTypes` holds every bound to coming
-/// to a `ScalarValues::Integer`, and `[nCauses]` counts with an attribute
-/// the notation gives no type. Some of the corpus's ranges are
-/// written that way, the standard library's own among them. The pilot does
-/// not run the OCL at all: `checkMultiplicityRange` carries "TODO: Correct
-/// validateMultiplicityBoundResults OCL from KERML-199" and asks instead
-/// whether the bound evaluates to an integer. A literal
-/// would be in no doubt, and the builder makes none of `[1.5]`: it stands
-/// up a reference to something of that name.
-///
 /// Running any of these would report a violation of a sound model, so what
 /// they are is said instead. The two the OCL subset cannot parse are
 /// pinned in `ocl.rs` alongside.
-const MISWRITTEN: [(&str, &str); 3] = [
-    (
-        "validateMultiplicityRangeBoundResultTypes",
-        "a bound written as a name comes to whatever that name is typed by, and the notation \
-         types none of them; the pilot implementation does not run this OCL either, against \
-         KERML-199",
-    ),
+const MISWRITTEN: [(&str, &str); 2] = [
     (
         "validateMergeNodeIncomingSuccessions",
         "the OCL hands a connector end to `multiplicityHasBounds`, which takes a multiplicity, \
