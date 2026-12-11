@@ -11,13 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use sysml_model::{ElementId, ElementKind, Value};
 
+use super::parameters::Parameter;
 use super::*;
-
-/// The Rust scalars a hook dereferences to read: they are `Copy`, and
-/// compared or added only as values, never through a reference.
-const COPIED: &[&str] = &[
-    "bool", "i64", "u64", "f64", "f32", "i32", "u32", "u8", "usize",
-];
 
 /// Whether a parameter is one a caller hands over. An `inout` is handed
 /// over and handed back: an argument, and one of the results.
@@ -26,7 +21,7 @@ pub(crate) fn passed_in(model: &Model, parameter: ElementId) -> bool {
 }
 
 /// Whether a parameter is one a caller is handed.
-fn passed_out(model: &Model, parameter: ElementId) -> bool {
+pub(crate) fn passed_out(model: &Model, parameter: ElementId) -> bool {
     matches!(model.direction(parameter), Some("out" | "inout"))
 }
 
@@ -53,6 +48,8 @@ impl<'a> Generator<'a> {
             }
             match self.transition(child, &states, None) {
                 Some(transition) => transitions.push(transition),
+                // where the machine starts is no row of its table
+                None if entered_by(model, child).is_some() => {}
                 // one to `done`, for one: the machine has no state to be
                 // in once it is finished
                 None => unsaid.push(format!(
@@ -240,31 +237,51 @@ impl<'a> Generator<'a> {
                 // Rust for a `&i64`, and `(*lvl) > 3` is. A `String` is
                 // read by `clone()` already, which goes through it.
                 let resolve = |chain: &str| {
-                    let (param, ty) = transition
-                        .payload
-                        .as_ref()
-                        .filter(|(param, _)| chain.split('.').next() == Some(param.as_str()))?;
-                    if chain == param && COPIED.contains(&ty.as_str()) {
-                        return Some(expr::Reference::typed(format!("(*{})", ident(param)), ty));
-                    }
-                    if chain == param {
-                        return Some(expr::Reference::typed(ident(param), ty));
-                    }
-                    expr::led_by(chain, |_| Some(ident(param)))
+                    let (param, _) = transition.payload.as_ref()?;
+                    let mut names = chain.split('.');
+                    let leading = names.next().filter(|it| it == param)?;
+                    let field = self.held_by(transition.accepts?)?;
+                    let spelled = match chain == leading && self.copied(&field) {
+                        true => format!("(*{})", ident(param)),
+                        false => ident(param),
+                    };
+                    self.along(field, spelled, names, true)
                 };
-                // a payload that is itself a boolean is a guard on its own:
-                // `accept go : Boolean if go`
-                let boolean_payload = transition
+                let beside: Vec<String> = transition
                     .payload
-                    .as_ref()
-                    .filter(|(param, ty)| ty == "bool" && guard.trim() == param);
-                let body = translate(guard, &resolve, &|name| {
-                    self.callable(transition.usage, name)
-                })
-                .filter(|translated| translated.boolean || boolean_payload.is_some())
-                .map(|translated| translated.rust)
-                .unwrap_or_else(|| "true".to_string());
+                    .iter()
+                    .map(|(param, _)| ident(param))
+                    .collect();
+                let body = translate_to(
+                    guard,
+                    Some("bool"),
+                    &crate::quantity::units_under(model, transition.usage),
+                    &resolve,
+                    &|name| self.callable(transition.usage, name, &beside),
+                )
+                .filter(|translated| translated.boolean)
+                .map(|translated| translated.rust);
                 writeln!(out, "    /// SysML guard: `[{}]`", on_one_line(guard)).unwrap();
+                // one that could not be read lets every event past, which
+                // is not what the model says
+                let body = body.unwrap_or_else(|| {
+                    writeln!(
+                        out,
+                        "    /// Beyond the translated subset: it passes until you write it."
+                    )
+                    .unwrap();
+                    self.open(
+                        OpenKind::Hooks,
+                        name.clone(),
+                        Some(format!("{name}Hooks::guard_{hook}")),
+                        format!(
+                            "the guard `{}` is beyond the translated subset, and passes until \
+                             it is written",
+                            on_one_line(guard)
+                        ),
+                    );
+                    "true".to_string()
+                });
                 writeln!(
                     out,
                     "    fn guard_{hook}(&self{payload}) -> bool {{\n        {body}\n    }}"
@@ -362,7 +379,7 @@ impl<'a> Generator<'a> {
     /// A state definition and the generals the model wrote for it, nearest
     /// first: a machine is in the states it inherits as much as in those
     /// it declares.
-    fn machine_levels(&self, def: ElementId) -> Vec<ElementId> {
+    pub(crate) fn machine_levels(&self, def: ElementId) -> Vec<ElementId> {
         let mut levels = vec![def];
         let mut at = 0;
         while at < levels.len() {
@@ -544,40 +561,42 @@ impl<'a> Generator<'a> {
         };
         let shown = transition.shown();
         for &accept in triggers {
-            let parameters: Vec<ElementId> = model
-                .owned(accept)
-                .iter()
-                .copied()
-                .filter(|&child| model.maybe(child, "direction").is_some())
-                .collect();
-            // what it waits for comes first, whatever the statement says
-            let waits = parameters[0];
-            match crate::plan::event(model, waits) {
-                Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
-                    "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
-                     says when",
-                    on_one_line(&expression.unwrap_or_default())
-                )),
-                // what `accept Msg` waits for the model calls nothing, so
-                // nothing reads it, and the event says so where it is
-                _ if transition.payload.is_none() && model.name(waits).is_some() => {
-                    if let Some(ty) = model.type_of(waits).and_then(|ty| model.name(ty)) {
+            // what it waits for comes first, and what it listens through
+            // after it
+            let parameters = model.owned(accept).iter().copied();
+            let parameters = parameters.filter(|&it| model.maybe(it, "direction").is_some());
+            for (at, waits) in parameters.enumerate() {
+                if at > 0 {
+                    if let Some(via) = sysml_model::declared_value(model, waits) {
+                        let via = match via {
+                            sysml_model::Declared::Text(text) => {
+                                format!(", `{}`", on_one_line(&text))
+                            }
+                            sysml_model::Declared::Literal(_) => String::new(),
+                        };
                         unsaid.push(format!(
-                            "what {shown} accepts, a `{ty}` -- no Rust type for its SysML type"
+                            "what {shown} accepts through{via} -- the event says nothing of \
+                             where it came from"
                         ));
                     }
+                    continue;
                 }
-                _ => {}
-            }
-            for &port in &parameters[1..] {
-                if let Some(sysml_model::Declared::Text(via)) =
-                    sysml_model::declared_value(model, port)
-                {
-                    let via = on_one_line(&via);
-                    unsaid.push(format!(
-                        "what {shown} accepts through, `{via}` -- the event says nothing of \
-                         where it came from"
-                    ));
+                match crate::plan::event(model, waits) {
+                    Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
+                        "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
+                     says when",
+                        on_one_line(&expression.unwrap_or_default())
+                    )),
+                    // what `accept Msg` waits for the model calls nothing, so
+                    // nothing reads it, and the event says so where it is
+                    _ if transition.payload.is_none() && model.name(waits).is_some() => {
+                        if let Some(ty) = model.type_of(waits).and_then(|ty| model.name(ty)) {
+                            unsaid.push(format!(
+                                "what {shown} accepts, a `{ty}` -- no Rust type for its SysML type"
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -625,31 +644,33 @@ impl<'a> Generator<'a> {
         let named = model.name(usage);
         let name = named.map_or_else(|| format!("{source}_to_{target}"), str::to_string);
 
-        // what the transition waits for, and what that carries
-        let payload = match model.get(usage, "triggerAction") {
-            Some(Value::RefList(triggers)) => triggers.first().and_then(|&accept| {
-                // `TriggerAction : AcceptActionUsage = AcceptParameterPart`
-                // -- what the transition waits for is the accept
-                // action's first parameter, and the action is written
-                // with no name of its own
-                let waits = sysml_model::payload_parameter(model, accept)?;
-                let param = model.name(waits)?;
-                let ty = model.type_of(waits)?;
-                // a scalar is carried as Rust spells it, as a field or a
-                // parameter of that type would be: `accept go : Boolean`
-                // waits for a `bool`, and an event that dropped it left
-                // the guard over it nothing to read
-                let rust = if let Some(bound) = binding(model, ty) {
-                    bound.get(binding::ITEM)?.clone()
-                } else if self.written_as_a_type(ty) {
-                    type_ident(model.name(ty)?)
-                } else {
-                    scalar_type(model, ty)?.to_string()
-                };
-                Some((param.to_string(), rust))
-            }),
+        // `TriggerAction : AcceptActionUsage = AcceptParameterPart` -- what
+        // the transition waits for is the accept action's first parameter,
+        // and the action is written with no name of its own
+        let accepts = match model.get(usage, "triggerAction") {
+            Some(Value::RefList(triggers)) => triggers
+                .first()
+                .and_then(|&accept| sysml_model::payload_parameter(model, accept)),
             _ => None,
         };
+        // what the transition waits for, and what that carries
+        let carries = |waits: ElementId| {
+            let param = model.name(waits)?;
+            let ty = model.type_of(waits)?;
+            // a scalar is carried as Rust spells it, as a field or a
+            // parameter of that type would be: `accept go : Boolean`
+            // waits for a `bool`, and an event that dropped it left
+            // the guard over it nothing to read
+            let rust = if let Some(bound) = binding(model, ty) {
+                bound.get(binding::ITEM)?.clone()
+            } else if self.written_as_a_type(ty) {
+                type_ident(model.name(ty)?)
+            } else {
+                scalar_type(model, ty)?.to_string()
+            };
+            Some((param.to_string(), rust))
+        };
+        let payload = accepts.and_then(carries);
         let event = type_ident(&camel(&name));
         let guard = match model.get(usage, "guardExpression") {
             Some(Value::RefList(guards)) => guards
@@ -666,6 +687,7 @@ impl<'a> Generator<'a> {
             target,
             event,
             payload,
+            accepts,
             guard,
             effect,
         })
@@ -681,126 +703,18 @@ impl<'a> Generator<'a> {
         let name = type_ident(spelled);
         let constraint = model.kind(def) == ElementKind::ConstraintDefinition;
         let keyword = if constraint { "constraint" } else { "calc" };
-        let mut params: Vec<(String, String)> = Vec::new();
-        // a constraint is a boolean expression by definition, whatever
-        // its body turns out to say
-        let mut declared = constraint.then(|| "bool".to_string());
-        let mut clause = None;
-        for &child in model.owned(def) {
-            if model.member_role(child) == Some(Role::Return) {
-                match self.parameter_type(child) {
-                    Some(ty) => declared = Some(ty),
-                    None => {
-                        self.open(
-                            OpenKind::Skipped,
-                            name.clone(),
-                            None,
-                            "its return has no Rust type",
-                        );
-                        writeln!(
-                            out,
-                            "\n// not generated: {keyword} def `{name}` -- its return has no Rust type"
-                        )
-                        .unwrap();
-                        return;
-                    }
-                }
-                if let Some(value) = value_clause(model, child) {
-                    clause = Some(value);
-                }
-                continue;
-            }
-            if !passed_in(model, child) {
-                continue;
-            }
-            let Some(param) = model.name(child) else {
-                continue;
-            };
-            let Some(ty) = self.parameter_type(child) else {
-                self.open(
-                    OpenKind::Skipped,
-                    name.clone(),
-                    None,
-                    format!("parameter `{param}` has no Rust type"),
-                );
-                writeln!(
-                    out,
-                    "\n// not generated: {keyword} def `{name}` -- parameter `{param}` has no Rust type"
-                )
-                .unwrap();
+        let Formula {
+            params,
+            clause,
+            translated,
+            returns,
+        } = match self.formula(def) {
+            Ok(formula) => formula,
+            Err(why) => {
+                writeln!(out, "\n// not generated: {keyword} def `{name}` -- {why}").unwrap();
+                self.open(OpenKind::Skipped, name, None, why);
                 return;
-            };
-            params.push((param.to_string(), ty));
-        }
-        if let Some(trailing) = result_clause(model, def) {
-            clause = Some(trailing);
-        }
-
-        // a parameter on its own is a value of the type it is declared
-        // with, which is what lets `a * b + 1` over two `Real`s be `+ 1.0`
-        let resolve = |chain: &str| match params.iter().find(|(param, _)| param == chain) {
-            Some((param, ty)) => Some(expr::Reference::typed(ident(param), ty)),
-            None => expr::led_by(chain, |leading: &str| {
-                params
-                    .iter()
-                    .find(|(param, _)| param == leading)
-                    .map(|(param, _)| ident(param))
-            }),
-        };
-        let translated = match &clause {
-            Some(ValueClause::Text(text)) => {
-                let units = crate::quantity::units_under(model, def);
-                translate_as(
-                    text,
-                    expr::Numbers::of(declared.as_deref()),
-                    &units,
-                    &resolve,
-                    &|name| self.callable(def, name),
-                )
             }
-            _ => None,
-        };
-        // an undeclared return type can still be read off the expression:
-        // a comparison is a bool, arithmetic is whatever every referenced
-        // parameter is
-        let returns = declared.or_else(|| {
-            let translated = translated.as_ref()?;
-            if translated.boolean {
-                return Some("bool".to_string());
-            }
-            let mut types = translated.references.iter().map(|reference| {
-                params
-                    .iter()
-                    .find(|(param, _)| param == reference)
-                    .map(|(_, ty)| ty.clone())
-            });
-            let first = types.next()??;
-            if !types.all(|ty| ty.as_deref() == Some(first.as_str())) {
-                return None;
-            }
-            // unless what is done to them makes another kind of number
-            // of it: the quotient of two `Integer`s is no `Integer`
-            Some(match translated.number {
-                expr::Number::Real => "f64".to_string(),
-                expr::Number::Whole => "i64".to_string(),
-                expr::Number::Natural => "u64".to_string(),
-                _ => first,
-            })
-        });
-        let Some(returns) = returns else {
-            self.open(
-                OpenKind::Skipped,
-                name.clone(),
-                None,
-                "its result type is neither declared nor inferable",
-            );
-            writeln!(
-                out,
-                "\n// not generated: {keyword} def `{name}` -- its result type is neither declared \
-                 nor inferable"
-            )
-            .unwrap();
-            return;
         };
         let arguments = params
             .iter()
@@ -873,6 +787,113 @@ impl<'a> Generator<'a> {
         writeln!(out, "    {body}").unwrap();
         writeln!(out, "}}").unwrap();
     }
+    /// What a calculation is handed and comes to: its parameters and its
+    /// result expression, its own or the nearest one it inherits, and --
+    /// where it declares no result -- what its formula makes of them.
+    pub(crate) fn formula(&self, def: ElementId) -> Result<Formula, String> {
+        let model = self.model;
+        let parameters = self.in_parameters(def);
+        let mut params: Vec<(String, String)> = Vec::new();
+        for parameter in &parameters {
+            let param = parameter.name(model).unwrap_or_default();
+            let ty = self
+                .type_of_parameter(parameter)
+                .ok_or_else(|| format!("parameter `{param}` has no Rust type"))?;
+            params.push((param.to_string(), ty));
+        }
+        let levels = self.machine_levels(def);
+        let result_of = |level: ElementId| {
+            let mut owned = model.owned(level).iter().copied();
+            owned.find(|&child| model.member_role(child) == Some(Role::Return))
+        };
+        let results: Vec<ElementId> = levels.iter().filter_map(|&it| result_of(it)).collect();
+        let typed = results
+            .iter()
+            .copied()
+            .find(|&it| self.parameter_type(it).is_some());
+        if typed.is_none() && !results.is_empty() {
+            return Err("its return has no Rust type".to_string());
+        }
+        // a constraint is a boolean expression by definition, whatever
+        // its body turns out to say
+        let constraint = model.kind(def) == ElementKind::ConstraintDefinition;
+        let declared = typed
+            .and_then(|it| self.parameter_type(it))
+            .or_else(|| constraint.then(|| "bool".to_string()));
+        let stated = levels.iter().find_map(|&level| {
+            let value = || {
+                let result = result_of(level)?;
+                value_clause_as(model, valued(model, result)?, typed.unwrap_or(result))
+            };
+            Some((result_clause(model, level).or_else(value)?, level))
+        });
+        let beside: Vec<String> = params.iter().map(|(param, _)| ident(param)).collect();
+        // a parameter on its own is a value of the type it is declared
+        // with, which is what lets `a * b + 1` over two `Real`s be `+ 1.0`
+        let read = |ty: Option<&str>, spelled: bool| {
+            let (clause, level) = stated.as_ref()?;
+            let ValueClause::Text(text) = clause else {
+                return None;
+            };
+            let units = crate::quantity::units_under(model, *level);
+            let resolve = |chain: &str| {
+                let mut reached = self.through_parameters(def, &parameters, chain)?;
+                reached.ty = reached.ty.filter(|_| !spelled);
+                Some(reached)
+            };
+            let call = |name: &str| {
+                let mut callee = self.callable(*level, name, &beside)?;
+                callee.returns = callee.returns.filter(|_| !spelled);
+                for parameter in &mut callee.parameters {
+                    parameter.ty = parameter.ty.take().filter(|_| !spelled);
+                }
+                Some(callee)
+            };
+            match spelled {
+                true => translate_as(text, Numbers::of(ty), &units, &resolve, &call),
+                false => translate_to(text, ty, &units, &resolve, &call),
+            }
+        };
+        let mut translated = read(declared.as_deref(), false);
+        // the type every parameter a formula reads is declared with
+        let shared = |translated: &expr::Translated| {
+            let mut types = translated.references.iter().map(|reference| {
+                let mut named = params.iter();
+                named.find(|(param, _)| param == reference)
+            });
+            let (_, first) = types.next()??;
+            types
+                .all(|it| it.is_some_and(|(_, ty)| ty == first))
+                .then(|| first.clone())
+        };
+        // A model that binds its numbers to `u16` works in `u16`: what it
+        // makes of two of them is another, and not the wider number a
+        // formula is otherwise worked out in.
+        let bound = read(None, false).and_then(|wide| {
+            let ty = shared(&wide)?;
+            let whole = !matches!(wide.number, expr::Number::Real);
+            let works = expr::narrow(&ty) && !wide.boolean && (whole || ty == "f32");
+            (works && declared.as_ref().is_none_or(|it| *it == ty)).then_some(ty)
+        });
+        if bound.is_some() {
+            translated = read(bound.as_deref(), true);
+        }
+        // an undeclared return type can still be read off the expression:
+        // a comparison is a bool, arithmetic is whatever every referenced
+        // parameter is
+        let returns = declared.or(bound).or_else(|| {
+            let translated = translated.as_ref()?;
+            comes_to(translated)
+                .map(str::to_string)
+                .or_else(|| shared(translated))
+        });
+        Ok(Formula {
+            params,
+            clause: stated.map(|(clause, _)| clause),
+            translated,
+            returns: returns.ok_or("its result type is neither declared nor inferable")?,
+        })
+    }
     /// A `calc` usage of a struct as a method: its own `in` parameters
     /// as arguments, the struct's fields reachable as `self.field`.
     pub(crate) fn calc_method(&self, usage: ElementId, fields: &[Field]) -> Result<String, String> {
@@ -882,24 +903,39 @@ impl<'a> Generator<'a> {
         // typed by a calculation definition and carrying no formula of
         // its own, the usage performs that definition rather than being
         // one: what it says is which of the parameters come off the part
+        let mut owned = model.owned(usage).iter().copied();
+        let result = owned.find(|&child| model.member_role(child) == Some(Role::Return));
+        // `calc c { return : Real = w * 2; }` and `calc c : Real` both say
+        // what it comes to
+        let typed = [Some(usage), result]
+            .into_iter()
+            .flatten()
+            .find(|&it| self.parameter_type(it).is_some());
+        let clause = result_clause(model, usage)
+            .or_else(|| value_clause(model, usage))
+            .or_else(|| value_clause_as(model, valued(model, result?)?, typed.or(result)?));
         if let Some(def) = model.type_of(usage) {
-            if self.shapes.get(&def) == Some(&Shape::Calculation)
-                && result_clause(model, usage).is_none()
-                && value_clause(model, usage).is_none()
-            {
+            if self.shapes.get(&def) == Some(&Shape::Calculation) && clause.is_none() {
                 return self.calc_delegation(usage, def, fields);
             }
         }
 
-        let Some(returns) = self.parameter_type(usage) else {
-            return Err(format!("calc `{name}` -- its result has no Rust type"));
-        };
+        let owner = model.owner(usage).unwrap_or(usage);
+        let units = crate::quantity::units_under(model, usage);
+        let handed = model.owned(usage).iter().copied();
+        let handed = handed.filter(|&it| passed_in(model, it));
+        let beside: Vec<String> = handed
+            .filter_map(|it| model.effective_name(it).map(ident))
+            .collect();
         let mut params: Vec<(String, String)> = Vec::new();
+        let mut parameters: Vec<Parameter> = Vec::new();
+        // what the usage says one of them is, Rust is told first
+        let mut given = String::new();
         for &child in model.owned(usage) {
             if !passed_in(model, child) {
                 continue;
             }
-            let Some(param) = model.name(child) else {
+            let Some(param) = model.effective_name(child) else {
                 continue;
             };
             let Some(ty) = self.parameter_type(child) else {
@@ -907,32 +943,47 @@ impl<'a> Generator<'a> {
                     "calc `{name}` -- parameter `{param}` has no Rust type"
                 ));
             };
-            params.push((param.to_string(), ty));
+            match self.value_text(child) {
+                Some(text) => {
+                    let read = translate_to(
+                        &text,
+                        Some(&ty),
+                        &units,
+                        &|chain| self.through_fields(fields, self.unqualified(owner, chain)?),
+                        &|name| self.callable(usage, name, &beside),
+                    )
+                    .ok_or_else(|| {
+                        format!(
+                            "calc `{name}` -- `{param}` is bound to `{}`, beyond the simple subset",
+                            on_one_line(&text)
+                        )
+                    })?;
+                    writeln!(given, "        let {}: {ty} = {};", ident(param), read.rust).unwrap();
+                }
+                None => params.push((param.to_string(), ty)),
+            }
+            parameters.push(Parameter {
+                id: child,
+                also: Vec::new(),
+            });
         }
 
         let resolve = |chain: &str| {
-            if let Some((param, ty)) = params.iter().find(|(param, _)| param == chain) {
-                return Some(expr::Reference::typed(ident(param), ty));
-            }
-            let leading = chain.split('.').next().unwrap_or(chain);
-            if params.iter().any(|(param, _)| param == leading) {
-                return expr::led_by(chain, |leading| Some(ident(leading)));
-            }
-            self.through_fields(fields, chain)
+            self.through_parameters(usage, &parameters, chain)
+                .or_else(|| self.through_fields(fields, self.unqualified(owner, chain)?))
         };
-        let clause = result_clause(model, usage).or_else(|| value_clause(model, usage));
+        let returns = typed.and_then(|it| self.parameter_type(it));
         let translated = match &clause {
             Some(ValueClause::Text(text)) => {
-                let units = crate::quantity::units_under(model, usage);
-                translate_as(
-                    text,
-                    expr::Numbers::of(Some(&returns)),
-                    &units,
-                    &resolve,
-                    &|name| self.callable(usage, name),
-                )
+                translate_to(text, returns.as_deref(), &units, &resolve, &|name| {
+                    self.callable(usage, name, &beside)
+                })
             }
             _ => None,
+        };
+        let inferred = || translated.as_ref().and_then(comes_to).map(str::to_string);
+        let Some(returns) = returns.or_else(inferred) else {
+            return Err(format!("calc `{name}` -- its result has no Rust type"));
         };
         let (body, unfit) = self.formula_body(&clause, translated, name, ident(name));
 
@@ -960,6 +1011,7 @@ impl<'a> Generator<'a> {
             ident(name)
         )
         .unwrap();
+        method.push_str(&given);
         writeln!(method, "        {body}").unwrap();
         writeln!(method, "    }}").unwrap();
         Ok(method)
@@ -1015,14 +1067,25 @@ impl<'a> Generator<'a> {
             // one of them is noise
             return Err(String::new());
         }
+        // a flow a general writes is of the step that stands in the place
+        // of the one it names
+        let steps: Vec<ElementId> = wiring.steps.iter().map(|&(usage, _)| usage).collect();
+        let standing = |id: ElementId| stand_in(model, &steps, id);
+        let mut flows: Vec<_> = std::mem::take(&mut wiring.into).into_iter().collect();
+        flows.sort_unstable();
+        wiring.into = flows
+            .into_iter()
+            .map(|((to, parameter), (from, out))| {
+                ((to.map(standing), parameter), (standing(from), out))
+            })
+            .collect();
         for &source in wiring.into.values() {
             *wiring.fanout.entry(source).or_default() += 1;
         }
-        // how many subactions each enclosing parameter is fed to
-        let usages: Vec<ElementId> = wiring.steps.iter().map(|&(usage, _)| usage).collect();
+        // how many times each enclosing parameter is read
         for parameter in self.in_parameters(def) {
-            if let Some(name) = model.name(parameter) {
-                let count = self.bindings_naming(&usages, name);
+            if let Some(name) = parameter.name(model) {
+                let count = self.readings_of(&wiring, name);
                 wiring.remaining.insert(ident(name), count);
             }
         }
@@ -1031,14 +1094,11 @@ impl<'a> Generator<'a> {
 
         // the result is whatever flows into the definition's own outs
         let mut results = Vec::new();
-        for out in model.owned(def).iter().copied() {
-            if !passed_out(model, out) {
-                continue;
-            }
-            let named = model.name(out).unwrap_or("?");
-            let &(source, parameter) = wiring
-                .into
-                .get(&(None, out))
+        for out in self.out_parameters(def) {
+            let named = out.name(model).unwrap_or("?");
+            let (source, parameter) = out
+                .declared()
+                .find_map(|it| wiring.into.get(&(None, it)).copied())
                 .ok_or_else(|| format!("nothing produces `{named}`"))?;
             if wiring
                 .scope_of
@@ -1050,8 +1110,9 @@ impl<'a> Generator<'a> {
                      unproduced on the way that does not run it"
                 ));
             }
+            let ty = self.type_of_parameter(&out).unwrap_or_default();
             results.push(
-                self.read_out(source, parameter, &mut wiring.fanout, false)
+                self.read_out(source, parameter, &ty, &mut wiring.fanout, false)
                     .ok_or_else(|| format!("what flows into `{named}` is no result of its own"))?,
             );
         }
@@ -1098,6 +1159,7 @@ impl<'a> Generator<'a> {
             if !seen.insert(def) {
                 continue;
             }
+            waiting.extend(self.model_generals(def));
             let mut under = model.owned(def).to_vec();
             while let Some(child) = under.pop() {
                 under.extend_from_slice(model.owned(child));
@@ -1119,16 +1181,25 @@ impl<'a> Generator<'a> {
     /// named, where it holds something no generated body performs.
     fn gather(&self, container: ElementId, wiring: &mut Wiring) -> Result<(), String> {
         let model = self.model;
-        for &child in model.owned(container) {
+        for child in self.within(container, wiring.def) {
             if model.direction(child).is_some() {
                 continue;
             }
             let kind = model.kind(child);
             match kind {
                 ElementKind::ActionUsage | ElementKind::PerformActionUsage => {
-                    let named = model.name(child).ok_or("a subaction with no name")?;
-                    let performed = model
-                        .type_of(child)
+                    let named = model
+                        .effective_name(child)
+                        .ok_or("a subaction with no name")?;
+                    if self
+                        .made_of(child)
+                        .iter()
+                        .any(|&it| model.direction(it).is_none() && is_node(model.kind(it)))
+                    {
+                        return Err(format!("`{named}` has steps of its own"));
+                    }
+                    let performed = self
+                        .performed(child)
                         .ok_or_else(|| format!("`{named}` performs nothing"))?;
                     if self.shapes.get(&performed) != Some(&Shape::Action) {
                         return Err(format!("`{named}` performs no generated action"));
@@ -1187,6 +1258,14 @@ impl<'a> Generator<'a> {
         }
         Ok(())
     }
+    /// What one body of the behaviour `def` is made of: what `def` inherits
+    /// is as much of it as what it owns.
+    fn within(&self, container: ElementId, def: ElementId) -> Vec<ElementId> {
+        match container == def {
+            true => self.made_of(def),
+            false => self.model.owned(container).to_vec(),
+        }
+    }
     /// The statements one behaviour, or one body inside it, comes to: its
     /// steps and control nodes in the order its successions and flows
     /// allow. `scope` is the blocks the statements are written in,
@@ -1198,10 +1277,9 @@ impl<'a> Generator<'a> {
         wiring: &mut Wiring,
     ) -> Result<Vec<String>, String> {
         let model = self.model;
-        let nodes: Vec<ElementId> = model
-            .owned(container)
-            .iter()
-            .copied()
+        let nodes: Vec<ElementId> = self
+            .within(container, wiring.def)
+            .into_iter()
             .filter(|&child| model.direction(child).is_none() && is_node(model.kind(child)))
             .collect();
         let edges = self.edges(container, &nodes, wiring)?;
@@ -1219,7 +1297,7 @@ impl<'a> Generator<'a> {
     ) -> Result<Vec<Edge>, String> {
         let model = self.model;
         let mut edges = Vec::new();
-        for &child in model.owned(container) {
+        for child in self.within(container, wiring.def) {
             let kind = model.kind(child);
             let (relates, guard) = if kind == ElementKind::TransitionUsage {
                 // what a guarded succession relates it relates through the
@@ -1245,17 +1323,35 @@ impl<'a> Generator<'a> {
                 .ok_or("a succession whose ends did not resolve")?;
             // `end_chains` answers only for two ends that resolved, so
             // each has at least the one segment it resolved from
-            let from = *from.first().expect("a resolved end has a segment");
-            let to = *to.first().expect("a resolved end has a segment");
-            if !nodes.contains(&from) || !nodes.contains(&to) {
-                continue;
-            }
-            if guard.is_some() && model.kind(from) != ElementKind::DecisionNode {
+            let from = stand_in(
+                model,
+                nodes,
+                *from.first().expect("a resolved end has a segment"),
+            );
+            let to = stand_in(
+                model,
+                nodes,
+                *to.first().expect("a resolved end has a segment"),
+            );
+            let decides = model.kind(from) == ElementKind::DecisionNode;
+            if guard.is_some() && !decides {
                 return Err(format!(
                     "the succession out of `{}` is guarded, and a guard is honoured here \
                      only on the way out of a `decide`",
                     model.name(from).unwrap_or("?")
                 ));
+            }
+            // where a `decide` can go says what it decides, so a way out
+            // of it to `done` counts for as much as one to a step
+            let leads = nodes.contains(&to) || decides && of_every_action(model, to, "done");
+            if decides && !leads {
+                return Err(format!(
+                    "a `decide` leads to `{}`, which is no step beside it",
+                    model.name(to).unwrap_or("?")
+                ));
+            }
+            if !nodes.contains(&from) || !leads {
+                continue;
             }
             edges.push(Edge {
                 from,
@@ -1279,7 +1375,7 @@ impl<'a> Generator<'a> {
         // the flows came out of a map; what is written must not depend
         // on the order it hands them back in
         edges.sort_by_key(|edge| (edge.from, edge.to, edge.flows));
-        edges.dedup_by_key(|edge| (edge.from, edge.to, edge.flows));
+        edges.dedup_by_key(|edge| (edge.from, edge.to, edge.flows, edge.guard));
         Ok(edges)
     }
     /// The statements a set of nodes comes to, in an order the edges
@@ -1340,16 +1436,20 @@ impl<'a> Generator<'a> {
             .find(|&&(u, _)| u == usage)
             .map(|&(_, performed)| performed)
             .expect("gathered before it is called");
-        let mine = model.name(usage).unwrap_or("?");
+        let mine = model.effective_name(usage).unwrap_or("?");
         wiring.scope_of.insert(usage, scope.to_vec());
         let mut arguments = Vec::new();
-        for parameter in self.in_parameters(performed) {
-            let named = model.name(parameter).unwrap_or("?");
+        for (parameter, bound) in self.handed(usage, performed) {
+            let named = parameter.name(model).unwrap_or("?");
+            let from = parameter
+                .declared()
+                .chain(bound)
+                .find_map(|it| wiring.into.get(&(Some(usage), it)).copied());
             // what a step inside a loop reads from outside it is read
             // again on every pass, so it cannot be taken on the first
-            let repeats = match wiring.into.get(&(Some(usage), parameter)) {
-                Some(&(source, _)) => {
-                    let source_name = model.name(source).unwrap_or("?");
+            let repeats = match from {
+                Some((source, _)) => {
+                    let source_name = model.effective_name(source).unwrap_or("?");
                     let Some(at) = wiring.scope_of.get(&source) else {
                         return Err(format!(
                             "`{mine}.{named}` reads what `{source_name}` produces, which \
@@ -1366,10 +1466,26 @@ impl<'a> Generator<'a> {
                 }
                 None => scope.iter().any(|&(_, repeats)| repeats),
             };
-            arguments.push(
-                self.fed_by(usage, parameter, wiring, repeats)
-                    .ok_or_else(|| format!("nothing feeds `{mine}.{named}`"))?,
-            );
+            let shown = format!("`{mine}.{named}`");
+            let ty = self
+                .type_of_parameter(&parameter)
+                .ok_or_else(|| format!("{shown} has no Rust type"))?;
+            arguments.push(match from {
+                Some((source, out)) => self
+                    .read_out(source, out, &ty, &mut wiring.fanout, repeats)
+                    .ok_or_else(|| format!("{shown} cannot be what flows into it"))?,
+                None => {
+                    let text = bound.and_then(|it| self.value_text(it));
+                    let text = text.ok_or_else(|| format!("nothing feeds {shown}"))?;
+                    self.fed_by(usage, &text, &ty, wiring, repeats)
+                        .ok_or_else(|| {
+                            format!(
+                                "{shown} is bound to `{}`, past what this generator translates",
+                                on_one_line(&text)
+                            )
+                        })?
+                }
+            });
         }
         Ok(format!(
             "let {} = self.{}({});",
@@ -1411,17 +1527,34 @@ impl<'a> Generator<'a> {
         }
         let mut claimed: HashSet<ElementId> = HashSet::new();
         let mut branches: Vec<(Option<String>, Vec<ElementId>)> = Vec::new();
+        let mut arrives: Vec<Vec<ElementId>> = Vec::new();
         for way in guarded.iter().chain(&otherwise) {
-            // what only this way leads to, up to where the ways merge
+            // what only this way leads to, up to where the ways merge --
+            // and past a `merge` that only this way arrives at
             let mut reached: Vec<ElementId> = Vec::new();
+            let mut merges: Vec<ElementId> = Vec::new();
             let mut stack = vec![way.to];
             while let Some(at) = stack.pop() {
-                if reached.contains(&at) || model.kind(at) == ElementKind::MergeNode {
-                    continue;
+                let ended = of_every_action(model, at, "done");
+                if !ended && !reached.contains(&at) && !merges.contains(&at) {
+                    if model.kind(at) == ElementKind::MergeNode {
+                        merges.push(at);
+                    } else {
+                        reached.push(at);
+                        stack.extend(edges.iter().filter(|e| e.from == at).map(|e| e.to));
+                    }
                 }
-                reached.push(at);
-                stack.extend(edges.iter().filter(|e| e.from == at).map(|e| e.to));
+                let mine = merges.iter().position(|&merge| {
+                    let mut arriving = edges.iter().filter(|e| e.to == merge);
+                    arriving.all(|e| reached.contains(&e.from) || std::ptr::eq(*e, *way))
+                });
+                if let Some(merge) = mine.map(|at| merges.remove(at)) {
+                    reached.push(merge);
+                    stack.extend(edges.iter().filter(|e| e.from == merge).map(|e| e.to));
+                }
             }
+            merges.sort_unstable();
+            arrives.push(merges);
             for &at in &reached {
                 let joins = edges
                     .iter()
@@ -1436,7 +1569,7 @@ impl<'a> Generator<'a> {
                 }
             }
             let condition = match way.guard {
-                Some(guard) => Some(self.condition(guard, wiring.def)?),
+                Some(guard) => Some(self.condition(guard, wiring)?),
                 None => None,
             };
             let mut ordered_region: Vec<ElementId> = nodes
@@ -1447,8 +1580,25 @@ impl<'a> Generator<'a> {
             ordered_region.dedup();
             branches.push((condition, ordered_region));
         }
+        // What comes after a `merge` is written once, after the whole of
+        // the `if`, and so runs whichever way was taken. A way that ends
+        // before it -- at `done`, or at nothing -- does not lead there.
+        let goes_on = |merge: &ElementId| {
+            let mut after = edges.iter().filter(|e| e.from == *merge);
+            after.any(|e| !of_every_action(model, e.to, "done"))
+        };
+        if arrives.windows(2).any(|two| two[0] != two[1]) && arrives.iter().flatten().any(goes_on) {
+            return Err(format!(
+                "the ways out of `{named}` do not all arrive at one `merge`, and what comes \
+                 after it runs on some of them only"
+            ));
+        }
         let mut lines = Vec::new();
         for (at, (condition, region)) in branches.iter().enumerate() {
+            // an `else` that only ends is no `else`
+            if condition.is_none() && region.is_empty() {
+                continue;
+            }
             done.extend(region.iter().copied());
             let mut inner = scope.to_vec();
             wiring.blocks += 1;
@@ -1464,7 +1614,7 @@ impl<'a> Generator<'a> {
             lines.push(opening);
             lines.extend(body.into_iter().map(|line| format!("    {line}")));
         }
-        if !branches.is_empty() {
+        if !lines.is_empty() {
             lines.push("}".to_string());
         }
         Ok(lines)
@@ -1482,7 +1632,7 @@ impl<'a> Generator<'a> {
         let [condition, then, rest @ ..] = clauses.as_slice() else {
             return Err("an `if` with no condition or no body".to_string());
         };
-        let condition = self.condition(*condition, wiring.def)?;
+        let condition = self.condition(*condition, wiring)?;
         let mut lines = vec![format!("if {condition} {{")];
         lines.extend(self.block(*then, scope, false, wiring)?);
         match rest {
@@ -1517,7 +1667,7 @@ impl<'a> Generator<'a> {
         // `loop` writes no condition, and the model holds an empty
         // parameter where `while` holds one
         let mut lines = vec![if model.kind(*condition).is_a(ElementKind::Expression) {
-            format!("while {} {{", self.condition(*condition, wiring.def)?)
+            format!("while {} {{", self.condition(*condition, wiring)?)
         } else {
             "loop {".to_string()
         }];
@@ -1525,7 +1675,7 @@ impl<'a> Generator<'a> {
         match rest {
             [] => {}
             [until] if model.kind(*until).is_a(ElementKind::Expression) => {
-                lines.push(format!("    if {} {{", self.condition(*until, wiring.def)?));
+                lines.push(format!("    if {} {{", self.condition(*until, wiring)?));
                 lines.push("        break;".to_string());
                 lines.push("    }".to_string());
             }
@@ -1553,110 +1703,115 @@ impl<'a> Generator<'a> {
     }
     /// A guard or a condition of a behaviour as the Rust `bool` it is,
     /// over the behaviour's own `in` parameters -- or why it is not one.
-    fn condition(&self, expression: ElementId, def: ElementId) -> Result<String, String> {
+    fn condition(&self, expression: ElementId, wiring: &Wiring) -> Result<String, String> {
         let model = self.model;
         let text = expression_text(model, expression)
             .ok_or("a condition the model holds no text for".to_string())?;
-        let parameters = self.in_parameters(def);
+        let parameters = self.in_parameters(wiring.def);
+        // what is read to decide is still there to be done with
         let resolve = |chain: &str| {
-            expr::led_by(chain, |leading: &str| {
-                parameters
-                    .iter()
-                    .find(|&&p| model.name(p) == Some(leading))
-                    .map(|_| ident(leading))
-            })
+            let reached = self.through_parameters(wiring.def, &parameters, chain)?;
+            Some(lent(reached))
         };
-        let translated = translate(&text, &resolve, &|name| self.callable(expression, name));
-        let flag = |rust: &str| {
-            parameters.iter().any(|&p| {
-                model.name(p).map(ident).as_deref() == Some(rust)
-                    && self.parameter_type(p).as_deref() == Some("bool")
-            })
-        };
-        match translated {
-            Some(translated) if translated.boolean || flag(&translated.rust) => Ok(translated.rust),
-            _ => Err(format!(
+        let beside = self.beside(wiring);
+        translate_to(
+            &text,
+            Some("bool"),
+            &crate::quantity::units_under(model, expression),
+            &resolve,
+            &|name| self.callable(expression, name, &beside),
+        )
+        .filter(|translated| translated.boolean)
+        .map(|translated| translated.rust)
+        .ok_or_else(|| {
+            format!(
                 "the condition `{}` is past what this generator translates into a `bool`",
                 text.trim()
-            )),
-        }
+            )
+        })
     }
-    /// The `in` parameters of an action definition, in declaration order.
-    fn in_parameters(&self, def: ElementId) -> Vec<ElementId> {
-        self.model
-            .owned(def)
+    /// What a body knows by a name of its own, as Rust spells it: the
+    /// parameters, and what each step produces.
+    fn beside(&self, wiring: &Wiring) -> Vec<String> {
+        let model = self.model;
+        self.in_parameters(wiring.def)
             .iter()
-            .copied()
-            .filter(|&child| passed_in(self.model, child))
-            .filter(|&child| self.model.name(child).is_some())
+            .filter_map(|it| it.name(model))
+            .chain(
+                wiring
+                    .steps
+                    .iter()
+                    .filter_map(|&(it, _)| model.effective_name(it)),
+            )
+            .map(ident)
             .collect()
     }
-    /// What feeds one parameter of one subaction: a flow out of another,
-    /// or a value the usage bound it to. `repeats` says the call is read
-    /// again on every pass of a loop the value comes from outside of, so
-    /// whatever is not a copy is cloned rather than taken.
+    /// What the text a usage binds a parameter of type `ty` to comes to.
+    /// `repeats` says the call is read again on every pass of a loop the
+    /// value comes from outside of, so whatever is not a copy is cloned
+    /// rather than taken -- as is a parameter something further on reads,
+    /// unless every call copies it anyway.
     fn fed_by(
         &self,
         usage: ElementId,
-        parameter: ElementId,
+        text: &str,
+        ty: &str,
         wiring: &mut Wiring,
         repeats: bool,
     ) -> Option<String> {
-        if let Some(&(source, out)) = wiring.into.get(&(Some(usage), parameter)) {
-            return self.read_out(source, out, &mut wiring.fanout, repeats);
-        }
-        // `action wash : Washout { in stream = TrainingRun::stream; }`
-        let name = self.model.name(parameter)?;
-        let bound = self
-            .model
-            .owned(usage)
-            .iter()
-            .copied()
-            .find(|&child| self.model.name(child) == Some(name))
-            .and_then(|child| value_clause(self.model, child))?;
+        let model = self.model;
         let parameters = self.in_parameters(wiring.def);
-        let resolve = |chain: &str| {
-            expr::led_by(chain, |leading: &str| {
-                parameters
-                    .iter()
-                    .find(|&&p| self.model.name(p) == Some(leading))
-                    .map(|_| ident(leading))
-            })
-        };
-        let read = match bound {
-            // `TrainingRun::stream` names the enclosing action's own
-            // parameter, and the argument is what Rust calls it
-            ValueClause::Text(text) => {
-                let tail = text.rsplit("::").next()?.trim().to_string();
-                translate(&tail, &resolve, &|name| self.callable(usage, name))?.rust
-            }
-            ValueClause::Literal(rust) => rust,
-        };
-        // a parameter fed to more than one subaction is cloned until the
-        // last of them, which may take it -- unless it is a scalar, which
-        // every call copies anyway
-        let left = wiring.remaining.entry(read.clone()).or_insert(0);
-        *left = left.saturating_sub(1);
-        let copyable = self
-            .parameter_shape(parameter)
-            .is_some_and(|(base, _)| copyable(&base));
-        Some(if (*left > 0 || repeats) && !copyable {
-            format!("{read}.clone()")
-        } else {
-            read
-        })
-    }
-    /// How many of the subactions bind one of the enclosing parameters.
-    fn bindings_naming(&self, usages: &[ElementId], name: &str) -> usize {
-        usages
-            .iter()
-            .flat_map(|&child| self.model.owned(child).iter().copied())
-            .filter(|&bound| match value_clause(self.model, bound) {
-                Some(ValueClause::Text(text)) => {
-                    text.rsplit("::").next().map(str::trim) == Some(name)
+        let mut kept: Vec<String> = Vec::new();
+        for name in parameters.iter().filter_map(|it| it.name(model)) {
+            if mentions(text, name) {
+                let left = wiring.remaining.entry(ident(name)).or_insert(0);
+                *left = left.saturating_sub(1);
+                if *left > 0 || repeats {
+                    kept.push(ident(name));
                 }
-                _ => false,
+            }
+        }
+        let resolve = |chain: &str| {
+            let reached = self.through_parameters(wiring.def, &parameters, chain)?;
+            let leading = reached.rust.split('.').next().unwrap_or_default();
+            Some(match kept.iter().any(|it| it == leading) {
+                true => lent(reached),
+                false => reached,
             })
+        };
+        let beside = self.beside(wiring);
+        let units = crate::quantity::units_under(model, usage);
+        translate_to(text, Some(ty), &units, &resolve, &|name| {
+            self.callable(usage, name, &beside)
+        })
+        .map(|it| it.rust)
+    }
+    /// How many times a behaviour reads one of its parameters: where a
+    /// step is handed something said of it, and where a guard or a
+    /// condition asks after it.
+    fn readings_of(&self, wiring: &Wiring, name: &str) -> usize {
+        let model = self.model;
+        let handed = wiring.steps.iter().flat_map(|&(usage, performed)| {
+            let handed = self.handed(usage, performed).into_iter();
+            handed.filter_map(|(_, bound)| self.value_text(bound?))
+        });
+        let asked = self
+            .machine_levels(wiring.def)
+            .into_iter()
+            .flat_map(|level| model.descendants(level))
+            .filter(|&it| {
+                let decides = model.owner(it).map(|owner| model.kind(owner));
+                model.kind(it).is_a(ElementKind::Expression)
+                    && decides.is_some_and(|kind| {
+                        kind == ElementKind::TransitionUsage
+                            || kind == ElementKind::IfActionUsage
+                            || kind == ElementKind::WhileLoopActionUsage
+                    })
+            })
+            .filter_map(|it| expression_text(model, it));
+        handed
+            .chain(asked)
+            .filter(|text| mentions(text, name))
             .count()
     }
     /// One `out` of an earlier subaction: the call answered with a tuple
@@ -1665,43 +1820,42 @@ impl<'a> Generator<'a> {
         &self,
         source: ElementId,
         parameter: ElementId,
+        ty: &str,
         fanout: &mut HashMap<(ElementId, ElementId), usize>,
         repeats: bool,
     ) -> Option<String> {
-        let performed = self.model.type_of(source)?;
-        let outs: Vec<ElementId> = self
-            .model
-            .owned(performed)
-            .iter()
-            .copied()
-            .filter(|&child| passed_out(self.model, child))
-            .collect();
+        let model = self.model;
+        let outs = self.out_parameters(self.performed(source)?);
         // A flow comes out of what it names, so where the end resolved to
         // an `in` of the same name -- which an action that transforms its
         // input has -- the `out` is what was meant.
-        let at = outs.iter().position(|&out| out == parameter).or_else(|| {
-            let named = self.model.name(parameter)?;
-            outs.iter()
-                .position(|&out| self.model.name(out) == Some(named))
-        });
-        let read = match outs.len() {
+        let mut declaring = outs.iter();
+        let at = declaring
+            .position(|out| out.declared().any(|it| it == parameter))
+            .or_else(|| {
+                let named = model.effective_name(parameter)?;
+                outs.iter().position(|out| out.name(model) == Some(named))
+            });
+        let named = ident(model.effective_name(source)?);
+        let (out, read) = match outs.as_slice() {
             // a flow comes out of an `out`, so there is at least one
-            1 => ident(self.model.name(source)?),
-            _ => format!("{}.{}", ident(self.model.name(source)?), at?),
+            [only] => (only, named),
+            _ => (outs.get(at?)?, format!("{named}.{}", at?)),
         };
         // one output feeding two consumers is read by clone until the
         // last of them, which may take it -- and a scalar is copied by
         // every call anyway
-        let copyable = self
-            .parameter_shape(parameter)
-            .is_some_and(|(base, _)| copyable(&base));
+        let field = out.declared().find_map(|it| self.held_by(it))?;
         let left = fanout.entry((source, parameter)).or_insert(0);
         *left = left.saturating_sub(1);
-        Some(if !copyable && (*left > 0 || repeats) {
-            format!("{read}.clone()")
-        } else {
-            read
-        })
+        let again = *left > 0 || repeats;
+        let mut reached = self.along(field, read, std::iter::empty(), again)?;
+        match reached.held {
+            expr::Held::Lent(expr::Clonable(false)) => return None,
+            expr::Held::Lent(_) => reached.rust = format!("{}.clone()", reached.rust),
+            _ => {}
+        }
+        expr::handed(reached, ty)
     }
     /// The two ends of a connector, each as the chain its operand
     /// resolved to: `wash.washedState` is `[wash, washedState]`, and a
@@ -1739,13 +1893,9 @@ impl<'a> Generator<'a> {
     /// nothing, the one type, or a tuple of them. An `inout` is one of
     /// them, as the caller gets it back.
     pub(crate) fn action_result(&self, def: ElementId) -> Option<String> {
-        let model = self.model;
         let mut outputs = Vec::new();
-        for &child in model.owned(def) {
-            if !passed_out(model, child) {
-                continue;
-            }
-            outputs.push(self.parameter_type(child)?);
+        for out in self.out_parameters(def) {
+            outputs.push(self.type_of_parameter(&out)?);
         }
         Some(match outputs.len() {
             0 => "()".to_string(),
@@ -1763,14 +1913,9 @@ impl<'a> Generator<'a> {
         let spelled = model.name(def).expect("collected named");
         let name = type_ident(spelled);
         let mut inputs: Vec<String> = Vec::new();
-        for &child in model.owned(def) {
-            if !passed_in(model, child) {
-                continue;
-            }
-            let Some(param) = model.name(child) else {
-                continue;
-            };
-            let Some(ty) = self.parameter_type(child) else {
+        for parameter in self.in_parameters(def) {
+            let param = parameter.name(model).unwrap_or_default();
+            let Some(ty) = self.type_of_parameter(&parameter) else {
                 self.open(
                     OpenKind::Skipped,
                     name.clone(),
@@ -1886,17 +2031,21 @@ impl<'a> Generator<'a> {
         let model = self.model;
         let name = &self.member_name(usage).expect("named, or it was skipped");
         let def_name = type_ident(model.name(def).expect("collected named"));
-        let returns = model
-            .owned(def)
-            .iter()
-            .copied()
-            .find(|&child| model.member_role(child) == Some(Role::Return))
-            .and_then(|child| self.parameter_type(child));
-        let Some(returns) = returns else {
-            return Err(format!(
-                "calc `{name}` -- the result of `{def_name}` has no Rust type"
-            ));
+        let of = |parameter: &Parameter| {
+            let param = parameter.name(model).unwrap_or_default();
+            format!("parameter `{param}` of `{def_name}`")
         };
+        let returns = self.formula(def).map_err(|_| {
+            let parameters = self.in_parameters(def);
+            let mut untyped = parameters
+                .iter()
+                .filter(|it| self.type_of_parameter(it).is_none());
+            let what = untyped
+                .next()
+                .map_or(format!("the result of `{def_name}`"), of);
+            format!("calc `{name}` -- {what} has no Rust type")
+        });
+        let returns = returns?.returns;
         // an abstract definition generated a trait, so the caller brings
         // the implementation along; a concrete one generated a function
         let performer = model.is_abstract(def);
@@ -1920,64 +2069,51 @@ impl<'a> Generator<'a> {
         let name = &self.member_name(usage).expect("named, or it was skipped");
         let spelled = model.name(def).expect("collected named");
         let def_name = type_ident(spelled);
-        let resolve = |chain: &str| self.through_fields(fields, chain);
+        let owner = model.owner(usage).unwrap_or(usage);
+        let resolve = |chain: &str| self.through_fields(fields, self.unqualified(owner, chain)?);
+        let units = crate::quantity::units_under(model, usage);
 
         let mut params: Vec<(String, String)> = Vec::new();
         let mut arguments: Vec<String> = Vec::new();
-        for &child in model.owned(def) {
-            if !passed_in(model, child) {
-                continue;
-            }
-            let Some(param) = model.name(child) else {
-                continue;
-            };
-            let Some(ty) = self.parameter_type(child) else {
+        let handed = self.handed(usage, def);
+        let beside: Vec<String> = handed
+            .iter()
+            .filter_map(|(it, _)| it.name(model).map(ident))
+            .collect();
+        for (parameter, bound) in &handed {
+            let param = parameter.name(model).unwrap_or_default();
+            let Some(ty) = self.type_of_parameter(parameter) else {
                 return Err(format!(
                     "{label} `{name}` -- parameter `{param}` of `{def_name}` has no Rust type"
                 ));
             };
             // whatever the usage did not bind, the caller still owes
-            let bound = model
-                .owned(usage)
-                .iter()
-                .copied()
-                .find(|&sibling| model.name(sibling) == Some(param))
-                .and_then(|sibling| value_clause(model, sibling));
-            let Some(clause) = bound else {
+            let Some(text) = bound.and_then(|it| self.value_text(it)) else {
                 arguments.push(ident(param));
                 params.push((param.to_string(), ty));
                 continue;
             };
-            let read = match clause {
-                ValueClause::Literal(rust) => rust,
-                // A parameter bound to a feature of the very part that
-                // owns it has to be spelled `Part::feature`, since the
-                // bare name would be the parameter itself. What Rust
-                // reads is the feature, so the qualifier is dropped where
-                // the tail is one this part has.
-                ValueClause::Text(text) => {
-                    let tail = text.rsplit("::").next().unwrap_or(&text).trim();
-                    let read = resolve(tail)
-                        .map(|reached| Translated::plain(reached.rust))
-                        .or_else(|| translate(&text, &resolve, &|name| self.callable(usage, name)));
-                    match read {
-                        Some(translated) => translated.rust,
-                        None => {
-                            return Err(format!(
-                                "{label} `{name}` -- `{param}` is bound to `{text}`, beyond the \
-                             simple subset"
-                            ))
-                        }
-                    }
-                }
+            // A parameter bound to a feature of the very part that owns it
+            // has to be spelled `Part::feature`, since the bare name would
+            // be the parameter itself. What Rust reads is the feature.
+            let read = translate_to(&text, Some(&ty), &units, &resolve, &|name| {
+                self.callable(usage, name, &beside)
+            });
+            let Some(read) = read else {
+                let kept = resolve(text.trim())
+                    .is_some_and(|it| it.held == expr::Held::Lent(expr::Clonable(false)));
+                return Err(match kept {
+                    true => format!(
+                        "{label} `{name}` -- `{param}` is read off the part, and `{ty}` cannot be \
+                         cloned into the call"
+                    ),
+                    false => format!(
+                        "{label} `{name}` -- `{param}` is bound to `{}`, beyond the simple subset",
+                        on_one_line(&text)
+                    ),
+                });
             };
-            let Some(argument) = self.owned_argument(read, &ty, child) else {
-                return Err(format!(
-                    "{label} `{name}` -- `{param}` is read off the part, and `{ty}` cannot be \
-                     cloned into the call"
-                ));
-            };
-            arguments.push(argument);
+            arguments.push(read.rust);
         }
 
         let provider = if params.iter().any(|(param, _)| param == "with") {
@@ -1995,8 +2131,18 @@ impl<'a> Generator<'a> {
         let arguments = arguments.join(", ");
         let call = if performer {
             format!("{provider}.{}({arguments})", ident(spelled))
+        } else if params
+            .iter()
+            .any(|(param, _)| ident(param) == ident(spelled))
+        {
+            // a parameter called what the function is hides it
+            format!("self::{}({arguments})", ident(spelled))
         } else {
             format!("{}({arguments})", ident(spelled))
+        };
+        let call = match label {
+            "assert not" => format!("!{call}"),
+            _ => call,
         };
 
         let mut method = String::new();
@@ -2013,24 +2159,18 @@ impl<'a> Generator<'a> {
         writeln!(method, "    }}").unwrap();
         Ok(method)
     }
-    /// A bound argument as something the call can take by value: reading
-    /// a field has to clone it, since the method only borrows the part.
-    fn owned_argument(&self, read: String, ty: &str, param: ElementId) -> Option<String> {
-        let copyable = copyable(ty);
-        let field_read = read.strip_prefix("self.").is_some_and(|rest| {
-            rest.chars()
-                .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '#')
-        });
-        if copyable || !field_read {
-            return Some(read);
-        }
-        let clonable = ty == "String"
-            || self
-                .model
-                .type_of(param)
-                .is_some_and(|target| self.derivable.contains(&target));
-        clonable.then(|| format!("{read}.clone()"))
-    }
+}
+
+/// What a calculation is handed and comes to.
+pub(crate) struct Formula {
+    /// Its parameters and their Rust types.
+    params: Vec<(String, String)>,
+    /// What the model writes of it.
+    clause: Option<ValueClause>,
+    /// That, where Rust can spell it.
+    translated: Option<expr::Translated>,
+    /// The Rust type of what it comes to.
+    pub returns: String,
 }
 
 /// What an action body is being compiled from, and what has been written
@@ -2052,6 +2192,41 @@ struct Wiring {
     scope_of: HashMap<ElementId, Vec<(usize, bool)>>,
     /// Blocks opened so far, to tell them apart.
     blocks: usize,
+}
+
+/// The Rust type an expression comes to, where what is done in it says.
+fn comes_to(translated: &expr::Translated) -> Option<&'static str> {
+    match translated.number {
+        _ if translated.boolean => Some("bool"),
+        expr::Number::Real => Some("f64"),
+        expr::Number::Whole => Some("i64"),
+        expr::Number::Natural => Some("u64"),
+        _ => None,
+    }
+}
+
+/// What is read without being taken.
+fn lent(reached: expr::Reference) -> expr::Reference {
+    let held = match reached.held {
+        expr::Held::Owned(clonable) => expr::Held::Lent(clonable),
+        held => held,
+    };
+    expr::Reference { held, ..reached }
+}
+
+/// Whether the text of an expression says `name`.
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    match name.chars().all(word) {
+        true => text.split(|ch| !word(ch)).any(|it| it == name),
+        false => text.contains(name),
+    }
+}
+
+/// Which of `nodes` stands where `id` does: itself, or what redefines it.
+fn stand_in(model: &Model, nodes: &[ElementId], id: ElementId) -> ElementId {
+    let mut nodes = nodes.iter().copied();
+    nodes.find(|&it| redefines(model, it, id)).unwrap_or(id)
 }
 
 /// One way from a node of a behaviour to the next.

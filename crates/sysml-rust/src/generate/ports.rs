@@ -186,6 +186,12 @@ impl<'a> Generator<'a> {
             }
         };
         let callee = path.rsplit("::").next().unwrap_or(&path);
+        // `fn r#do` is written `do` in the path to it
+        let raw = format!("r#{callee}");
+        let callee = match ident(callee) == raw {
+            true => &raw,
+            false => callee,
+        };
 
         let mut inputs = Vec::new();
         let mut output = None;
@@ -291,8 +297,17 @@ impl<'a> Generator<'a> {
     /// invocation's own membership -- and not whichever definition happens
     /// to share the name: two packages may each have an `F`, and the one
     /// Rust named `f` need not be the one this call means.
-    pub(crate) fn callable(&self, scope: ElementId, name: &str) -> Option<expr::Callee> {
+    ///
+    /// `beside` is what else Rust knows by a name there -- the parameters
+    /// -- and one of those called what the function is hides it.
+    pub(crate) fn callable(
+        &self,
+        scope: ElementId,
+        name: &str,
+        beside: &[String],
+    ) -> Option<expr::Callee> {
         let model = self.model;
+        let name = name.rsplit("::").next()?;
         let mut invoked = model
             .descendants(scope)
             .into_iter()
@@ -321,33 +336,33 @@ impl<'a> Generator<'a> {
         if self.model.is_abstract(target) {
             return None;
         }
-        // in declaration order, which is the order the generated function
-        // takes them in, so a call that named its arguments can be put
-        // back into it
-        let parameters = model
-            .owned(target)
+        // in the order the generated function takes them in, so that a call
+        // that named its arguments can be put back into it
+        let parameters = self
+            .in_parameters(target)
             .iter()
-            .filter(|&&child| super::behavior::passed_in(model, child))
-            .filter_map(|&child| {
+            .filter_map(|it| {
                 Some(expr::Parameter {
-                    name: model.name(child)?.to_string(),
-                    ty: self.parameter_type(child),
+                    name: it.name(model)?.to_string(),
+                    ty: self.type_of_parameter(it),
                 })
             })
             .collect();
-        // a constraint comes to a boolean, and a calculation to what it
-        // says it returns; what one that does not say comes to is read
-        // off its formula, and nobody reads it here
-        let returns = match model.kind(target) {
-            ElementKind::ConstraintDefinition => Some("bool".to_string()),
-            _ => model
-                .owned(target)
-                .iter()
-                .find(|&&child| model.member_role(child) == Some(Role::Return))
-                .and_then(|&child| self.parameter_type(child)),
-        };
+        // what it comes to it declares, or its formula says -- unless
+        // that is the very thing being found out
+        let known = self.comes_to.borrow().get(&target).cloned();
+        let returns = known.unwrap_or_else(|| {
+            self.comes_to.borrow_mut().insert(target, None);
+            let returns = self.formula(target).ok().map(|it| it.returns);
+            self.comes_to.borrow_mut().insert(target, returns.clone());
+            returns
+        });
+        let function = ident(name);
         Some(expr::Callee {
-            function: ident(name),
+            function: match beside.contains(&function) {
+                true => format!("self::{function}"),
+                false => function,
+            },
             parameters,
             returns,
         })
@@ -358,17 +373,10 @@ impl<'a> Generator<'a> {
     pub(crate) fn parameter_shape(&self, usage: ElementId) -> Option<(String, Container)> {
         // a parameter bound by a usage -- `in previous = stateVector` --
         // declares no type of its own; it keeps the one it redefines
-        //
-        // A subset does not borrow the multiplicity: `in m :> ISQ::mass`
-        // is one mass of the many `ISQ::mass` allows, and says so by
-        // saying nothing.
         let ty = held_type(self.model, usage)?;
-        let declaring = redefined(self.model, usage)
-            .filter(|_| self.model.type_of(usage).is_none())
-            .unwrap_or(usage);
         // a parameter carries its multiplicity the way a field does: a
         // `[1..*]` of something is a `Vec` of it, not one of it
-        let container = multiplicity(self.model, declaring);
+        let container = multiplicity(self.model, usage);
         if let Some(bound) = binding(self.model, ty) {
             return bound
                 .get(binding::ITEM)

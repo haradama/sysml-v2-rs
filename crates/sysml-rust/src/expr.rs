@@ -51,18 +51,33 @@ pub(crate) struct Translated {
 /// What a reference chain is in Rust, as the caller's resolver spells it.
 pub(crate) struct Reference {
     pub rust: String,
-    /// It holds a `String`, which `+` joins only to a borrowed one.
-    pub text: bool,
-    /// What kind of number it holds, where the resolver knows.
-    pub number: Number,
+    /// The Rust type of what it holds, where the resolver knows.
+    pub ty: Option<String>,
+    /// What reading it whole does to whoever holds it.
+    pub held: Held,
 }
+
+/// What reading a value does to whoever holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// It is copied, or cloned wherever it is read.
+    Copied,
+    /// It is taken, so a second reading of it has to be of a clone.
+    Owned(Clonable),
+    /// It is somebody else's, and only a clone of it can be handed on.
+    Lent(Clonable),
+}
+
+/// Whether a value has a `clone` to call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Clonable(pub bool);
 
 impl From<String> for Reference {
     fn from(rust: String) -> Reference {
         Reference {
             rust,
-            text: false,
-            number: Number::Unknown,
+            ty: None,
+            held: Held::Copied,
         }
     }
 }
@@ -72,45 +87,57 @@ impl Reference {
     /// field or a parameter is declared with.
     pub(crate) fn typed(rust: String, ty: &str) -> Reference {
         Reference {
-            rust,
-            text: ty == "String",
-            number: match ty {
-                "f64" => Number::Real,
-                "i64" => Number::Whole,
-                "u64" => Number::Natural,
-                _ if ty.starts_with("Option<") || ty.starts_with("Vec<") || ty.starts_with('[') => {
-                    Number::Several
-                }
-                _ => Number::Unknown,
-            },
+            ty: Some(ty.to_string()),
+            ..rust.into()
         }
     }
 }
 
+/// What kind of number a value of the Rust type `ty` is.
+fn number_of(ty: &str) -> Number {
+    match ty {
+        "f64" | "f32" => Number::Real,
+        "i64" | "i32" | "i16" | "i8" | "isize" => Number::Whole,
+        "u64" | "u32" | "u16" | "u8" | "usize" => Number::Natural,
+        _ if ty.starts_with("Option<") || ty.starts_with("Vec<") || ty.starts_with('[') => {
+            Number::Several
+        }
+        _ => Number::Unknown,
+    }
+}
+
+/// `rust`, of the Rust type `ty`, as the widest number of its kind, which
+/// is what every number of a formula is.
+fn widened(rust: String, ty: &str) -> String {
+    let wide = match ty {
+        "f32" => "f64",
+        "i32" | "i16" | "i8" => "i64",
+        "u32" | "u16" | "u8" => "u64",
+        "isize" => return format!("({rust} as i64)"),
+        "usize" => return format!("({rust} as u64)"),
+        _ => return rust,
+    };
+    format!("{wide}::from({rust})")
+}
+
+/// Whether the Rust type `ty` is a number narrower than a formula is
+/// worked out in, or of no fixed width.
+pub(crate) fn narrow(ty: &str) -> bool {
+    !matches!(number_of(ty), Number::Unknown | Number::Several)
+        && !matches!(ty, "f64" | "i64" | "u64")
+}
+
 /// A chain spelled from its leading name alone: `lead` says what the
 /// first name is in Rust, and every name after it is a field of the same
-/// spelling. The resolvers that know nothing of the types behind a name
-/// -- a guard's payload, a behaviour's parameters -- spell it this way.
-pub(crate) fn led_by(chain: &str, lead: impl Fn(&str) -> Option<String>) -> Option<Reference> {
+/// spelling. What the tests of this module resolve a name by.
+#[cfg(test)]
+fn led_by(chain: &str, lead: impl Fn(&str) -> Option<String>) -> Option<Reference> {
     let mut names = chain.split('.');
     let mut rust = lead(names.next()?)?;
     for name in names {
         rust = format!("{rust}.{}", crate::generate::ident(name));
     }
     Some(rust.into())
-}
-
-impl Translated {
-    /// Rust the caller worked out for itself, with nothing to say about
-    /// it: no references gathered, no claim that it is a boolean.
-    pub(crate) fn plain(rust: String) -> Translated {
-        Translated {
-            rust,
-            boolean: false,
-            number: Number::Unknown,
-            references: Vec::new(),
-        }
-    }
 }
 
 /// How a whole number written in the model is spelled in Rust.
@@ -135,10 +162,13 @@ impl Numbers {
     /// How a Rust type of `spelled` wants its whole numbers written.
     pub(crate) fn of(spelled: Option<&str>) -> Numbers {
         match spelled {
-            Some("f32" | "f64") => Numbers::Reals,
-            Some("i64" | "i32") => Numbers::Integers,
-            Some("u64" | "u32") => Numbers::Naturals,
-            _ => Numbers::Written,
+            Some(ty) => match number_of(ty) {
+                Number::Real => Numbers::Reals,
+                Number::Whole => Numbers::Integers,
+                Number::Natural => Numbers::Naturals,
+                _ => Numbers::Written,
+            },
+            None => Numbers::Written,
         }
     }
 }
@@ -148,23 +178,9 @@ impl Numbers {
 /// chain, handed it whole and dotted (`price`, `line.amount`): the chain
 /// goes through whatever its names are, and only the resolver knows
 /// whether `line` is one value or an `Option` with no `amount` on it.
-pub(crate) fn translate(
-    text: &str,
-    resolve: &dyn Fn(&str) -> Option<Reference>,
-    resolve_call: &dyn Fn(&str) -> Option<Callee>,
-) -> Option<Translated> {
-    translate_as(
-        text,
-        Numbers::Written,
-        &HashMap::new(),
-        resolve,
-        resolve_call,
-    )
-}
-
-/// [`translate`], saying how whole numbers should be spelled and what
-/// each unit written in brackets is worth, keyed by the unit as written
-/// with its spaces taken out.
+/// `numbers` is how whole numbers should be spelled, and `units` what each
+/// unit written in brackets is worth, keyed by the unit as written with
+/// its spaces taken out.
 pub(crate) fn translate_as(
     text: &str,
     numbers: Numbers,
@@ -172,30 +188,101 @@ pub(crate) fn translate_as(
     resolve: &dyn Fn(&str) -> Option<Reference>,
     resolve_call: &dyn Fn(&str) -> Option<Callee>,
 ) -> Option<Translated> {
+    translated(text, (numbers, None), units, resolve, resolve_call)
+}
+
+/// [`translate_as`], as a value of the Rust type `ty`, where the caller
+/// knows it: nothing where the expression comes to a value of another.
+pub(crate) fn translate_to(
+    text: &str,
+    ty: Option<&str>,
+    units: &HashMap<String, f64>,
+    resolve: &dyn Fn(&str) -> Option<Reference>,
+    resolve_call: &dyn Fn(&str) -> Option<Callee>,
+) -> Option<Translated> {
+    translated(text, (Numbers::of(ty), ty), units, resolve, resolve_call)
+}
+
+fn translated(
+    text: &str,
+    (numbers, ty): (Numbers, Option<&str>),
+    units: &HashMap<String, f64>,
+    resolve: &dyn Fn(&str) -> Option<Reference>,
+    resolve_call: &dyn Fn(&str) -> Option<Callee>,
+) -> Option<Translated> {
     let tokens = lex(text)?;
-    let mut parser = Parser {
-        tokens: &tokens,
-        at: 0,
-        numbers,
-        units,
-        references: Vec::new(),
-        resolve,
-        resolve_call,
+    let read = |cloned: Vec<String>| {
+        let mut parser = Parser {
+            tokens: &tokens,
+            at: 0,
+            numbers,
+            units,
+            references: Vec::new(),
+            reads: Vec::new(),
+            taken: Vec::new(),
+            cloned,
+            resolve,
+            resolve_call,
+        };
+        let top = parser.expression()?;
+        (parser.at == tokens.len()).then_some((top, parser))
     };
-    let top = parser.expression()?;
+    let (mut top, mut parser) = read(Vec::new())?;
+    // What is taken and read again is cloned where it is taken: handing
+    // `xs` to one call leaves nothing for the next
+    let within = |outer: &str, inner: &str| {
+        let rest = inner.strip_prefix(outer);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut again = Vec::new();
+    for (taken, Clonable(clonable)) in &parser.taken {
+        let reads = parser.reads.iter();
+        if reads
+            .filter(|it| within(taken, it) || within(it, taken))
+            .count()
+            > 1
+        {
+            again.push(clonable.then(|| taken.clone())?);
+        }
+    }
+    if !again.is_empty() {
+        (top, parser) = read(again)?;
+    }
     let (boolean, number) = (top.boolean, top.number);
-    let rust = as_asked(numbers, top)?;
-    (parser.at == tokens.len()).then_some(Translated {
-        rust,
+    Some(Translated {
+        rust: as_asked(numbers, ty, top)?,
         boolean,
         number,
         references: parser.references,
     })
 }
 
-/// `node` as the number `numbers` asks for, or nothing where it is none.
-fn as_asked(numbers: Numbers, node: Node) -> Option<String> {
-    Some(match (numbers, node.number) {
+/// What `reference` holds as a value of the Rust type `ty`, or nothing
+/// where it is none.
+pub(crate) fn handed(reference: Reference, ty: &str) -> Option<String> {
+    as_asked(Numbers::of(Some(ty)), Some(ty), reading(reference))
+}
+
+/// `node` as a value of `ty`, or as the number `numbers` asks for, or
+/// nothing where it is none.
+fn as_asked(numbers: Numbers, ty: Option<&str>, node: Node) -> Option<String> {
+    if let Some(ty) = ty {
+        let single = |number| !matches!(number, Number::Unknown | Number::Several);
+        let asked = single(number_of(ty));
+        match &node.read {
+            Some((read, held)) if held == ty => return Some(read.clone()),
+            // a `Wheel` is no `Big`, and one of a thing is no list of them
+            Some((_, held)) if !asked || !single(number_of(held)) => return None,
+            _ => {}
+        }
+        // a number is no `String`, `bool` or list of numbers, and none of
+        // those is a number
+        if single(node.number) && !asked || (node.boolean || node.text) && asked {
+            return None;
+        }
+    }
+    let literal = node.rust.parse::<f64>().is_ok();
+    let rust = match (numbers, node.number) {
         // nothing a single number can be read out of
         (Numbers::Reals | Numbers::Integers | Numbers::Naturals, Number::Several) => return None,
         // what a `Real` is asked for and an integer gives is that real
@@ -207,7 +294,13 @@ fn as_asked(numbers: Numbers, node: Node) -> Option<String> {
         (Numbers::Integers, Number::Natural) => format!("{} as i64", wrap(&node)),
         (Numbers::Naturals, Number::Whole) => return None,
         _ => node.rust,
-    })
+    };
+    match ty.filter(|ty| narrow(ty) && !literal) {
+        None => Some(rust),
+        Some("f32") => Some(format!("({rust}) as f32")),
+        // a whole number worked out may be past what a narrow one holds
+        Some(_) => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +334,8 @@ enum Token {
     RParen,
     Comma,
     Dot,
+    /// `::`, which says whose a name is.
+    Scope,
     Question,
     /// `[km/h]`, as written with its spaces taken out.
     Unit(String),
@@ -356,6 +451,7 @@ fn lex(text: &str) -> Option<Vec<Token>> {
             ('=', Some('=')) => (Token::EqEq, 2),
             ('=', _) => (Token::Eq, 1),
             ('!', Some('=')) => (Token::Ne, 2),
+            (':', Some(':')) => (Token::Scope, 2),
             ('<', _) => (Token::Lt, 1),
             ('>', _) => (Token::Gt, 1),
             ('+', _) => (Token::Plus, 1),
@@ -390,6 +486,39 @@ struct Node {
     text: bool,
     /// What kind of number it is, where that is known.
     number: Number,
+    /// What it reads, as whoever holds it spells it, and the Rust type of
+    /// that, where it is nothing but a reading.
+    read: Option<(String, String)>,
+}
+
+impl Node {
+    /// A subexpression nothing is known of but how Rust spells it.
+    fn new(rust: String, atomic: bool) -> Node {
+        Node {
+            rust,
+            atomic,
+            boolean: false,
+            text: false,
+            number: Number::Unknown,
+            read: None,
+        }
+    }
+
+    /// One that comes to a boolean.
+    fn boolean(rust: String, atomic: bool) -> Node {
+        Node {
+            boolean: true,
+            ..Node::new(rust, atomic)
+        }
+    }
+
+    /// One that comes to a number.
+    fn number(rust: String, atomic: bool, number: Number) -> Node {
+        Node {
+            number,
+            ..Node::new(rust, atomic)
+        }
+    }
 }
 
 /// The kind of number an operand is, so that the two sides of an
@@ -415,8 +544,12 @@ pub(crate) enum Number {
 
 /// A whole number, written or held, as the real number it is.
 fn real(node: &mut Node) {
-    if node.number == Number::Written && node.atomic {
-        node.rust = format!("{}.0", node.rust);
+    let spelled = node.rust.trim_end_matches(')').len();
+    let digits = node.rust[..spelled].trim_start_matches(['(', '-']);
+    let literal = digits.chars().all(|ch| ch.is_ascii_digit());
+    if node.number == Number::Written && literal {
+        // `40`, `-40`, `(-40)`: the point goes after the digits
+        node.rust.insert_str(spelled, ".0");
     } else if node.number == Number::Written {
         // `1 + 2`, every number in it a literal
         node.rust = format!("f64::from({})", node.rust);
@@ -490,17 +623,47 @@ fn wrap(node: &Node) -> String {
     }
 }
 
+/// A reading of `reached`: a number too narrow for a formula widened, and
+/// what it is known to be noted.
+fn reading(reached: Reference) -> Node {
+    let Reference { rust, ty, .. } = reached;
+    let Some(ty) = ty else {
+        return Node::new(rust, true);
+    };
+    Node {
+        boolean: ty == "bool",
+        text: ty == "String",
+        read: Some((rust.clone(), ty.clone())),
+        ..Node::number(widened(rust, &ty), true, number_of(&ty))
+    }
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     numbers: Numbers,
     units: &'a HashMap<String, f64>,
     references: Vec<String>,
+    /// Every reference read, as Rust spells it.
+    reads: Vec<String>,
+    /// Those of them that are taken by being read.
+    taken: Vec<(String, Clonable)>,
+    /// What is to be cloned where it would be taken.
+    cloned: Vec<String>,
     resolve: &'a dyn Fn(&str) -> Option<Reference>,
     resolve_call: &'a dyn Fn(&str) -> Option<Callee>,
 }
 
 impl Parser<'_> {
+    /// The name that comes next, where one does.
+    fn name(&mut self) -> Option<String> {
+        let Some(Token::Name(name)) = self.tokens.get(self.at) else {
+            return None;
+        };
+        self.at += 1;
+        Some(name.clone())
+    }
+
     fn eat(&mut self, token: &Token) -> bool {
         if self.tokens.get(self.at) == Some(token) {
             self.at += 1;
@@ -566,15 +729,7 @@ impl Parser<'_> {
         self.numbers = Numbers::of(asked.ty.as_deref());
         let argument = self.expression();
         let inside = std::mem::replace(&mut self.numbers, outside);
-        let argument = argument?;
-        // a number is no `String`, `bool` or list of numbers
-        if asked.ty.is_some()
-            && inside == Numbers::Written
-            && !matches!(argument.number, Number::Unknown | Number::Several)
-        {
-            return None;
-        }
-        as_asked(inside, argument)
+        as_asked(inside, asked.ty.as_deref(), argument?)
     }
 
     /// Precedence low to high, after KerML: implies, or, xor, and,
@@ -590,13 +745,7 @@ impl Parser<'_> {
         // (a, b and c all false). Spelled out: `a implies b` is `!a || b`.
         while self.eat(&Token::Implies) {
             let rhs = self.or_expression()?;
-            lhs = Node {
-                rust: format!("!{} || {}", wrap(&lhs), wrap(&rhs)),
-                atomic: false,
-                boolean: true,
-                text: false,
-                number: Number::Unknown,
-            };
+            lhs = Node::boolean(format!("!{} || {}", wrap(&lhs), wrap(&rhs)), false);
         }
         Some(lhs)
     }
@@ -685,21 +834,10 @@ impl Parser<'_> {
             Err(_) => rhs.rust,
         };
         // and the base is a real number too, whatever holds it
-        let mut real = Node {
-            rust: String::new(),
-            atomic: true,
-            boolean: false,
-            text: false,
-            number: Number::Real,
-        };
+        let mut real = Node::number(String::new(), true, Number::Real);
         agreed(&mut real, &mut lhs);
-        Some(Node {
-            rust: format!("f64::powf({}, {exponent})", lhs.rust),
-            atomic: true,
-            boolean: false,
-            text: false,
-            number: Number::Real,
-        })
+        let rust = format!("f64::powf({}, {exponent})", lhs.rust);
+        Some(Node::number(rust, true, Number::Real))
     }
 
     fn binary(
@@ -716,6 +854,12 @@ impl Parser<'_> {
                     // text and a number have no sum: `"a" + 1` is no
                     // Rust, whatever the model meant by it
                     if spelled.trim() == "+" && lhs.text != rhs.text {
+                        return None;
+                    }
+                    // nor does anything but a number work as one
+                    if !boolean && (lhs.boolean || rhs.boolean)
+                        || !boolean && spelled.trim() != "+" && (lhs.text || rhs.text)
+                    {
                         return None;
                     }
                     // nor has a list or an `Option` with anything, though
@@ -764,6 +908,7 @@ impl Parser<'_> {
                         boolean,
                         text: lhs.text && rhs.text,
                         number: if boolean { Number::Unknown } else { number },
+                        read: None,
                     };
                     continue 'joining;
                 }
@@ -782,23 +927,11 @@ impl Parser<'_> {
                 Number::Written if self.numbers == Numbers::Naturals => Number::Whole,
                 number => number,
             };
-            return Some(Node {
-                rust: format!("-{}", wrap(&operand)),
-                atomic: false,
-                boolean: false,
-                text: false,
-                number,
-            });
+            return Some(Node::number(format!("-{}", wrap(&operand)), false, number));
         }
         if self.eat(&Token::Not) {
             let operand = self.unary()?;
-            return Some(Node {
-                rust: format!("!{}", wrap(&operand)),
-                atomic: false,
-                boolean: true,
-                text: false,
-                number: Number::Unknown,
-            });
+            return Some(Node::boolean(format!("!{}", wrap(&operand)), false));
         }
         let operand = self.primary()?;
         self.measured(operand)
@@ -809,7 +942,7 @@ impl Parser<'_> {
     /// `2500 [g]` is written `2.5`; anything else is multiplied in the
     /// generated code, and by nothing at all where the unit is one the
     /// SI counts in already.
-    fn measured(&mut self, operand: Node) -> Option<Node> {
+    fn measured(&mut self, mut operand: Node) -> Option<Node> {
         let Some(Token::Unit(unit)) = self.tokens.get(self.at) else {
             return Some(operand);
         };
@@ -829,137 +962,95 @@ impl Parser<'_> {
             let product = format!("{:.14e}", number * factor)
                 .parse::<f64>()
                 .expect("a number Rust wrote reads back");
-            return Some(Node {
-                rust: crate::generate::real_literal(product),
-                atomic: true,
-                boolean: false,
-                text: false,
-                number: Number::Real,
-            });
+            let product = crate::generate::real_literal(product);
+            return Some(Node::number(product, true, Number::Real));
         }
         if factor == 1.0 {
             return Some(operand);
         }
-        Some(Node {
-            rust: format!(
-                "{} * {}",
-                wrap(&operand),
-                crate::generate::real_literal(factor)
-            ),
-            atomic: false,
-            boolean: false,
-            text: false,
-            number: Number::Unknown,
-        })
+        match operand.number {
+            Number::Several => return None,
+            Number::Unknown | Number::Real => {}
+            // a whole number of kilometres is a real number of metres
+            _ => real(&mut operand),
+        }
+        let factor = crate::generate::real_literal(factor);
+        let rust = format!("{} * {factor}", wrap(&operand));
+        Some(Node::number(rust, false, Number::Real))
     }
 
     fn primary(&mut self) -> Option<Node> {
         let token = self.tokens.get(self.at)?.clone();
         self.at += 1;
         match token {
-            Token::Num(text) if self.numbers == Numbers::Integers => Some(Node {
-                rust: text.parse::<i64>().ok()?.to_string(),
-                atomic: true,
-                boolean: false,
-                text: false,
-                number: Number::Written,
-            }),
-            Token::Num(text) if self.numbers == Numbers::Naturals => Some(Node {
-                rust: text.parse::<u64>().ok()?.to_string(),
-                atomic: true,
-                boolean: false,
-                text: false,
-                number: Number::Written,
-            }),
-            Token::Num(text) => Some(Node {
-                number: if self.numbers == Numbers::Reals || text.contains(['.', 'e', 'E']) {
-                    Number::Real
-                } else {
-                    Number::Written
-                },
-                rust: match self.numbers == Numbers::Reals && !text.contains(['.', 'e', 'E']) {
-                    true => format!("{text}.0"),
-                    false => text,
-                },
-                atomic: true,
-                boolean: false,
-                text: false,
+            Token::Num(text) if self.numbers == Numbers::Integers => {
+                let whole = text.parse::<i64>().ok()?;
+                Some(Node::number(whole.to_string(), true, Number::Written))
+            }
+            Token::Num(text) if self.numbers == Numbers::Naturals => {
+                let whole = text.parse::<u64>().ok()?;
+                Some(Node::number(whole.to_string(), true, Number::Written))
+            }
+            Token::Num(text) => Some(match text.contains(['.', 'e', 'E']) {
+                true => Node::number(text, true, Number::Real),
+                false if self.numbers == Numbers::Reals => {
+                    Node::number(format!("{text}.0"), true, Number::Real)
+                }
+                false => Node::number(text, true, Number::Written),
             }),
             Token::Str(text) => Some(Node {
-                rust: format!("{text}.to_string()"),
-                atomic: true,
-                boolean: false,
                 text: true,
-                number: Number::Unknown,
+                ..Node::new(format!("{text}.to_string()"), true)
             }),
-            Token::True => Some(Node {
-                rust: "true".to_string(),
-                atomic: true,
-                boolean: true,
-                text: false,
-                number: Number::Unknown,
-            }),
-            Token::False => Some(Node {
-                rust: "false".to_string(),
-                atomic: true,
-                boolean: true,
-                text: false,
-                number: Number::Unknown,
-            }),
-            // a call, where the name is one the caller can spell as a
-            // function -- an abstract definition became a trait, and a
-            // trait method is not callable out of nowhere
-            Token::Name(leading) if self.tokens.get(self.at) == Some(&Token::LParen) => {
-                let callee = (self.resolve_call)(&leading)?;
-                self.at += 1;
-                let arguments = self.arguments(&callee)?;
-                let rust = format!("{}({})", callee.function, arguments.join(", "));
-                let returns = callee.returns.as_deref().unwrap_or_default();
-                let reached = Reference::typed(rust, returns);
-                Some(Node {
-                    rust: reached.rust,
-                    atomic: true,
-                    boolean: returns == "bool",
-                    text: reached.text,
-                    number: reached.number,
-                })
-            }
-            Token::Name(leading) => {
+            Token::True => Some(Node::boolean("true".to_string(), true)),
+            Token::False => Some(Node::boolean("false".to_string(), true)),
+            Token::Name(mut leading) => {
+                // `Trip::n` is a name with whose it is in front
+                while self.eat(&Token::Scope) {
+                    leading = format!("{leading}::{}", self.name()?);
+                }
+                // a call, where the name is one the caller can spell as a
+                // function -- an abstract definition became a trait, and a
+                // trait method is not callable out of nowhere
+                if self.eat(&Token::LParen) {
+                    let callee = (self.resolve_call)(&leading)?;
+                    let arguments = self.arguments(&callee)?;
+                    let rust = format!("{}({})", callee.function, arguments.join(", "));
+                    let ty = callee.returns;
+                    return Some(reading(Reference { ty, ..rust.into() }));
+                }
                 let mut chain = leading.clone();
                 while self.eat(&Token::Dot) {
-                    let Some(Token::Name(segment)) = self.tokens.get(self.at).cloned() else {
-                        return None;
-                    };
-                    self.at += 1;
-                    chain = format!("{chain}.{segment}");
+                    chain = format!("{chain}.{}", self.name()?);
                 }
-                let reached = (self.resolve)(&chain)?;
+                let mut reached = (self.resolve)(&chain)?;
                 if !self.references.contains(&leading) {
                     self.references.push(leading);
                 }
-                // a `String` read out of a field is moved by `+` and
-                // compared by `==` only as a value of its own
-                let rust = if reached.text {
-                    format!("{}.clone()", reached.rust)
-                } else {
-                    reached.rust
+                self.reads.push(reached.rust.clone());
+                let clone = match reached.held {
+                    // a `String` read out of a field is moved by `+` and
+                    // compared by `==` only as a value of its own
+                    Held::Copied => reached.ty.as_deref() == Some("String"),
+                    Held::Lent(Clonable(false)) => return None,
+                    Held::Lent(Clonable(true)) => true,
+                    Held::Owned(clonable) => {
+                        self.taken.push((reached.rust.clone(), clonable));
+                        self.cloned.contains(&reached.rust)
+                    }
                 };
-                Some(Node {
-                    rust,
-                    atomic: true,
-                    boolean: false,
-                    text: reached.text,
-                    number: reached.number,
-                })
+                if clone {
+                    reached.rust = format!("{}.clone()", reached.rust);
+                }
+                Some(reading(reached))
             }
             Token::LParen => {
                 let inner = self.expression()?;
                 self.eat(&Token::RParen).then_some(Node {
-                    rust: format!("({})", inner.rust),
+                    rust: wrap(&inner),
                     atomic: true,
-                    boolean: inner.boolean,
-                    text: false,
-                    number: inner.number,
+                    read: None,
+                    ..inner
                 })
             }
             // `if c ? a else b` -- braces keep it one Rust expression
@@ -974,7 +1065,9 @@ impl Parser<'_> {
                 }
                 let mut otherwise = self.expression()?;
                 // one value either way, so one kind of number
-                if (then.number == Number::Several) != (otherwise.number == Number::Several) {
+                if (then.number == Number::Several) != (otherwise.number == Number::Several)
+                    || then.text != otherwise.text
+                {
                     return None;
                 }
                 let number = agreed(&mut then, &mut otherwise);
@@ -985,8 +1078,9 @@ impl Parser<'_> {
                     ),
                     atomic: false,
                     boolean: then.boolean,
-                    text: false,
+                    text: then.text,
                     number,
+                    read: None,
                 })
             }
             _ => None,
@@ -996,7 +1090,16 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{led_by, translate, translate_as, Callee, Numbers, Parameter};
+    use super::{led_by, translate_as, Callee, Numbers, Parameter, Reference, Translated};
+
+    fn translate(
+        text: &str,
+        resolve: &dyn Fn(&str) -> Option<Reference>,
+        resolve_call: &dyn Fn(&str) -> Option<Callee>,
+    ) -> Option<Translated> {
+        let units = std::collections::HashMap::new();
+        translate_as(text, Numbers::Written, &units, resolve, resolve_call)
+    }
 
     /// Every name resolves to itself, and every call to a lowercase
     /// function of two parameters -- enough to exercise the shapes.
@@ -1202,16 +1305,8 @@ mod tests {
                 &std::collections::HashMap::new(),
                 &|chain| {
                     // the only names these expressions use
-                    let number = if chain == "count" {
-                        super::Number::Whole
-                    } else {
-                        super::Number::Real
-                    };
-                    Some(super::Reference {
-                        rust: chain.to_string(),
-                        text: false,
-                        number,
-                    })
+                    let ty = if chain == "count" { "i64" } else { "f64" };
+                    Some(Reference::typed(chain.to_string(), ty))
                 },
                 &|_| None,
             )

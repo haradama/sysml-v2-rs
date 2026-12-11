@@ -98,6 +98,7 @@ impl<'a> Generator<'a> {
             plans: HashMap::new(),
             fields: HashMap::new(),
             open: RefCell::new(Vec::new()),
+            comes_to: RefCell::new(HashMap::new()),
         };
         generator.settle_references();
         generator.break_cycles();
@@ -288,9 +289,14 @@ impl<'a> Generator<'a> {
         if self.plans.contains_key(&def) || !visiting.insert(def) {
             return;
         }
-        let def_name = type_ident(self.model.name(def).expect("collected named"));
         let mut plan = Plan::default();
-        let mut taken: HashSet<String> = HashSet::new();
+        // a parameter called what a type of the file is called would stand
+        // for that type wherever the struct names it
+        let mut taken: HashSet<String> = self
+            .order
+            .iter()
+            .filter_map(|&it| Some(type_ident(self.model.name(it)?)))
+            .collect();
 
         // the struct's own API ports come first
         let mut at = 0;
@@ -302,12 +308,11 @@ impl<'a> Generator<'a> {
                 continue;
             };
             let mut parameter = type_ident(&camel(&port.name));
-            if parameter == def_name || !taken.insert(parameter.clone()) {
+            while !taken.insert(parameter.clone()) {
                 parameter = format!("P{at}");
-                taken.insert(parameter.clone());
+                at += 1;
             }
             plan.params.push((parameter, port.trait_path));
-            at += 1;
         }
 
         // then whatever the composed generic parts need, renamed after
@@ -494,7 +499,7 @@ impl<'a> Generator<'a> {
     }
     /// Whether the type of `field` says it already has `trait_name`.
     /// Only a bound type is asked: what this generator wrote, it knows.
-    fn field_type_claims(&self, field: &Field, trait_name: &str) -> bool {
+    pub(crate) fn field_type_claims(&self, field: &Field, trait_name: &str) -> bool {
         held_type(self.model, field.usage)
             .and_then(|ty| binding(self.model, ty))
             .is_some_and(|bound| binding::claims(&bound, trait_name))

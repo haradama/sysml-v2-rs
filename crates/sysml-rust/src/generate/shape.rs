@@ -81,25 +81,13 @@ impl<'a> Generator<'a> {
     pub(crate) fn through_fields(&self, fields: &[Field], chain: &str) -> Option<expr::Reference> {
         let mut names = chain.split('.');
         let first = names.next()?;
-        let mut field = fields.iter().find(|field| field.name == first)?.clone();
-        let mut rust = format!("self.{}", field.spelled);
-        for name in names {
-            let FieldType::Generated(def) = field.ty else {
-                return None;
-            };
-            if field.container != Container::One {
-                return None;
-            }
-            field = self.fields(def)?.into_iter().find(|it| it.name == name)?;
-            rust = format!("{rust}.{}", field.spelled);
-        }
-        if field.container != Container::One {
-            return None;
-        }
-        Some(match field.ty {
-            FieldType::Scalar(ty) => expr::Reference::typed(rust, ty),
-            _ => rust.into(),
-        })
+        let field = fields.iter().find(|field| field.name == first)?;
+        let rust = format!("self.{}", field.spelled);
+        let reached = self.along(field.clone(), rust, names, true)?;
+        // what ends on an `Option` or a list is no value to work with
+        let several = ["Option<", "Vec<", "["];
+        let ty = reached.ty.as_deref()?;
+        (!several.iter().any(|it| ty.starts_with(it))).then_some(reached)
     }
     pub(crate) fn fields(&self, def: ElementId) -> Option<Vec<Field>> {
         match self.fields.get(&def) {
@@ -325,7 +313,7 @@ impl<'a> Generator<'a> {
     }
     /// The fields of a struct as it declares them, each under the name it
     /// has there.
-    fn spelled_fields(&self, def: ElementId) -> Vec<Field> {
+    pub(crate) fn spelled_fields(&self, def: ElementId) -> Vec<Field> {
         let ports: Vec<Port> = self
             .members(def)
             .into_iter()
@@ -411,7 +399,7 @@ impl<'a> Generator<'a> {
     }
     /// What the members of `def` and of every general it reaches redefine:
     /// what is redefined is not inherited, however many ways lead to it.
-    fn replaced(
+    pub(crate) fn replaced(
         &self,
         def: ElementId,
         generals: &dyn Fn(ElementId) -> Vec<ElementId>,
@@ -644,7 +632,12 @@ impl<'a> Generator<'a> {
         )
     }
     /// One attribute or composed part as a field, if it has a Rust type.
-    fn field(&self, def: ElementId, level: ElementId, usage: ElementId) -> Option<Field> {
+    pub(crate) fn field(
+        &self,
+        def: ElementId,
+        level: ElementId,
+        usage: ElementId,
+    ) -> Option<Field> {
         // An end name resolution reified stands for what a connector
         // reaches, not for anything the source declared. It carries no
         // name of its own -- what it reaches lends it one -- so what
@@ -779,6 +772,7 @@ impl<'a> Generator<'a> {
                 other => notes.push(format!("`{child_name}` -- {} not generated", other.name())),
             }
         }
+        notes.extend(self.joins(def));
         // Every member of the struct is spelled once here, in the order
         // they are written, so that three model names arriving at one
         // Rust name become three fields rather than one declared thrice.
@@ -1000,6 +994,29 @@ impl<'a> Generator<'a> {
             writeln!(out, "}}").unwrap();
         }
         Ok(())
+    }
+    /// What joins the members of a definition to one another -- a
+    /// connection, a binding, a flow, an allocation -- which a struct of
+    /// them says nothing of.
+    fn joins(&self, def: ElementId) -> Vec<String> {
+        let model = self.model;
+        let mut notes = Vec::new();
+        for member in self.made_of(def) {
+            let kind = model.kind(member);
+            if !kind.is_a(ElementKind::ConnectorAsUsage) || model.flag(member, "isImplied") {
+                continue;
+            }
+            let called = model.name(member).map(|name| format!("`{name}` "));
+            let ends = crate::plan::joined(model, member)
+                .map(|(from, to)| format!("from `{from}` to `{to}` "));
+            notes.push(on_one_line(&format!(
+                "{}{}-- {} not generated",
+                called.unwrap_or_default(),
+                ends.unwrap_or_default(),
+                kind.name()
+            )));
+        }
+        notes
     }
     fn rust_type(&self, plan: &Plan, field: &Field) -> String {
         let mut base = match &field.ty {

@@ -1206,7 +1206,7 @@ fn calculations_note_what_they_cannot_type() {
         "package S {\n\
          \tprivate import Api::*;\n\
          \tprivate import ScalarValues::*;\n\
-         \tcalc def Mixed { in a : Real; in b : Integer; a * b }\n\
+         \tcalc def Mixed { in a : Real; in b : Boolean; a * b }\n\
          \tcalc def Loose { in a : Real; }\n\
          \tcalc def Untyped { in a : Unbound; a }\n\
          \tcalc def Opaque { return r : Unbound; }\n\
@@ -1221,7 +1221,7 @@ fn calculations_note_what_they_cannot_type() {
          }\n",
     )
     .unwrap();
-    // mixed-type arithmetic and a missing formula both leave the type open
+    // arithmetic over what is no number and a missing formula both leave the type open
     assert!(rust.contains(
         "// not generated: calc def `Mixed` -- its result type is neither declared nor inferable"
     ));
@@ -3251,4 +3251,116 @@ fn a_long_chain_of_generals_is_read_once() {
         "{:?}",
         begun.elapsed()
     );
+}
+
+/// `sysml import-rust` writes the path of `fn r#do` as `do`, which no
+/// call can be spelled by; and a port called `logger` made the generic
+/// parameter `Logger`, which a field of the file's own type `Logger` was
+/// then declared with.
+#[test]
+fn what_a_port_is_bound_to_is_spelled_clear_of_rust_and_of_the_file() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import Api::*;\n\
+         \taction def Run { @code { :>> writtenIn = \"rust\"; :>> path = \"fake::Store::do\"; :>> takesSelf = \"&self\"; :>> isFallible = false; } }\n\
+         \tpart def Logger;\n\
+         \tpart def P1;\n\
+         \tpart def Node {\n\
+         \t\tport store : Store;\n\
+         \t\tport logger : Metrics;\n\
+         \t\tpart kept : Logger;\n\
+         \t\tpart one : P1;\n\
+         \t\tperform action run : Run;\n\
+         \t}\n\
+         }\n",
+    )
+    .unwrap();
+    assert!(rust.contains("self.store.r#do()"), "{rust}");
+    assert!(rust.contains("pub kept: Logger,"), "{rust}");
+    assert!(!rust.contains("Logger: fake"), "{rust}");
+    compiles(&format!(
+        "mod fake {{ pub trait Store {{ fn r#do(&self); }} pub trait Metrics {{}} }}\n{}",
+        rust.replace("#![allow", "#[allow")
+    ));
+}
+
+/// What an `accept` listens through is said to be left out, whatever it
+/// is written as.
+#[test]
+fn an_accept_through_a_literal_is_said_like_any_other() {
+    use sysml_model::{ElementKind, Value};
+    let mut ws = sysml_semantics::Workspace::new();
+    let file = ws.add_file(
+        "system.sysml",
+        "package S {\n\
+         \titem def Ev;\n\
+         \tstate def M {\n\
+         \t\tentry; then a; state a; state b;\n\
+         \t\ttransition t1 first a accept e : Ev then b;\n\
+         \t}\n\
+         }\n",
+    );
+    ws.resolve_all();
+    let roots = ws.file_roots(file).to_vec();
+    // the notation's own reader keeps nothing of `via 5`; a model read
+    // from elsewhere may hold it
+    let mut model = ws.model().clone();
+    let accept = model
+        .ids()
+        .find(|&it| model.kind(it) == ElementKind::AcceptActionUsage)
+        .unwrap();
+    let parameters = model.owned(accept).iter().copied();
+    let through = parameters
+        .filter(|&it| model.direction(it).is_some())
+        .nth(1)
+        .unwrap();
+    let says = model.create(ElementKind::FeatureValue);
+    let five = model.create(ElementKind::LiteralInteger);
+    model.set(five, "value", Value::Int(5));
+    model.set(says, "value", Value::Ref(five));
+    model.add_owned(through, says);
+    model.add_owned(says, five);
+    let rust = sysml_rust::generate(&model, &roots).unwrap().rust;
+    assert!(
+        rust.contains("what `t1` accepts through -- the event says nothing of where it came from"),
+        "{rust}"
+    );
+}
+
+/// A model that binds its numbers to `u16` works in `u16`.
+#[test]
+fn a_formula_over_one_bound_type_is_worked_out_in_it() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import Api::*;\n\
+         \tprivate import ScalarValues::*;\n\
+         \tattribute def U :> Integer { @code { :>> writtenIn = \"rust\"; :>> path = \"u16\"; :>> capabilities = \"Debug, Clone, PartialEq\"; } }\n\
+         \tattribute def F :> Real { @code { :>> writtenIn = \"rust\"; :>> path = \"f32\"; :>> capabilities = \"Debug, Clone, PartialEq\"; } }\n\
+         \tattribute def I :> Integer { @code { :>> writtenIn = \"rust\"; :>> path = \"isize\"; } }\n\
+         \tattribute def N :> Integer { @code { :>> writtenIn = \"rust\"; :>> path = \"usize\"; } }\n\
+         \tcalc def Since { in a : U; in b : U; a - b }\n\
+         \tcalc def Until { in a : U; in b : U; return : U = Since(a, b) + a; }\n\
+         \tcalc def Half { in a : F; in b : F; (a + b) / 2 }\n\
+         \tcalc def Apart { in a : U; in b : U; a / b }\n\
+         \tcalc def Mixed { in a : U; in b : F; in c : Integer; return : Real = a + b + c; }\n\
+         \tcalc def Sized { in a : I; in b : N; return : Integer = a + b; }\n\
+         \tcalc def Less { in a : F; in b : Real; return : F = a + b; }\n\
+         \tcalc def Narrow { in a : U; in b : Integer; return : U = a + b; }\n\
+         \tconstraint def More { in a : U; in b : U; a > b }\n\
+         }\n",
+    )
+    .unwrap();
+    for signature in [
+        "pub fn since(a: u16, b: u16) -> u16 {\n    a - b\n}",
+        "pub fn until(a: u16, b: u16) -> u16 {\n    since(a, b) + a\n}",
+        "pub fn half(a: f32, b: f32) -> f32 {\n    (a + b) / 2.0\n}",
+        "pub fn apart(a: u16, b: u16) -> f64 {",
+        // a whole number worked out may be past what a `u16` holds
+        "pub fn narrow(a: u16, b: i64) -> u16 {\n    todo!(",
+        "pub fn more(a: u16, b: u16) -> bool {",
+    ] {
+        assert!(rust.contains(signature), "{signature}\n{rust}");
+    }
+    assert_eq!(rust.matches("todo!(").count(), 1, "{rust}");
+    compiles(&rust);
 }

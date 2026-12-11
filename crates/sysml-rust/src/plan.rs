@@ -171,7 +171,8 @@ pub struct Definition {
     /// pretend to have done it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
-    /// The behaviours it carries out, which is what makes a definition
+    /// The behaviours it carries out -- the actions it performs, the
+    /// states it exhibits, the calculations it makes -- which is what makes a definition
     /// something that *does* anything: a part that performs an action
     /// is written, in a language with methods, as a method.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -353,9 +354,11 @@ pub struct Transition {
     /// model's: nothing in the model refers to it by it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unnamed: bool,
-    /// The state it leaves.
+    /// The state it leaves. One inside another is written as the path to
+    /// it, `on.idle`, and is none of the definition's own
+    /// [`states`](Definition::states).
     pub from: String,
-    /// The state it arrives in.
+    /// The state it arrives in, written the same way.
     pub to: String,
     /// What it waits for, where it waits for something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -510,7 +513,8 @@ pub struct Connection {
     /// to b;` names nothing, and the joining is the point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// What kind of connection it is, qualified, where the model says.
+    /// What kind of connection it is, qualified, where the model says --
+    /// `Links::SelfLink` for a binding, whose two sides are one thing.
     #[serde(rename = "of", default, skip_serializing_if = "Option::is_none")]
     pub connected_by: Option<String>,
     /// The two sides, as dotted paths from the definition.
@@ -593,9 +597,11 @@ pub fn of(ws: &mut Workspace, roots: &[ElementId]) -> Plan {
 /// reaches for it.
 fn declared_by_a_package(ws: &Workspace, id: ElementId) -> bool {
     let model = ws.model();
-    if !is_feature_kind(model.kind(id)) {
-        return false;
-    }
+    is_feature_kind(model.kind(id)) && packaged(model, id)
+}
+
+/// Whether a package owns an element.
+fn packaged(model: &sysml_model::Model, id: ElementId) -> bool {
     model
         .owner(id)
         .is_some_and(|owner| model.kind(owner).is_a(ElementKind::Package))
@@ -659,6 +665,13 @@ fn shape_of(ws: &mut Workspace, id: ElementId) -> Option<&'static str> {
         //
         // Asked after the SysML kinds, not instead: a `part def` is a
         // `Structure` too and has more to say for itself.
+        // what a package does or asks on its own behalf, with no
+        // definition to say it: `action main { ... }`
+        ElementKind::ActionUsage if packaged(model, id) => "behaviour",
+        ElementKind::StateUsage if packaged(model, id) => "state machine",
+        ElementKind::CalculationUsage | ElementKind::ConstraintUsage if packaged(model, id) => {
+            "function"
+        }
         kind if kind.is_a(ElementKind::Function) => "function",
         kind if kind.is_a(ElementKind::Behavior) => "behaviour",
         kind if kind.is_a(ElementKind::DataType) && under && bare => "value",
@@ -678,7 +691,8 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
     let block = block(
         ws,
         id,
-        ws.model().kind(id).is_a(ElementKind::ActionDefinition),
+        ws.model().kind(id).is_a(ElementKind::ActionDefinition)
+            || ws.model().kind(id) == ElementKind::ActionUsage,
     );
     let says_nothing_by_being_abstract = matches!(shape, "enumeration" | "variation");
     Definition {
@@ -765,9 +779,13 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
                 .iter()
                 .copied()
                 .filter(|&child| {
-                    ws.model().kind(child) == ElementKind::PerformActionUsage
-                        && (ws.model().name(child).is_some()
-                            || sysml_model::redefined(ws.model(), child).is_some())
+                    matches!(
+                        ws.model().kind(child),
+                        ElementKind::PerformActionUsage
+                            | ElementKind::ExhibitStateUsage
+                            | ElementKind::CalculationUsage
+                    ) && (ws.model().name(child).is_some()
+                        || sysml_model::redefined(ws.model(), child).is_some())
                 })
                 .collect();
             mine.into_iter().map(|child| performed(ws, child)).collect()
@@ -780,8 +798,10 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
                 .iter()
                 .copied()
                 .filter(|&child| {
-                    ws.model().kind(child).is_a(ElementKind::ConnectionUsage)
-                        && !ws.model().kind(child).is_a(ElementKind::FlowUsage)
+                    let kind = ws.model().kind(child);
+                    (kind.is_a(ElementKind::ConnectionUsage)
+                        || kind.is_a(ElementKind::BindingConnectorAsUsage))
+                        && !kind.is_a(ElementKind::FlowUsage)
                 })
                 .collect();
             mine.into_iter()
@@ -898,11 +918,11 @@ fn feature(ws: &mut Workspace, child: ElementId) -> Feature {
     }
 }
 
-/// The declared multiplicity, as two numbers. Everything is one of
+/// The multiplicity, its own or that of what it redefines, as two numbers. Everything is one of
 /// itself unless the model says otherwise.
 fn bounds(ws: &Workspace, usage: ElementId) -> (i64, Option<i64>) {
     use sysml_model::Bound;
-    let Some(declared) = sysml_model::declared_multiplicity(ws.model(), usage) else {
+    let Some(declared) = crate::generate::stated_multiplicity(ws.model(), usage) else {
         return (1, Some(1));
     };
     // A bound written as anything but a literal -- `[n]`, naming a
@@ -994,7 +1014,8 @@ fn redefines(ws: &mut Workspace, usage: ElementId) -> Option<String> {
     Some(owner.map_or(name.clone(), |owner| format!("{owner}::{name}")))
 }
 
-/// What the model itself declares a definition specializes.
+/// What the model itself declares a definition specializes, or a usage
+/// standing in for one is typed by.
 ///
 /// [`Workspace::supertypes`] walks the whole way up and includes what
 /// the library implies: the right answer to "what kind of thing is
@@ -1007,8 +1028,11 @@ fn declared_parents(ws: &mut Workspace, id: ElementId) -> Vec<String> {
         .iter()
         .copied()
         .filter(|&child| !model.flag(child, "isImplied"))
-        .filter(|&child| model.kind(child) == ElementKind::Subclassification)
-        .filter_map(|child| model.maybe(child, "superclassifier")?.as_id())
+        .filter_map(|child| match model.kind(child) {
+            ElementKind::Subclassification => model.maybe(child, "superclassifier")?.as_id(),
+            ElementKind::FeatureTyping => model.maybe(child, "type")?.as_id(),
+            _ => None,
+        })
         .collect();
     written
         .into_iter()
@@ -1224,6 +1248,10 @@ fn transition(
     };
     let on = accept.and_then(|accept| trigger(ws, accept));
     let model = ws.model();
+    // where the machine starts is its `initial`
+    if crate::generate::entered_by(model, usage).is_some() {
+        return None;
+    }
     let guard = match model.get(usage, "guardExpression") {
         Some(Value::RefList(guards)) => guards
             .first()
@@ -1235,12 +1263,22 @@ fn transition(
     Some(Transition {
         unnamed: named.is_none(),
         name: named.unwrap_or_default(),
-        from: model.name(from)?.to_string(),
-        to: model.name(to)?.to_string(),
+        from: state_path(model, from)?,
+        to: state_path(model, to)?,
         on,
         guard,
         effect,
     })
+}
+
+/// A state by its name, behind the names of the states it is inside.
+fn state_path(model: &sysml_model::Model, state: ElementId) -> Option<String> {
+    let name = model.effective_name(state)?.to_string();
+    let within = model
+        .owner(state)
+        .filter(|&owner| model.kind(owner) == ElementKind::StateUsage && !packaged(model, owner));
+    let outer = within.and_then(|owner| state_path(model, owner));
+    Some(outer.map_or(name.clone(), |outer| format!("{outer}.{name}")))
 }
 
 /// What an `accept` waits for: what its payload parameter is typed by
@@ -1281,10 +1319,8 @@ pub(crate) fn event(
             // the text is the argument's, which a `when` holds behind a
             // reference to it: the outermost thing below that was written
             let written = sysml_model::expression_text(model, invocation).or_else(|| {
-                let below = model.descendants(invocation).into_iter();
-                below
-                    .into_iter()
-                    .find_map(|it| sysml_model::expression_text(model, it))
+                let mut below = model.descendants(invocation).into_iter();
+                below.find_map(|it| sysml_model::expression_text(model, it))
             });
             (kind, written)
         }
@@ -1539,11 +1575,14 @@ fn clause_block(ws: &mut Workspace, clause: ElementId) -> Block {
 fn connection(ws: &mut Workspace, child: ElementId) -> Option<Connection> {
     let of = ws.model().type_of(child);
     let model = ws.model();
+    // `bind a = b` says the two are one, which the library calls this
+    let bound = model.kind(child).is_a(ElementKind::BindingConnectorAsUsage);
+    let bound = bound.then(|| "Links::SelfLink".to_string());
     let ends = joined(model, child)?;
     let name = model.name(child).map(str::to_string);
     Some(Connection {
         name,
-        connected_by: of.map(|it| ws.qualified_name_of(it)),
+        connected_by: of.map(|it| ws.qualified_name_of(it)).or(bound),
         from: ends.0,
         to: ends.1,
         documentation: ws.documentation_of(child),
@@ -1553,7 +1592,7 @@ fn connection(ws: &mut Workspace, child: ElementId) -> Option<Connection> {
 /// The two ends of a connector, as the model names them: the members it
 /// marks as ends, which is not the same as the features it owns --
 /// `connect a.b to c.d` owns two, and neither is found by metaclass.
-fn joined(model: &sysml_model::Model, child: ElementId) -> Option<(String, String)> {
+pub(crate) fn joined(model: &sysml_model::Model, child: ElementId) -> Option<(String, String)> {
     let ends: Vec<String> = model
         .owned(child)
         .iter()

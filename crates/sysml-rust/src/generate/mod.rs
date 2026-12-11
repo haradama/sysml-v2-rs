@@ -47,7 +47,7 @@ use crate::binding;
 /// What every generated struct and enum derives, where its fields let
 /// it. `Default` joins them when the model gave every field a value.
 const DERIVED: [&str; 3] = ["Debug", "Clone", "PartialEq"];
-use crate::expr::{self, translate, translate_as, Numbers, Translated};
+use crate::expr::{self, translate_as, translate_to, Numbers};
 
 /// The Rust a model implies, and what the model left for a person to
 /// write.
@@ -165,14 +165,50 @@ pub fn generate(model: &Model, roots: &[ElementId]) -> Result<Generated, Rustgen
     for (def, why) in &generator.skipped {
         let name = model.name(*def).expect("collected named");
         generator.open(OpenKind::Skipped, name, None, why);
-        writeln!(out, "\n// not generated: `{name}` -- {why}")
+        writeln!(out, "\n// not generated: `{}` -- {why}", on_one_line(name))
             .expect("writing to a String cannot fail");
+    }
+    for &root in roots {
+        for usage in model.descendants(root) {
+            let Some(why) = outside_any_definition(model, usage) else {
+                continue;
+            };
+            let name = model.effective_name(usage).unwrap_or("(unnamed)");
+            generator.open(OpenKind::Skipped, name, None, &why);
+            writeln!(out, "\n// not generated: `{}` -- {why}", on_one_line(name))
+                .expect("writing to a String cannot fail");
+        }
     }
     generator.requirements(roots, &mut out);
     Ok(Generated {
         rust: out,
         open: generator.open.into_inner(),
     })
+}
+
+/// Why a usage is not generated, where it is one a package declares and
+/// not a definition: what is written is types and functions, and it is
+/// neither. Not the requirements, and not what satisfies or verifies one,
+/// which are what the tests are written from.
+fn outside_any_definition(model: &Model, usage: ElementId) -> Option<String> {
+    let kind = model.kind(usage);
+    let loose = model
+        .owner(usage)
+        .is_none_or(|it| matches!(model.kind(it), ElementKind::Namespace) || packages(model, it));
+    let written = matches!(
+        kind,
+        ElementKind::RequirementUsage
+            | ElementKind::SatisfyRequirementUsage
+            | ElementKind::VerificationCaseUsage
+            | ElementKind::MetadataUsage
+    );
+    (loose && kind.is_a(ElementKind::Usage) && !written && !model.flag(usage, "isImplied"))
+        .then(|| format!("{} outside any definition has no Rust shape", kind.name()))
+}
+
+/// Whether an element is a package.
+fn packages(model: &Model, element: ElementId) -> bool {
+    model.kind(element).is_a(ElementKind::Package)
 }
 
 /// How one definition will be generated.
@@ -230,6 +266,10 @@ struct Generator<'a> {
     /// second `&mut` beside the output through every one of these
     /// methods, which says nothing the name of this field does not.
     open: RefCell<Vec<Open>>,
+    /// What each calculation that is called comes to, as far as it has
+    /// been asked -- and nothing for one being found out, which is what
+    /// one that calls itself asks of itself.
+    comes_to: RefCell<HashMap<ElementId, Option<String>>>,
 }
 
 impl Generator<'_> {
@@ -294,6 +334,7 @@ impl Generator<'_> {
 
 mod behavior;
 mod claims;
+mod parameters;
 mod plan;
 mod ports;
 mod shape;
@@ -411,6 +452,8 @@ struct Transition {
     event: String,
     /// The accepted payload: its parameter name and Rust type.
     payload: Option<(String, String)>,
+    /// The parameter itself.
+    accepts: Option<ElementId>,
     /// The guard's SysML text, for the hook's documentation.
     guard: Option<String>,
     effect: bool,
@@ -439,39 +482,64 @@ struct Body {
 
 /// The state a machine starts in. Written `entry; then dark;` -- an
 /// entry action with a succession out of it -- or `first start then
-/// dark;`, out of the `start` every action has, so it is neither the
-/// first state declared nor anything a state says of itself.
+/// dark;`, out of the `start` every action has, or as a transition out of
+/// either, so it is neither the first state declared nor anything a state
+/// says of itself.
 pub(crate) fn initial_state(model: &Model, owned: &[ElementId]) -> Option<ElementId> {
-    owned.iter().copied().find_map(|other| {
-        if !model.kind(other).is_a(ElementKind::SuccessionAsUsage) {
-            return None;
+    let mut owned = owned.iter();
+    owned.find_map(|&other| entered_by(model, other))
+}
+
+/// The state a succession or a transition says its machine starts in. A
+/// transition that waits for something, or may not be taken, says no
+/// such thing.
+pub(crate) fn entered_by(model: &Model, member: ElementId) -> Option<ElementId> {
+    let says =
+        |it: &str| matches!(model.get(member, it), Some(Value::RefList(list)) if !list.is_empty());
+    let relates = match model.kind(member) {
+        ElementKind::TransitionUsage => {
+            let conditions = ["triggerAction", "guardExpression", "effectAction"];
+            if conditions.iter().any(|it| says(it)) {
+                return None;
+            }
+            let mut owned = model.owned(member).iter().copied();
+            owned.find(|&it| model.kind(it).is_a(ElementKind::SuccessionAsUsage))?
         }
-        let ends: Vec<ElementId> = model
-            .owned(other)
-            .iter()
-            .filter(|&&end| crate::connector_end(model, end))
-            .filter_map(|&end| sysml_model::end_reaches(model, end).last().copied())
-            .collect();
-        let (from, to) = (*ends.first()?, *ends.get(1)?);
-        starts(model, from).then_some(to)
-    })
+        kind if kind.is_a(ElementKind::SuccessionAsUsage) => member,
+        _ => return None,
+    };
+    let ends: Vec<ElementId> = model
+        .owned(relates)
+        .iter()
+        .filter(|&&end| crate::connector_end(model, end))
+        .filter_map(|&end| sysml_model::end_reaches(model, end).last().copied())
+        .collect();
+    let (from, to) = (*ends.first()?, *ends.get(1)?);
+    starts(model, from).then_some(to)
 }
 
 /// Whether what leaves `from` says where a machine starts: its `entry`, or
 /// the `start` the library gives a state and every action --
 /// `States::StateAction::start`, `Actions::Action::start`.
 pub(crate) fn starts(model: &Model, from: ElementId) -> bool {
-    let of_the_library = || {
-        let declared_in = model.owner(from)?;
-        let package = model.name(model.owner(declared_in)?)?;
-        matches!(
-            (package, model.name(declared_in)?),
-            ("States", "StateAction") | ("Actions", "Action")
-        )
-        .then_some(())
+    model.member_role(from) == Some(Role::Entry) || of_every_action(model, from, "start")
+}
+
+/// Whether `feature` is the one called `name` the library gives a state and
+/// every action: the `start` it begins with, the `done` it ends at.
+pub(crate) fn of_every_action(model: &Model, feature: ElementId, name: &str) -> bool {
+    let declared_by = || {
+        let declared_in = model.owner(feature)?;
+        Some((
+            model.name(model.owner(declared_in)?)?,
+            model.name(declared_in)?,
+        ))
     };
-    model.member_role(from) == Some(Role::Entry)
-        || (model.name(from) == Some("start") && of_the_library().is_some())
+    model.name(feature) == Some(name)
+        && matches!(
+            declared_by(),
+            Some(("States", "StateAction") | ("Actions", "Action"))
+        )
 }
 
 /// The subactions in an order the successions allow, or nothing where
@@ -533,7 +601,23 @@ fn returns_clause(returns: &str) -> String {
 /// costs nothing. What is not gets a `.clone()` wherever it is read
 /// more than once. Three places asked this and had to agree.
 fn copyable(ty: &str) -> bool {
-    matches!(ty, "f64" | "i64" | "u64" | "bool")
+    matches!(
+        ty,
+        "f64"
+            | "f32"
+            | "i64"
+            | "i32"
+            | "i16"
+            | "i8"
+            | "isize"
+            | "u64"
+            | "u32"
+            | "u16"
+            | "u8"
+            | "usize"
+            | "bool"
+            | "char"
+    )
 }
 
 /// A type under the container its multiplicity asks for.
@@ -551,7 +635,7 @@ fn contained(base: String, container: Container) -> String {
 /// with no declared multiplicity has none to say.
 fn lower_bound(model: &Model, usage: ElementId) -> Option<i64> {
     use sysml_model::Bound;
-    let declared = sysml_model::declared_multiplicity(model, usage)?;
+    let declared = stated_multiplicity(model, usage)?;
     match declared.bound.or(declared.lower) {
         Some(Bound::Exactly(n)) if n >= 0 => Some(n),
         // `[*]` alone is `0..*`
@@ -560,10 +644,35 @@ fn lower_bound(model: &Model, usage: ElementId) -> Option<i64> {
     }
 }
 
-/// The declared multiplicity of a usage, as the container it implies.
+/// The multiplicity a usage has: the one it declares, or else the one of
+/// what it redefines. SysML 7.6.3: "If a multiplicity is not declared for
+/// a usage, then the usage inherits the multiplicity constraints of any
+/// other usages it subsets or redefines."
+///
+/// A subset alone does not borrow one: `in m :> ISQ::mass` is one mass of
+/// the many `ISQ::mass` allows, and says so by saying nothing. Nor does
+/// what redefines a feature of a package, which belongs to nothing that
+/// could be specialized: `:>> ISQ::mass` says that and no more. Nor an
+/// end, which redefines the library's whether or not it says so.
+pub(crate) fn stated_multiplicity(
+    model: &Model,
+    usage: ElementId,
+) -> Option<sysml_model::Multiplicity> {
+    let own = sysml_model::declared_multiplicity(model, usage);
+    if own.is_some() || model.flag(usage, "isEnd") {
+        return own;
+    }
+    let mut above = lineage_of(model, usage).into_iter();
+    above
+        .find_map(|it| Some((it, sysml_model::declared_multiplicity(model, it)?)))
+        .filter(|&(it, _)| !model.owner(it).is_some_and(|owner| packages(model, owner)))
+        .map(|(_, multiplicity)| multiplicity)
+}
+
+/// The multiplicity of a usage, as the container it implies.
 fn multiplicity(model: &Model, usage: ElementId) -> Container {
     use sysml_model::Bound;
-    let Some(declared) = sysml_model::declared_multiplicity(model, usage) else {
+    let Some(declared) = stated_multiplicity(model, usage) else {
         return Container::One;
     };
     // Read as the two numbers the plan reads, so that what is written

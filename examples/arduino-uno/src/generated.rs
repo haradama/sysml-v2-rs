@@ -131,6 +131,9 @@ pub struct Tick {
 // not generated: `onBoardLed` -- SatisfyRequirementUsage not generated
 // not generated: `period` -- SatisfyRequirementUsage not generated
 // not generated: `duty` -- SatisfyRequirementUsage not generated
+// not generated: from `mcu.digital` to `statusLedResistor` -- ConnectionUsage not generated
+// not generated: from `statusLedResistor` to `statusLed` -- ConnectionUsage not generated
+// not generated: from `usb` to `mcu.serial` -- ConnectionUsage not generated
 pub struct BlinkingBoard<AppBoard: crate::hal::Gpio> {
     pub app: BlinkApp<AppBoard>,
     pub status_led_pin: i64,
