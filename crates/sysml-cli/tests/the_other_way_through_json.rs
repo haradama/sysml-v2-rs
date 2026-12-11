@@ -187,19 +187,16 @@ fn a_document_is_drawn_as_the_file_it_came_from_is() {
     assert!(!said.contains("warning"), "{said}");
 }
 
-/// Where the document cannot be read as notation, it is drawn from what
-/// is stored in it, and the drawing is not passed off as a whole one.
+/// What the notation has no way to say is left out of the drawing of a
+/// document, and said to be.
 #[test]
-fn a_document_the_notation_cannot_say_is_drawn_with_a_warning() {
+fn what_the_notation_cannot_say_of_a_document_is_said_not_to_be_drawn() {
     // `#nothing` names nothing, and without it `def D;` is no notation
     let model = "#nothing def D;\npart def A;\npart def B :> A { port p; }\n\
                  part a : A; part b : B; part c : B;\n\
                  connect a to b; connect b.p to c.p;\n";
     let [(here, _), (there, said)] = both_ways("no-notation", model);
-    assert!(
-        said.contains("some lines and labels may be missing"),
-        "{said}"
-    );
+    assert!(said.contains("a Definition in D is not drawn"), "{said}");
     for svg in [here, there] {
         assert_eq!(svg.matches("url(#specialization)").count(), 1, "{svg}");
         let plain = svg.lines().filter(|line| line.contains("class=\"edge\""));

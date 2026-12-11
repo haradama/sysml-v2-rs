@@ -547,6 +547,24 @@ fn a_project_archive_written_is_imported() {
         said.contains("`a.sysml` is in the textual notation"),
         "{said}"
     );
+
+    // and one that holds both says which of them is not read
+    let both = dir.join("both.kpar");
+    let mut members = vec![
+        (
+            ".project.json".to_string(),
+            br#"{"name":"N","version":"1"}"#.to_vec(),
+        ),
+        (
+            ".meta.json".to_string(),
+            br#"{"index":{},"created":"c"}"#.to_vec(),
+        ),
+    ];
+    members.push(("a.sysml".to_string(), b"package A;".to_vec()));
+    members.push(("b.json".to_string(), b"[]".to_vec()));
+    std::fs::write(&both, sysml_cli::kpar::zip(&members)).unwrap();
+    let (_, _, said) = run(&["check", both.to_str().unwrap()]);
+    assert!(said.contains("`b.json` is a model in JSON"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

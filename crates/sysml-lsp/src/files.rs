@@ -253,6 +253,21 @@ mod tests {
         it
     }
 
+    /// A host without a filesystem keeps a file under its URL, which
+    /// spells a space another way than a person naming a folder does.
+    #[test]
+    fn a_folder_is_named_as_a_person_names_it() {
+        let root = Path::new("file:///a/b/");
+        let below = handed(&[]).below(root, "my models/x");
+        assert_eq!(below, PathBuf::from("file:///a/b/my%20models/x"));
+        // what is no URL, and one that has no path, are joined as paths
+        assert_eq!(
+            Files::Disk.below(Path::new("/a"), "my models"),
+            PathBuf::from("/a/my models")
+        );
+        assert_eq!(handed(&[]).below(Path::new("a"), "b"), PathBuf::from("a/b"));
+    }
+
     #[test]
     fn a_url_is_the_path_it_is_kept_under() {
         let files = handed(&[("file:///a/b/x.sysml", "part def X;")]);

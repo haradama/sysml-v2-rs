@@ -719,13 +719,17 @@ fn a_file_the_call_brings_stands_in_however_it_is_spelled() {
     )
     .unwrap();
     let without_axle = "package Lib {\n\tpart def Wheel;\n}\n";
-    for name in ["lib.sysml", "./lib.sysml"] {
-        let answer = answered(
-            &in_project(
-                &dir,
-                &[call("check", json!({ "text": without_axle, "name": name }))],
-            )[0],
-        );
+    // `path` beside the text says what `name` does: passed over, the file
+    // on disk was read as well as the text that replaces it
+    for (said, name) in [
+        ("name", "lib.sysml"),
+        ("name", "./lib.sysml"),
+        ("path", "lib.sysml"),
+        ("path", dir.join("lib.sysml").to_str().unwrap()),
+    ] {
+        let mut arguments = json!({ "text": without_axle });
+        arguments[said] = json!(name);
+        let answer = answered(&in_project(&dir, &[call("check", arguments)])[0]);
         assert_eq!(answer["ok"], false, "{name}: {answer}");
         let unresolved: Vec<&str> = answer["unresolved"]
             .as_array()

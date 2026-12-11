@@ -1034,6 +1034,34 @@ fn formatting_indents_the_way_the_editor_asks() {
         "package P {\n\tpart def A {\n\t\tpart b;\n\t}\n}\n"
     );
     client.stop(handle);
+
+    // what a comment is indented inside itself is its text, the same
+    // however wide a level is and however often it is formatted
+    let uri = "file:///comment.sysml";
+    let text = "package P {
+        /* one
+         *     two
+         */
+        doc
+        /*
+        three
+            four
+        */
+        // note
+        part a;
+}
+";
+    let (mut client, handle) = opened(uri, text);
+    let edits = client.request(
+        lsp_types::request::Formatting::METHOD,
+        json!({
+            "textDocument": { "uri": uri },
+            "options": { "tabSize": 8, "insertSpaces": true }
+        }),
+    );
+    let formatted = edits[0]["newText"].as_str().unwrap_or(text);
+    assert_eq!(formatted, text);
+    client.stop(handle);
 }
 
 /// A name that resolves to nothing fails `sysml check`, so an editor is
