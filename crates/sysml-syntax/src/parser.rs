@@ -999,6 +999,10 @@ impl Parser<'_> {
             self.bump();
         }
         self.prefixes_in_order(&written);
+        if prefixes > 0 && self.at(HASH) {
+            self.opt_prefix_metadata();
+            self.tagged_member = true;
+        }
         for (prefix, range) in &written {
             let word = &self.text[range.clone()];
             match self.current() {
@@ -1298,6 +1302,7 @@ impl Parser<'_> {
                     | INOUT_KW
                     | SNAPSHOT_KW
                     | TIMESLICE_KW
+                    | END_KW
             )
         };
         let mut count = 0;
@@ -1307,9 +1312,18 @@ impl Parser<'_> {
         if count == 0 {
             return 0;
         }
-        let after = self.nth(count + 1);
-        let names = self.nth_is_name(count + 1);
-        let leads = match self.nth(count) {
+        // `abstract #M bind a = b;`: `UsagePrefix = UnextendedUsagePrefix
+        // UsageExtensionKeyword*`, so a user's keywords come after these
+        let mut at = count;
+        while self.nth(at) == HASH && self.nth_starts_qualified(at + 1) {
+            at += 2;
+            while matches!(self.nth(at), COLON_COLON | DOT) {
+                at += 2;
+            }
+        }
+        let after = self.nth(at + 1);
+        let names = self.nth_is_name(at + 1);
+        let leads = match self.nth(at) {
             CONNECT_KW | ALLOCATE_KW => names || matches!(after, L_PAREN | L_BRACKET),
             BIND_KW | FIRST_KW => names || after == L_BRACKET,
             IF_KW | WHILE_KW => true,
@@ -2188,7 +2202,7 @@ impl Parser<'_> {
                 | UNIONS_KW
                 | INTERSECTS_KW
                 | DIFFERENCES_KW
-        ) && (self.nth_is_name(1) || self.nth(1) == FROM_KW);
+        ) && (self.nth_starts_qualified(1) || self.nth(1) == FROM_KW);
         if node == DEFINITION {
             // `def` has been read, and a definition's name is the only
             // thing that belongs after it
@@ -2210,10 +2224,18 @@ impl Parser<'_> {
             } else if !(self.carries_payload && self.ends_with_no_from(0)
                 // `connector d ::> x to a;`: with no `from`, the name is
                 // that of the first end
-                || is_connector
-                    && matches!(self.nth(1), COLON_COLON_GT | REFERENCES_KW)
-                    && self.statement_has(TO_KW)
-                    && !self.statement_has(FROM_KW))
+                // and `binding x ::> a = b;`, `succession x ::> a then b;`
+                // likewise
+                || matches!(self.nth(1), COLON_COLON_GT | REFERENCES_KW)
+                    && match kind_kw {
+                        CONNECTOR_KW => self.statement_has(TO_KW) && !self.statement_has(FROM_KW),
+                        _ if self.dialect == crate::Dialect::SysML => false,
+                        BINDING_KW => self.statement_has(EQ) && !self.statement_has(OF_KW),
+                        SUCCESSION_KW => {
+                            self.statement_has(THEN_KW) && !self.statement_has(FIRST_KW)
+                        }
+                        _ => false,
+                    })
             {
                 self.declaring_effect = effect;
                 self.declaring_end = ended;
@@ -2348,7 +2370,9 @@ impl Parser<'_> {
             }
             self.opt_decl_name();
         }
-        if self.at(L_PAREN) && is_connector {
+        // and so does SysML's `interface (a.p, b.p);`
+        let lists_ends = is_connector || kind_kw == INTERFACE_KW && node == USAGE;
+        if self.at(L_PAREN) && lists_ends {
             // KerML's `connector c (a, b, c);` lists the ends it connects
             self.connector_ends();
         } else if self.at(L_PAREN) {
@@ -2899,10 +2923,13 @@ impl Parser<'_> {
                 // KerML also writes `binding instant[n] of [0..1] a = ...`,
                 // where what follows `of` is a multiplicity rather than the
                 // payload's type
+                // and `binding b of x ::> a = c;` an end that names itself
                 // `inverting i inverse a of b;` and `featuring f of g by T;`
                 // relate the feature after `of`, and carry no payload
                 OF_KW
                     if (self.nth_starts_qualified(1)
+                        && (self.carries_payload
+                            || !matches!(self.nth(2), COLON_COLON_GT | REFERENCES_KW))
                         || (self.carries_payload
                             && (matches!(self.nth(1), L_BRACKET | LT)
                                 || self.nth(1).specializes_a_feature())))
@@ -3806,7 +3833,10 @@ impl Parser<'_> {
             || self.at_name() && self.declaring_effect && self.nth(1) == THEN_KW
             // `end a #K connect x to y;`: the cross feature of an end,
             // and then the user-defined keywords of the end itself
-            || self.at_name() && self.declaring_end && self.nth(1) == HASH
+            // `end u feature z : T;` names it `u`
+            || self.at_name()
+                && self.declaring_end
+                && (self.nth(1) == HASH || self.nth(1).is_def_kind_kw())
         {
             self.opt_name();
         }

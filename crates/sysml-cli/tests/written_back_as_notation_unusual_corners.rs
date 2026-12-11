@@ -398,10 +398,10 @@ fn a_kerml_connector_is_written_with_its_ends_after_the_word_the_declaration_wan
     );
 }
 
-/// A connection whose ends are all named has them in its body, since the
-/// clause cannot say them, and one of no ends is a declaration like any.
+/// A connection whose ends are all named lists them, and one of no ends
+/// is a declaration like any.
 #[test]
-fn a_connection_that_names_three_ends_has_them_in_its_body() {
+fn a_connection_that_names_three_ends_lists_them() {
     let sysml = written(
         "ternary.sysml",
         "package P {\n\
@@ -418,11 +418,9 @@ fn a_connection_that_names_three_ends_has_them_in_its_body() {
         &sysml,
         &[
             "connection k : Cn;",
-            "connection n {",
             // one thing each, which the text did not write and this
             // does not either: an end is no `[1..1]` of literals
-            "end ref u ::> a;",
-            "end ref w ::> c;",
+            "connection n connect (u ::> a, v ::> b, w ::> c);",
         ],
     );
 }

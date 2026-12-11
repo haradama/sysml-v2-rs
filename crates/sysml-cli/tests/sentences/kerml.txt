@@ -471,7 +471,7 @@ protected var connector ( Foo::'two words' . a::b::c , d ::> Foo::Bar . Foo . b 
 public # Foo classifier < Foo > :> a , Foo::'two words' , b disjoint from Foo . Foo::Bar , Foo::'two words' . a . a ;
 public # a assoc Foo [ 0.25 .. 1.5 ] { }
 public /* note */
-public @ d : a::b::c . Foo::Bar ;
+comment < b > /* note */
 public abstract # Foo::'two words' classifier [ "s" ] ;
 public alias < a > for Foo::'two words' { interaction all [ Foo .. Foo::Bar ] ; standard library # Foo::'two words' . b package ; }
 public alias a for a { doc /* note */ language "s" /* note */ in connector := ~ all Foo { private alias x for a ; } }

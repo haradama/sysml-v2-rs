@@ -583,32 +583,42 @@ pub(crate) fn adapter_target(node: &SyntaxNode) -> Option<SyntaxNode> {
         .find(|t| {
             !t.kind().is_trivia() && !t.kind().is_visibility_kw() && !is_statement_prefix(t.kind())
         })
-        .is_some_and(|t| {
-            matches!(
-                t.kind(),
-                SyntaxKind::PERFORM_KW
-                    | SyntaxKind::EXHIBIT_KW
-                    | SyntaxKind::EVENT_KW
-                    | SyntaxKind::INCLUDE_KW
-                    | SyntaxKind::SATISFY_KW
-                    | SyntaxKind::ASSERT_KW
-                    | SyntaxKind::ASSUME_KW
-                    | SyntaxKind::REQUIRE_KW
-                    | SyntaxKind::VERIFY_KW
-                    | SyntaxKind::FRAME_KW
-                    | SyntaxKind::RENDER_KW
-                    | SyntaxKind::VARIANT_KW
-                    | SyntaxKind::NOT_KW
-            )
-        });
+        .is_some_and(|t| ADAPTERS.contains(&t.kind()));
     if !leads_with_adapter {
         return None;
     }
+    // and straight after them: `variant connection v connect a to b;`
+    // declares `v`, and `a` is what the connection runs from
     let operand = node
-        .children()
-        .find(|c| matches!(c.kind(), SyntaxKind::NAME_REF | SyntaxKind::PATH_EXPR))?;
+        .children_with_tokens()
+        .find(|part| {
+            let kind = part.kind();
+            !(kind.is_trivia()
+                || kind.is_visibility_kw()
+                || is_statement_prefix(kind)
+                || ADAPTERS.contains(&kind))
+        })?
+        .into_node()
+        .filter(|c| matches!(c.kind(), SyntaxKind::NAME_REF | SyntaxKind::PATH_EXPR))?;
     (!operand_segments(&operand).is_empty()).then_some(operand)
 }
+
+/// The keywords a usage adapts what it names by, or declares with.
+const ADAPTERS: [SyntaxKind; 13] = [
+    SyntaxKind::PERFORM_KW,
+    SyntaxKind::EXHIBIT_KW,
+    SyntaxKind::EVENT_KW,
+    SyntaxKind::INCLUDE_KW,
+    SyntaxKind::SATISFY_KW,
+    SyntaxKind::ASSERT_KW,
+    SyntaxKind::ASSUME_KW,
+    SyntaxKind::REQUIRE_KW,
+    SyntaxKind::VERIFY_KW,
+    SyntaxKind::FRAME_KW,
+    SyntaxKind::RENDER_KW,
+    SyntaxKind::VARIANT_KW,
+    SyntaxKind::NOT_KW,
+];
 
 /// All identifier segments within a reference operand (`a.b`, `A::B.c`).
 /// The names written in an expression, each as far as it can be

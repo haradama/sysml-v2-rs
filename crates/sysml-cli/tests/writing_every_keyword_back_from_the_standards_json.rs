@@ -517,14 +517,10 @@ fn ports_in_ports_a_protected_member_and_flows_without_ends_are_written_as_they_
             "flow flowed from src.o to dst.i;",
             "succession flow sflow from src.o to dst.i;",
             "    flow;",
+            "    succession flow;",
         ],
     );
-    // a succession flow that flows from nothing to nothing says nothing
-    assert_eq!(
-        read["unwritten"],
-        json!([{"kind": "SuccessionFlowUsage", "in": "K"}]),
-        "{sysml}"
-    );
+    assert_eq!(read["unwritten"], json!([]), "{sysml}");
 }
 
 /// What is not written, at the top of a document, is in no namespace

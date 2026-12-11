@@ -429,10 +429,12 @@ fn build_node(
             true => filter_package(model, node, id, everything, built),
             false => id,
         };
+        // in the name and not in the filter, where `**` is a power:
+        // `import A::*[@M and M::n ** 2 > 4];`
         if node
-            .descendants_with_tokens()
-            .filter_map(|part| part.into_token())
-            .any(|token| token.kind() == STAR_STAR)
+            .children()
+            .filter(|child| child.kind() == QUALIFIED_NAME)
+            .any(|name| has_token(&name, STAR_STAR))
         {
             model.set(imports, "isRecursive", Value::Bool(true));
         }
@@ -671,7 +673,12 @@ fn build_node(
                 // state around it, and two transitions doing `action D`
                 // declared two members of one name there.
                 let effect = kind == ElementKind::TransitionUsage && declares_effect(&child);
-                let parent = if handed || effect || node.kind() != CONTROL_STMT {
+                // an end a succession declares is the succession's, however
+                // the statement opens: `first [1] q ::> a then b;`
+                let ends = kind.is_a(ElementKind::Connector)
+                    && writes_an_end(&child)
+                    && crossing_clause(&child).is_some();
+                let parent = if handed || effect || ends || node.kind() != CONTROL_STMT {
                     Some(id)
                 } else {
                     owner
@@ -3049,6 +3056,12 @@ fn usage_kind(
                 | VERIFY_KW
         )
     });
+    let acts = scope.iter().any(|token| {
+        matches!(
+            token,
+            ACCEPT_KW | SEND_KW | ASSIGN_KW | TERMINATE_KW | WHILE_KW | LOOP_KW | FOR_KW
+        )
+    });
     // adapter keywords take precedence: `perform action a` is a
     // PerformActionUsage, not an ActionUsage
     for token in scope {
@@ -3090,7 +3103,8 @@ fn usage_kind(
             // And only where nothing after it says what kind of usage it
             // is: `individual event o;` is an event occurrence that is
             // one individual, the prefix being `OccurrenceUsagePrefix`.
-            SNAPSHOT_KW | TIMESLICE_KW | INDIVIDUAL_KW if kws.is_empty() && !adapts => {
+            // So does `snapshot accept s;`, an action that is a portion.
+            SNAPSHOT_KW | TIMESLICE_KW | INDIVIDUAL_KW if kws.is_empty() && !adapts && !acts => {
                 Some("OccurrenceUsage")
             }
             OBJECTIVE_KW => Some("RequirementUsage"),
@@ -3175,7 +3189,8 @@ fn usage_kind(
         Some(METADATA_KW) => "MetadataUsage",
         // `@m : M;` declares the same thing under the other spelling:
         // `MetadataUsage = ... ( '@' | 'metadata' ) MetadataUsageDeclaration`
-        _ if tokens(node).next() == Some(AT) => match dialect {
+        // whatever stands in front of the `@`, a visibility or a `#M`
+        _ if has_token(node, AT) => match dialect {
             sysml_syntax::Dialect::KerML => "MetadataFeature",
             sysml_syntax::Dialect::SysML => "MetadataUsage",
         },
@@ -3466,6 +3481,12 @@ fn takes_the_cross_feature(model: &mut Model, end: ElementId, cross: ElementId) 
             model.set(cross, flag, Value::Bool(false));
         }
     }
+    if let Some(visibility) = model.member_visibility(cross) {
+        // and so is the visibility: the cross feature is no member of
+        // what the end is one of
+        model.set_member_visibility(end, visibility);
+        model.set_member_visibility(cross, Vis::Public);
+    }
     model.add_owned(end, cross);
 }
 
@@ -3548,23 +3569,30 @@ fn body_parameter(model: &mut Model, id: ElementId, body: &SyntaxNode) -> Option
 fn declared_direction(node: &SyntaxNode) -> Option<&'static str> {
     use SyntaxKind::*;
     // `for i in xs { ... }` writes `in` to say what it iterates over, not
-    // which way anything is passed. A control statement declares no
-    // feature of its own, so it has no direction to read.
+    // which way anything is passed. What a control statement has is
+    // written in front of all of it, `out first a then b;`.
     if node.kind() == CONTROL_STMT {
-        return None;
+        return tokens(node)
+            .take_while(|it| it.is_trivia() || it.is_modifier_kw() || it.is_visibility_kw())
+            .find_map(direction_word);
     }
     with_wrapper(node).find_map(|scope| {
         tokens(&scope)
             // nor does the `in` of a loop that has a name of its own,
             // `action a for i in xs { ... }`
             .take_while(|&token| token != FOR_KW)
-            .find_map(|token| match token {
-                INOUT_KW => Some("inout"),
-                IN_KW => Some("in"),
-                OUT_KW => Some("out"),
-                _ => None,
-            })
+            .find_map(direction_word)
     })
+}
+
+/// The direction a keyword gives a feature.
+fn direction_word(token: SyntaxKind) -> Option<&'static str> {
+    match token {
+        SyntaxKind::INOUT_KW => Some("inout"),
+        SyntaxKind::IN_KW => Some("in"),
+        SyntaxKind::OUT_KW => Some("out"),
+        _ => None,
+    }
 }
 
 /// The keywords a statement wrote immediately before the declaration it
@@ -3993,7 +4021,7 @@ mod tests {
              \taccept e : E do action {\n\t\taction g;\n\t}\n}\n",
         ));
         let holder = owner_of(&model, &roots, "g");
-        assert_eq!(model.kind(holder), ElementKind::AcceptActionUsage);
+        assert_eq!(model.kind(holder), ElementKind::PerformActionUsage);
     }
 
     /// One statement, two elements: `then merge m;` writes the node the

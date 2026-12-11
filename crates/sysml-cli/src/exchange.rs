@@ -207,6 +207,15 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         }
         keyed.sort_by_key(|(key, _)| *key);
         let mut order: Vec<ElementId> = keyed.into_iter().map(|(_, child)| child).collect();
+        // What a connector runs between is in the model in the order it was
+        // written -- `connectorEnd->at(1)` is the one it runs from -- and
+        // one with no place found for it, as `b` of `flow b to a.p { ... }`
+        // has none, would otherwise have come after the other
+        let runs = |it: &ElementId| sysml_model::relates_through(model, *it);
+        let mut ends = children.iter().copied().filter(runs);
+        for slot in order.iter_mut().filter(|slot| runs(slot)) {
+            *slot = ends.next().expect("as many as were sorted");
+        }
         as_the_grammar_has_it(model, owner, &mut order);
         if order != children {
             out.insert(owner, order);
@@ -299,12 +308,31 @@ fn related_to(model: &sysml_model::Model, relationship: ElementId) -> Option<Ele
     // the end of a connector that only names what it reaches: in `connect
     // x ::> a to b` the second is where `b` is, and not behind whatever
     // the model holds before it
-    if model.flag(relationship, "isEnd") {
-        let reached = model
-            .owned(relationship)
-            .iter()
-            .find(|&&it| model.kind(it) == ElementKind::ReferenceSubsetting)
-            .and_then(|&it| model.maybe(it, "referencedFeature")?.as_id())?;
+    if sysml_model::relates_through(model, relationship) {
+        let says = |of: ElementId, kind: ElementKind, what: &str| {
+            let said = model
+                .owned(of)
+                .iter()
+                .find(|&&it| model.kind(it) == kind && !model.flag(it, "isImplied"))?;
+            model.maybe(*said, what)?.as_id()
+        };
+        // what a flow runs to is named by what flows, the last step of
+        // the path to it: `flow from b to a.p` names no path to `b`
+        let flows = || {
+            let mut owned = model.owned(relationship).iter();
+            owned.find_map(|&it| says(it, ElementKind::Redefinition, "redefinedFeature"))
+        };
+        let reached = match model.kind(relationship) {
+            ElementKind::FlowEnd => flows(),
+            _ => None,
+        }
+        .or_else(|| {
+            says(
+                relationship,
+                ElementKind::ReferenceSubsetting,
+                "referencedFeature",
+            )
+        })?;
         return Some(
             model
                 .chaining_feature(reached)

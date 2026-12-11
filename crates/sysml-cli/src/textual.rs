@@ -462,7 +462,8 @@ impl Writer<'_> {
                 };
                 match first {
                     Some(first) => {
-                        let _ = writeln!(self.out, "{indent}first {first};");
+                        let prefix = self.prefix(elem);
+                        let _ = writeln!(self.out, "{indent}{prefix}first {first};");
                     }
                     None => self.leave_out(elem, &indent),
                 }
@@ -568,7 +569,12 @@ impl Writer<'_> {
     /// and gives what it names no name.
     fn begins(&self, membership: ElementId) -> bool {
         let model = self.model;
-        self.alias_names(membership) == (None, None)
+        // and a step is a feature: `alias for Foo;` names a type
+        let step = match model.maybe(membership, "memberElement") {
+            Some(Value::Ref(step)) => model.kind(*step).is_a(K::Feature),
+            _ => false,
+        };
+        step && self.alias_names(membership) == (None, None)
             && model.owner(membership).is_some_and(|owner| {
                 let kind = model.kind(owner);
                 // KerML has no such statement: its one is an alias
@@ -925,13 +931,22 @@ impl Writer<'_> {
         (words, said)
     }
 
-    /// Whether a flow is a message, which is an abstract one -- and not
-    /// for being a variation, which is abstract too.
+    /// Whether a flow is a message: one handed the events it runs between,
+    /// or one that runs between nothing and is abstract -- and not for
+    /// being a variation, which is abstract too. `abstract flow from a to
+    /// b;` has ends, as a flow does.
     fn message(&self, elem: ElementId) -> bool {
         let model = self.model;
-        model.kind(elem) == K::FlowUsage
-            && model.flag(elem, "isAbstract")
-            && !model.flag(elem, "isVariation")
+        if model.kind(elem) != K::FlowUsage {
+            return false;
+        }
+        let members = model.owned(elem);
+        members
+            .iter()
+            .any(|&it| sysml_model::message_event(model, it))
+            || model.flag(elem, "isAbstract")
+                && !model.flag(elem, "isVariation")
+                && !members.iter().any(|&it| model.flag(it, "isEnd"))
     }
 
     /// `snapshot` or `timeslice`, of a usage that is one.
@@ -972,7 +987,8 @@ impl Writer<'_> {
                 !model.flag(later, "isImplied")
                     && !annotates(later)
                     && (self.said_in_the_header(later)
-                        || sysml_model::relates_through(model, later))
+                        || model.kind(elem).is_a(K::Type)
+                            && sysml_model::relates_through(model, later))
             });
             if !always && !before_the_heading {
                 continue;
@@ -1410,6 +1426,9 @@ impl Writer<'_> {
             true => "member ",
             false => "",
         });
+        if model.member_role(elem) == Some(Role::Variant) {
+            line.push_str("variant ");
+        }
         // what stands before any usage or feature stands before a
         // connector: `var connector vc from a to b;`
         let (words, said_before) = self.before_the_keyword(elem, true);
@@ -1486,6 +1505,8 @@ impl Writer<'_> {
         let model = self.model;
         let cross = sysml_model::owned_cross_feature(model, end)
             .filter(|&it| !model.flag(it, "isImplied") && self.chain(it).is_empty())
+            // what is written in the end's body, as a variant is, is there
+            .filter(|&it| model.member_role(it).is_none())
             .filter(|&it| self.body_of(it, &[]).is_empty())?;
         let (words, _) = self.before_the_keyword(cross, true);
         let mut said = words.join(" ");
@@ -1765,6 +1786,11 @@ impl Writer<'_> {
         if self.step_before(elem) != Some(source) || !self.says_nothing(elem, &ends) {
             return false;
         }
+        // `end first a then b;` has a word that a bare `then` has no
+        // place for
+        if !self.before_the_keyword(elem, true).0.is_empty() {
+            return false;
+        }
         let indent = "    ".repeat(depth);
         let prefix = self.prefix(elem);
         // `SourceEnd = ( ownedRelationship += OwnedMultiplicity )?`: how
@@ -1786,15 +1812,16 @@ impl Writer<'_> {
                 .copied()
                 .find(|&it| !self.outside.contains_key(&it) && !self.said_in_the_header(it))
         });
-        // an action declared in a `then` makes a succession that is
-        // composite, as one that names what it runs to does, and anything
-        // else declared in one a succession that is not: the model says
-        // which was written
         let declares = next == Some(target)
             && model.kind(target).is_a(K::OccurrenceUsage)
             && !model.kind(target).is_a(K::ConnectorAsUsage)
             && model.member_role(target).is_none()
-            && ((model.kind(target) == K::ActionUsage) == model.flag(elem, "isComposite")
+            // `then b;` names what it runs to, and `then state b;` refers
+            // to it without a word -- which a document of another tool
+            // need not say, and an action is what is declared in one
+            && (model.kind(target) == K::ActionUsage || model.owned(ends[1]).iter().any(|&it| {
+                model.kind(it) == K::ReferenceSubsetting && model.flag(it, "isImplied")
+            })
                 // one with no name of its own cannot be named after it
                 || model.name(target).is_none());
         if declares {
@@ -3328,6 +3355,7 @@ impl Writer<'_> {
                 K::FeatureTyping => model.maybe(member, "type"),
                 K::Subclassification => model.maybe(member, "superclassifier"),
                 K::Specialization => model.maybe(member, "general"),
+                K::Conjugation => model.maybe(member, "originalType"),
                 K::Subsetting | K::ReferenceSubsetting => model.maybe(member, "subsettedFeature"),
                 K::Redefinition => model.maybe(member, "redefinedFeature"),
                 K::NamespaceImport => model.maybe(member, "importedNamespace"),
@@ -3671,6 +3699,7 @@ fn keyword(kind: K) -> Option<&'static str> {
         K::AllocationUsage => "allocation",
         K::FlowDefinition => "flow def",
         K::FlowUsage => "flow",
+        K::SuccessionFlowUsage => "succession flow",
         K::ActionDefinition => "action def",
         K::ActionUsage => "action",
         K::PerformActionUsage => "perform action",

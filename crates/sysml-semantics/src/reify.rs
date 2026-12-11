@@ -39,7 +39,13 @@ impl Workspace {
                     target: def,
                     from: usage,
                 });
-                self.reify(usage, false, SyntaxKind::TYPING, def);
+                self.reify_through(
+                    usage,
+                    false,
+                    SyntaxKind::TYPING,
+                    (&target.segments, &target.chain),
+                    def,
+                );
             }
             None => {
                 self.record_miss(self.file_of(usage), target.range, &target.segments, stats);
@@ -755,7 +761,13 @@ impl Workspace {
                     stats.resolved += 1;
                     let at = segment_ranges(&qname);
                     self.record(id, file, range, last_name_range(&qname), &at, target);
-                    self.reify(id, false, SyntaxKind::TYPING, target);
+                    self.reify_through(
+                        id,
+                        false,
+                        SyntaxKind::TYPING,
+                        (&segments, &chain_steps(&qname)),
+                        target,
+                    );
                 }
                 // `#nope part x;` annotates `x` with nothing at all
                 None => self.record_miss(file, range, &segments, stats),

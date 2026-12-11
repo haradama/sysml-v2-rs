@@ -6,7 +6,7 @@
 # Foo::'two words' view def < 'two words' > { render a::b::c ; }
 # Foo::Bar . b # a dependency Foo::'two words' to b , Foo::'two words' { language "s" /* note */ }
 # Foo::Bar . b dependency a::b::c , Foo::'two words' to b , Foo::Bar , Foo::Bar , Foo::'two words' { }
-# a verification def Bar { constant snapshot accept b . Foo . Foo::Bar ; }
+derived individual message < x > x { }
 # b . a constraint def < d > b { return ref use case a { private istype a::b::c .. + null } }
 # b part def { individual connection def ; }
 /* note */
@@ -101,7 +101,7 @@ derived y = if a::b::c @@ Foo ? as Foo::'two words' else as Foo::'two words' { }
 derived { }
 doc locale "s" /* note */
 end # Foo::'two words' attribute = - 42 { private alias < Foo > Bar for Foo::'two words' { } }
-end # Foo::'two words' bind Foo . Foo::'two words' . Foo = c references Foo . Foo . Foo::Bar ;
+filter not Foo::Bar meta b ;
 end abstract d [ a ] bind a ::> Foo::'two words' . a = b { }
 end attribute ;
 end attribute = @ a::b::c ?? ( ) ;
@@ -328,13 +328,13 @@ out bind Foo::'two words' = b ;
 out constant ref individual calc default null { alias for Foo::Bar { } }
 out constant ref snapshot view d := b meta b !== istype a::b::c ;
 out constant ref snapshot x [ "s" ] default if + all a ? + all a else if all Foo::'two words' ? "s" else as Foo::'two words' ;
-out derived abstract # Foo::Bar # Foo::'two words' first a ::> b . Foo then Foo::'two words' ;
+private filter { } . a::b::c . a::b::c and not @ Foo >= - Foo::'two words' meta Foo or all a::b::c ;
 out derived abstract Foo [ "s" .. false ] nonunique : Foo ;
 out derived abstract ref individual # Foo::Bar calc a := "s" { all a::b::c }
 out derived default 0 < ( ) { package { } }
 out derived item a ;
 out enum ;
-out individual # Foo # Foo::'two words' # Foo::Bar connect ( Foo ::> b , b ) { }
+protected filter ~ null implies null >= 1.0E3 . Foo::'two words' ;
 out individual concern :>> Foo::'two words' . a :> Foo . Foo::'two words' . Foo::'two words' . Foo { }
 out ref binding < e1 > bind [ a::b::c .. a ] b = d references a { protected import all a :: * { metadata b { } } }
 out ref state := a ( ) . Foo::Bar .? { } { }

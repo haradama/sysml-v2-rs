@@ -2000,6 +2000,18 @@ impl Writing<'_> {
                         .collect();
                     let (from, to) = match self.model.kind(id).is_a(ElementKind::Annotation) {
                         true => self.annotation_ends(id, &owned, owner.clone(), related),
+                        // a statement about types whose own end resolved to
+                        // nothing is not about the alias or the import it
+                        // is written in: that is no type, and a document
+                        // saying so is one nothing reads
+                        false
+                            if relates_types(self.model.kind(id))
+                                && !self.model.owner(id).is_some_and(|it| {
+                                    self.model.kind(it).is_a(ElementKind::Type)
+                                }) =>
+                        {
+                            (None, related)
+                        }
                         false => (owner.clone(), related),
                     };
                     fill_ends(&mut object, self.model.kind(id), from, to);
@@ -2981,6 +2993,20 @@ const ENDS: [(ElementKind, &[&str], &[&str]); 16] = [
         &["targetType", "target"],
     ),
 ];
+
+/// Whether a relationship is one between types, and no other element can
+/// stand at its near end.
+fn relates_types(kind: ElementKind) -> bool {
+    [
+        ElementKind::Specialization,
+        ElementKind::Conjugation,
+        ElementKind::Disjoining,
+        ElementKind::TypeFeaturing,
+        ElementKind::FeatureInverting,
+    ]
+    .iter()
+    .any(|&it| kind.is_a(it))
+}
 
 /// Fill in a relationship's ends, and what its metaclass calls them.
 ///

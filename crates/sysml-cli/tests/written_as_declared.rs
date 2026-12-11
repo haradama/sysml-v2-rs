@@ -334,3 +334,167 @@ fn the_steps_of_a_chain_are_in_order() {
     let of = |name: &str| doc.iter().find(|it| it["qualifiedName"] == name).unwrap();
     assert_eq!(of("x")["featureTarget"]["@id"], of("N::f::a")["@id"]);
 }
+
+/// The lines of a KerML package come back, and so does the model: what
+/// they say is neither merged, dropped nor turned round.
+#[test]
+fn what_kerml_lines_relate_comes_back() {
+    kept(
+        "m.kerml",
+        "metaclass M; metaclass N { feature f : N; } package Q { class K; } \
+         class Foo; type T; type U; feature a : Foo { feature b : Foo; } feature b : Foo;",
+        &[
+            // what a filter raises to a power is no recursive import
+            "private import Q::*[((2 ** 2) == 4)];",
+            "private import Q::**[((2 ** 2) == 4)];",
+            // metadata typed by a chain is
+            "@N.f;",
+            // and with metadata of its own is metadata still
+            "#M metadata m : M about Q;",
+            // the end a connector names, whatever the connector
+            "binding x ::> a = b;",
+            "binding all of x ::> a = b;",
+            "connector all from x ::> a to b;",
+            "succession first x ::> a then b;",
+            // a cross feature with a name and no more, and the visibility
+            // of the end it is of
+            "end u feature z1 : Foo;",
+            "private end [1] feature z2 : Foo;",
+            // a feature with no name that chains
+            "feature chains a.b;",
+            "feature d inverse of b;",
+        ],
+    );
+}
+
+/// The way a flow runs is the way it is written, whatever it has in its
+/// body.
+#[test]
+fn a_flow_with_a_body_runs_the_way_it_is_written() {
+    kept(
+        "m.kerml",
+        "feature a { feature p; } feature b;",
+        &[
+            "flow from b to a.p {",
+            "feature y;",
+            "}",
+            "flow q from b to a.p {",
+            "feature z;",
+            "}",
+        ],
+    );
+    kept(
+        "m.sysml",
+        "part a { port p; } part b;",
+        &[
+            "flow q from b to a.p {",
+            "attribute z;",
+            "}",
+            "message m from b to a.p {",
+            "attribute y;",
+            "}",
+        ],
+    );
+    // and its ends come before its body
+    let doc = document(
+        "m.kerml",
+        "feature a { feature p; } feature b; flow q from b to a.p { feature z; }",
+    );
+    let at = |id: &Value| doc.iter().find(|it| it["@id"] == id["@id"]).unwrap();
+    let flow = doc.iter().find(|it| it["declaredName"] == "q").unwrap();
+    let owned: Vec<&Value> = flow["ownedRelationship"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| &at(it)["@type"])
+        .collect();
+    assert_eq!(
+        owned,
+        [
+            "EndFeatureMembership",
+            "EndFeatureMembership",
+            "FeatureMembership"
+        ]
+    );
+}
+
+#[test]
+fn what_sysml_lines_relate_comes_back() {
+    let text = "package P {\n\
+        metadata def M; part a { port p; } part b { port p; } port c; item def S;\n\
+        variation connection def C { end part e1; end part e2;\n\
+        variant connection v connect a to b; variant connect a to b; }\n\
+        interface (w ::> a.p, [2] c, b.p);\n\
+        abstract #M bind a = b;\n\
+        variation message m1 from a.p to b.p;\n\
+        abstract flow from a.p to b.p;\n\
+        succession flow;\n\
+        occurrence def D { end bind a = b; end first a then b; snapshot accept s : S; }\n\
+        action def A { private first x; action x; out first x then y; action y;\n\
+        first [1] q ::> x then y; flow def F { alias for S; } }\n\
+        part def E { end part e { variant part <c> c1; } }\n\
+        }";
+    let of = written(&document("m.sysml", text)).sysml;
+    for line in [
+        "variant connection v connect a to b;",
+        "variant connect a to b;",
+        "interface connect (w ::> a.p, [2] c, b.p);",
+        "abstract #M bind a = b;",
+        "variation message m1 from a.p to b.p;",
+        "abstract flow from a.p to b.p;",
+        "succession flow;",
+        "end bind a = b;",
+        "end first a then b;",
+        "snapshot accept s : S;",
+        "private first x;",
+        "out first x then y;",
+        "first [1] q ::> x then y;",
+        "alias for S;",
+        "variant part <c> c1;",
+    ] {
+        assert!(
+            of.lines().any(|it| it.trim() == line),
+            "no `{line}` in\n{of}"
+        );
+    }
+}
+
+/// `accept s do action { ... } then b;` is one transition, and the body
+/// is what it does on the way.
+#[test]
+fn a_transition_goes_on_past_the_body_of_what_it_does() {
+    let doc = document(
+        "m.sysml",
+        "item def S; state def W { state a; accept S do action { action inside; } then b; state b; }",
+    );
+    let at = |id: &Value| doc.iter().find(|it| it["@id"] == id["@id"]).unwrap();
+    let inside = doc
+        .iter()
+        .find(|it| it["declaredName"] == "inside")
+        .unwrap();
+    let effect = at(&inside["owner"]);
+    assert_eq!(effect["@type"], "PerformActionUsage");
+    assert_eq!(at(&effect["owner"])["@type"], "TransitionUsage");
+}
+
+/// A statement about types that names nothing to be found says nothing
+/// of the alias it is written in, which is no type.
+#[test]
+fn a_statement_that_resolves_to_nothing_is_not_about_the_alias_it_is_in() {
+    let doc = document(
+        "m.kerml",
+        "class K; alias for K { subclassifier Nowhere specializes K; }",
+    );
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    sysml_interchange::read_json(&bytes).unwrap();
+}
+
+/// `differences $::b.a` is a clause and no name.
+#[test]
+fn a_clause_that_starts_at_the_root_is_a_clause() {
+    let parsed = sysml_syntax::parse_dialect(
+        "feature b { feature a; } type all <t> differences $::b.a;",
+        sysml_syntax::Dialect::KerML,
+    );
+    assert!(parsed.ok(), "{:?}", parsed.errors());
+}
