@@ -272,7 +272,7 @@ fn an_if_or_a_loop_without_what_it_needs_is_not_performed() {
 
 #[test]
 fn a_condition_that_is_no_bool_is_not_performed() {
-    for condition in ["3", "n + 1", "\"s\"", "seq", "(flag)"] {
+    for condition in ["3", "n + 1", "\"s\"", "seq", "(n)"] {
         assert_eq!(
             why_not_performed(&format!(
                 "\t\twhile {condition} {{ action a : Measure; }}\n"

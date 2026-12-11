@@ -27,7 +27,12 @@ impl<'a> Generator<'a> {
             ));
         }
         let performer = model.is_abstract(def);
-        self.delegation(usage, def, fields, "assert", "bool", performer, "&")
+        // `assert not` claims that it does not hold
+        let label = match model.flag(usage, "isNegated") {
+            true => "assert not",
+            false => "assert",
+        };
+        self.delegation(usage, def, fields, label, "bool", performer, "&")
     }
     /// How the model says a behaviour is put together: the subactions it
     /// is composed of, the order it puts them in, and what flows between
@@ -37,7 +42,7 @@ impl<'a> Generator<'a> {
         let model = self.model;
         let mut steps = Vec::new();
         let mut subactions = Vec::new();
-        for &child in model.owned(def) {
+        for child in self.made_of(def) {
             match model.kind(child) {
                 ElementKind::ActionUsage | ElementKind::PerformActionUsage => {
                     if let Some(name) = model.name(child) {
@@ -79,6 +84,7 @@ impl<'a> Generator<'a> {
     pub(crate) fn requirements(&self, roots: &[ElementId], out: &mut String) {
         let model = self.model;
         let mut found = Vec::new();
+        let mut seen = HashSet::new();
         let mut named = HashSet::new();
         for &root in roots {
             for id in model.descendants(root) {
@@ -96,10 +102,16 @@ impl<'a> Generator<'a> {
                 let Some(name) = model.name(id) else {
                     continue;
                 };
-                if !named.insert(name.to_string()) {
+                if !seen.insert(id) {
                     continue;
                 }
-                found.push((keyword, id, name.to_string()));
+                // two packages may each have an `R1`, and a reader of both
+                // is told which is which
+                let shown = match named.insert(name) {
+                    true => name.to_string(),
+                    false => qualified_of(model, id),
+                };
+                found.push((keyword, id, shown));
             }
         }
         if found.is_empty() {
@@ -111,12 +123,14 @@ impl<'a> Generator<'a> {
         // every requirement at once; asking per requirement would walk
         // every element of the loaded library twice over for each.
         let claims = self.claims();
+        let mut spelling = Namespace::default();
         let stubs: Vec<_> = found
             .into_iter()
-            .map(|(keyword, id, name)| {
+            .map(|(keyword, id, shown)| {
                 (
                     keyword,
-                    name,
+                    shown,
+                    spelling.take(ident(model.name(id).unwrap_or_default())),
                     documentation(model, id),
                     claims.satisfiers.get(&id).cloned().unwrap_or_default(),
                     claims.verifications.get(&id).cloned().unwrap_or_default(),
@@ -133,13 +147,13 @@ impl<'a> Generator<'a> {
              mod requirements {{"
         )
         .unwrap();
-        for (at, (keyword, name, doc, satisfiers, verifications, values)) in
+        for (at, (keyword, shown, name, doc, satisfiers, verifications, values)) in
             stubs.iter().enumerate()
         {
             if at > 0 {
                 writeln!(out).unwrap();
             }
-            writeln!(out, "    /// SysML: `{keyword} {name}`").unwrap();
+            writeln!(out, "    /// SysML: `{keyword} {shown}`").unwrap();
             if let Some(doc) = doc {
                 doc_comment(doc, "    ", out);
             }
@@ -152,13 +166,13 @@ impl<'a> Generator<'a> {
             writeln!(out, "    #[test]").unwrap();
             match verifications.iter().find_map(|(_, path)| path.as_ref()) {
                 Some(path) => {
-                    writeln!(out, "    fn {}() {{", ident(name)).unwrap();
+                    writeln!(out, "    fn {name}() {{").unwrap();
                     writeln!(out, "        {path}({});", values.join(", ")).unwrap();
                     writeln!(out, "    }}").unwrap();
                 }
                 None => {
                     writeln!(out, "    #[ignore = \"verification not written yet\"]").unwrap();
-                    writeln!(out, "    fn {}() {{}}", ident(name)).unwrap();
+                    writeln!(out, "    fn {name}() {{}}").unwrap();
                 }
             }
         }
