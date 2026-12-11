@@ -548,3 +548,44 @@ fn a_statement_keeps_all_of_its_heading() {
         }
     }
 }
+
+/// `do send s to p { ... } then b;` goes on past the body of the send.
+#[test]
+fn a_transition_that_sends_with_a_body_goes_on_past_it() {
+    let text = "part p; state def W { state a; attribute s; \
+                transition t first a do send s to p { action inside; } then b; state b; }";
+    let doc = document("m.sysml", text);
+    let at = |id: &Value| doc.iter().find(|it| it["@id"] == id["@id"]).unwrap();
+    let inside = doc.iter().find(|it| it["declaredName"] == "inside");
+    assert_eq!(at(&inside.unwrap()["owner"])["@type"], "SendActionUsage");
+    assert!(sysml_syntax::parse(&written(&doc).sysml).ok());
+}
+
+/// A connector a class holds and does not feature says so.
+#[test]
+fn a_connector_that_is_only_a_member_says_so() {
+    let doc = document(
+        "m.kerml",
+        "class K { feature a; feature b; member connector m from a to b; }",
+    );
+    let of = written(&doc).sysml;
+    assert!(of.contains("member connector m from a to b;"), "{of}");
+}
+
+/// The step an action begins with is one a name is needed for.
+#[test]
+fn the_first_of_a_step_with_no_name_is_not_written() {
+    let mut doc = document("m.sysml", "action def A { action s; first s; }");
+    for it in &mut doc {
+        if it["@type"] == "ActionUsage" {
+            it["declaredName"] = Value::Null;
+            it["name"] = Value::Null;
+        }
+    }
+    let of = written(&doc);
+    assert!(
+        of.sysml.contains("// not written: Membership"),
+        "{}",
+        of.sysml
+    );
+}

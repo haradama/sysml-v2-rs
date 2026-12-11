@@ -456,11 +456,8 @@ impl Writer<'_> {
             // membership anywhere but in an action, or one of a short
             // name alone, is an alias
             K::Membership if self.begins(elem) => {
-                let first = match model.maybe(elem, "memberElement") {
-                    Some(Value::Ref(target)) => self.feature_ref(*target),
-                    _ => None,
-                };
-                match first {
+                let step = model.maybe(elem, "memberElement").and_then(Value::as_id);
+                match step.and_then(|step| self.feature_ref(step)) {
                     Some(first) => {
                         let prefix = self.prefix(elem);
                         let _ = writeln!(self.out, "{indent}{prefix}first {first};");
@@ -1177,10 +1174,11 @@ impl Writer<'_> {
         // in an order of this writer's own they would be read back as a
         // third
         let mut said: Vec<(Said, Vec<String>)> = Vec::new();
-        let mut say = |part: Said, name: String| match said.last_mut() {
-            Some((last, names)) if *last == part => names.push(name),
-            _ => said.push((part, vec![name])),
-        };
+        let say =
+            |said: &mut Vec<(Said, Vec<String>)>, part: Said, name: String| match said.last_mut() {
+                Some((last, names)) if *last == part => names.push(name),
+                _ => said.push((part, vec![name])),
+            };
         let mut chains = false;
         let mut multiplicity = None;
         let mut value = None;
@@ -1203,30 +1201,31 @@ impl Writer<'_> {
                 Some(Value::Ref(target)) => Some(*target),
                 _ => None,
             };
+            let told = said.iter().map(|(_, names)| names.len()).sum::<usize>();
             match model.kind(rel) {
                 K::FeatureTyping | K::ConjugatedPortTyping => {
                     if let Some(name) = target("type").and_then(|t| self.typed_by(t)) {
-                        say(Said::Typed, name);
+                        say(&mut said, Said::Typed, name);
                     }
                 }
                 K::Subclassification => {
                     if let Some(name) = target("superclassifier").and_then(|t| self.name_of(t)) {
-                        say(Said::Specialized, name);
+                        say(&mut said, Said::Specialized, name);
                     }
                 }
                 K::Specialization => {
                     if let Some(name) = target("general").and_then(|t| self.feature_ref(t)) {
-                        say(Said::Specialized, name);
+                        say(&mut said, Said::Specialized, name);
                     }
                 }
                 K::Conjugation => {
                     if let Some(name) = target("originalType").and_then(|t| self.feature_ref(t)) {
-                        say(Said::Conjugated, name);
+                        say(&mut said, Said::Conjugated, name);
                     }
                 }
                 K::CrossSubsetting => {
                     if let Some(name) = target("crossedFeature").and_then(|t| self.feature_ref(t)) {
-                        say(Said::Crossed, name);
+                        say(&mut said, Said::Crossed, name);
                     }
                 }
                 K::Unioning
@@ -1244,7 +1243,7 @@ impl Writer<'_> {
                         _ => ("disjoint from", "disjoiningType"),
                     };
                     if let Some(name) = target(prop).and_then(|t| self.feature_ref(t)) {
-                        say(Said::Related(word), name);
+                        say(&mut said, Said::Related(word), name);
                     }
                 }
                 // `feature bf chains b.f;` -- a declared feature that is a
@@ -1253,25 +1252,25 @@ impl Writer<'_> {
                     let chain = self
                         .chained(elem)
                         .unwrap_or_else(|| self.missing("FeatureChaining", elem));
-                    say(Said::Related("chains"), chain);
+                    say(&mut said, Said::Related("chains"), chain);
                 }
                 K::Subsetting => {
                     if let Some(name) = target("subsettedFeature").and_then(|t| self.feature_ref(t))
                     {
-                        say(Said::Specialized, name);
+                        say(&mut said, Said::Specialized, name);
                     }
                 }
                 K::Redefinition => {
                     if let Some(name) = target("redefinedFeature").and_then(|t| self.feature_ref(t))
                     {
-                        say(Said::Redefined, name);
+                        say(&mut said, Said::Redefined, name);
                     }
                 }
                 K::ReferenceSubsetting if !referenced_said => {
                     if let Some(name) =
                         target("referencedFeature").and_then(|t| self.feature_ref(t))
                     {
-                        say(Said::Referenced, name);
+                        say(&mut said, Said::Referenced, name);
                     }
                 }
                 K::MultiplicityRange if self.counts(rel) => {
@@ -1279,7 +1278,7 @@ impl Writer<'_> {
                         .multiplicity(rel)
                         .unwrap_or_else(|| self.missing("multiplicity", rel));
                     if multiplicity.is_none() {
-                        say(Said::Counted, written.clone());
+                        say(&mut said, Said::Counted, written.clone());
                     }
                     multiplicity = Some(written);
                 }
@@ -1307,6 +1306,26 @@ impl Writer<'_> {
                     }
                 }
                 _ => {}
+            }
+            // and what it is related to with no name to say it by
+            let kind = model.kind(rel);
+            let heads = kind == K::FeatureTyping
+                || kind == K::Conjugation
+                || kind.is_a(K::Specialization)
+                    && !(kind == K::ReferenceSubsetting && referenced_said)
+                || matches!(
+                    kind,
+                    K::Unioning
+                        | K::Intersecting
+                        | K::Differencing
+                        | K::FeatureInverting
+                        | K::Disjoining
+                );
+            if heads && told == said.iter().map(|(_, names)| names.len()).sum::<usize>() {
+                let left = (kind.name().to_string(), self.where_is(elem));
+                if self.unwritten.last() != Some(&left) {
+                    self.unwritten.push(left);
+                }
             }
         }
         let anonymous =

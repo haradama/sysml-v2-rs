@@ -26,6 +26,9 @@ Read and looked up:
 - A definition named where a feature is referred to is reported, so
   `check` refuses `verify` or `satisfy` of a bare definition; `verify
   requirement : R;` verifies one.
+- `accept s do action { ... } then b;` is one transition, which goes on
+  past the body; `connect`, `bind` and `first` take metadata and an end
+  in front; and the end of a `binding x ::> a = b` keeps its name.
 - `then b;` after a state is a transition; transitions, control nodes
   and payloads keep what they declare; several `chains` clauses are one
   chain; interface ends are ports.
@@ -36,6 +39,13 @@ Read and looked up:
 
 Written back from JSON:
 
+- A flow with a body, `flow q from b to a.p { ... }`, runs the way it is
+  written; its ends came out of the JSON the other way about.
+- The heading of a named `if`, loop, `send`, `accept`, `assign` or
+  `terminate` is kept whole -- `action w : W while c { }` lost its type --
+  with the metadata in front, in an `else` as well.
+- What a declaration is related to and cannot be named is said not to be
+  written. It was left out in silence.
 - Prefixes, short names, cross features and the order of a header are
   kept, and a document without derived properties is read.
 - The steps of a chain that starts at a qualified name, `N::f.a`, are
@@ -51,9 +61,22 @@ Generated Rust and plans:
   machine starts where its entry goes; handed values are converted or
   declined.
 - `rustgen` and `plan` say more of what they leave out.
+- What is generated compiles where a name has a line break in it, and
+  where a definition is called `std`.
+
+In an editor:
+
+- Completion offers a name only where it would be found: not one a
+  redefinition has taken the place of, and after `$::` only what is at
+  the root.
 
 Diagrams:
 
+- A swimlane view runs down the page in the order of the flow, with what
+  nobody performs in a column beside the lanes. What was in no lane was
+  in one row above them all.
+- What two connections say of their ends is no longer written one over
+  the other.
 - `import --diagram` draws a document as `diagram` draws the file it
   came from, and both say what they leave out.
 - `--internal` draws the lines between nested parts, and is some twenty

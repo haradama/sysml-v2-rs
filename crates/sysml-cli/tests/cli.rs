@@ -2115,3 +2115,26 @@ fn a_variant_member_exports_its_id_under_a_variant_membership() {
     let owner = by_id(&radar["owningRelationship"]["@id"]);
     assert_eq!(owner["@type"], "VariantMembership");
 }
+
+/// What stands inside a feature that redefines one of the library's is
+/// named from further out, where the library's own name -- which the
+/// feature has from it -- is not the nearest thing it could be.
+#[test]
+fn what_is_inside_a_redefinition_of_the_librarys_is_named_from_outside_it() {
+    let dir = temp_dir("inside-a-redefinition");
+    let model = write(
+        &dir,
+        "m.sysml",
+        "package P { part def W :> Parts::Part { part :>> subparts { part q; \
+         part r { part q; part s :> W::subparts::q; } } } }",
+    );
+    let json = dir.join("m.json");
+    let (model, json) = (model.to_str().unwrap(), json.to_str().unwrap());
+    let out = sysml(&["export", model, "-o", json]);
+    assert!(out.status.success(), "{out:?}");
+    let back = dir.join("back.sysml");
+    let out = sysml(&["import", json, "-o", back.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let text = std::fs::read_to_string(&back).unwrap();
+    assert!(text.contains("part s :> W::subparts::q;"), "{text}");
+}

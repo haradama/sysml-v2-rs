@@ -567,7 +567,13 @@ fn a_name_is_found_from_where_it_is_written_through_what_is_specialized_and_rede
             "part u : Lib::Axle;",
         ],
     );
-    assert_eq!(read["unwritten"], json!([]), "{read}");
+    // `v` redefines the `w` that took its name from what it redefines,
+    // and there is no name to write that by
+    assert_eq!(
+        read["unwritten"],
+        json!([{"kind": "Redefinition", "in": "v"}]),
+        "{read}"
+    );
 }
 
 #[test]
