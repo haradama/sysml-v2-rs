@@ -98,6 +98,7 @@ pub fn write_with(
     let mut writer = Writer {
         model,
         outside,
+        named_by: chains_of_names(model),
         out: String::new(),
         unwritten: Vec::new(),
         kerml: false,
@@ -130,6 +131,9 @@ pub fn write_with(
 struct Writer<'m> {
     model: &'m Model,
     outside: &'m HashMap<ElementId, String>,
+    /// The chains that stand for a name with dots in it, rather than
+    /// being declared.
+    named_by: HashSet<ElementId>,
     out: String,
     unwritten: Vec<(String, String)>,
     kerml: bool,
@@ -249,7 +253,7 @@ impl Writer<'_> {
             };
         }
         // the chain of features a name with dots in it stands for
-        if kind == K::Feature && model.name(child).is_none() && !self.chain(child).is_empty() {
+        if self.named_by.contains(&child) {
             return true;
         }
         // what a transition leaves is said by its `first`
@@ -628,13 +632,7 @@ impl Writer<'_> {
         }
         // `member feature f;` -- a feature a type owns without its being a
         // feature of it, which SysML has no word for
-        if model.owning_member(elem)
-            && kind.is_a(K::Feature)
-            && model
-                .owner(elem)
-                .is_some_and(|owner| model.kind(owner).is_a(K::Type))
-            && !model.flag(elem, "isEnd")
-        {
+        if self.owned_but_not_featured(elem) {
             if kind.is_a(K::Usage) {
                 self.leave_out(elem, &indent);
                 return;
@@ -838,6 +836,17 @@ impl Writer<'_> {
             return;
         }
         self.finish(line, elem, depth, &prefixed);
+    }
+
+    /// Whether a type owns a feature without its being a feature of it.
+    fn owned_but_not_featured(&self, elem: ElementId) -> bool {
+        let model = self.model;
+        model.owning_member(elem)
+            && model.kind(elem).is_a(K::Feature)
+            && model
+                .owner(elem)
+                .is_some_and(|owner| model.kind(owner).is_a(K::Type))
+            && !model.flag(elem, "isEnd")
     }
 
     /// The words in front of the keyword of a definition, a usage or a
@@ -1365,8 +1374,13 @@ impl Writer<'_> {
         // d1;` -- is declared in the body, and so is every end of one
         // with more than two that names any
         let named = ends.iter().any(|&end| model.name(end).is_some());
+        // unless each has the multiplicity only a list gives it
+        let listed = ends.iter().all(|&end| {
+            let mut owned = model.owned(end).iter();
+            owned.any(|&it| model.kind(it) == K::Multiplicity)
+        });
         if ends.len() < 2
-            || (named && ends.len() > 2)
+            || (named && ends.len() > 2 && !listed)
             || ends.iter().any(|&end| self.declares_more(end))
         {
             return false;
@@ -1392,6 +1406,10 @@ impl Writer<'_> {
         }
         let message = self.message(elem);
         let mut line = format!("{indent}{}", self.prefix(elem));
+        line.push_str(match self.owned_but_not_featured(elem) {
+            true => "member ",
+            false => "",
+        });
         // what stands before any usage or feature stands before a
         // connector: `var connector vc from a to b;`
         let (words, said_before) = self.before_the_keyword(elem, true);
@@ -3170,6 +3188,14 @@ impl Writer<'_> {
             else {
                 continue;
             };
+            // what stands inside a feature redefining one of the library's
+            // inherits the library's under the same name
+            let borrowed = model
+                .naming_element(*first_at)
+                .is_some_and(|it| self.outside.contains_key(&it));
+            if borrowed && around[..depth].contains(first_at) {
+                continue;
+            }
             // a nearer declaration of the first name would be found first
             let shadowed = around[..depth]
                 .iter()
@@ -3258,7 +3284,11 @@ impl Writer<'_> {
         {
             return sysml_syntax::split_qualified(named).pop();
         }
-        model.effective_name(elem).map(str::to_string)
+        model
+            .effective_name(elem)
+            // `doc <a> /* ... */` answers to its short name alone
+            .or_else(|| model.effective_short_name(elem))
+            .map(str::to_string)
     }
 
     /// Whether `namespace` holds something other than `but` that answers
@@ -3349,6 +3379,52 @@ impl Writer<'_> {
         }
         "the top level".to_string()
     }
+}
+
+/// The unnamed chains a relationship reaches: `a.b` in `:> a.b`, or in
+/// the ends of a connector. A chain nothing reaches is a declaration,
+/// `feature chains a.b;`.
+fn chains_of_names(model: &Model) -> HashSet<ElementId> {
+    let chain = |it: &ElementId| {
+        model.kind(*it) == K::Feature
+            && model.name(*it).is_none()
+            && !model.chaining_feature(*it).is_empty()
+    };
+    // SysML declares no feature that is not a usage, and an expression
+    // that names one nothing at all: `first a.b` in a transition owns its
+    // chain outright
+    let only_named = model.ids().filter(|&it| {
+        model.owner(it).is_some_and(|owner| {
+            let kind = model.kind(owner);
+            [
+                K::Usage,
+                K::Definition,
+                K::InstantiationExpression,
+                K::FeatureReferenceExpression,
+            ]
+            .iter()
+            .any(|&it| kind.is_a(it))
+        })
+    });
+    let reached = model
+        .ids()
+        .filter(|&it| {
+            let kind = model.kind(it);
+            kind.is_a(K::Relationship) && !kind.is_a(K::Type)
+        })
+        .flat_map(|relation| {
+            let owner = model.owner(relation);
+            model
+                .props(relation)
+                .flat_map(|(_, value)| match value {
+                    Value::Ref(one) => vec![*one],
+                    Value::RefList(all) => all.clone(),
+                    _ => Vec::new(),
+                })
+                // its own steps and what features it say nothing of it
+                .filter(move |&reached| Some(reached) != owner)
+        });
+    only_named.chain(reached).filter(chain).collect()
 }
 
 /// What a relationship of this metaclass relates, as the properties that

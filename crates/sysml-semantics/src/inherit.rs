@@ -531,6 +531,11 @@ impl Workspace {
             for inherited in self.parameters_in_order(sup, seen) {
                 if !parameters.contains(&inherited) && !replaced.contains(&inherited) {
                     parameters.push(inherited);
+                    // what it stands in the place of is not inherited
+                    // beside it, by way of another supertype: `SendAction::
+                    // payload` and the `SendPerformance::payload` it
+                    // redefines are one parameter of `sendActions`
+                    replaced.extend(self.supertypes_of(inherited));
                 }
             }
         }

@@ -2540,6 +2540,8 @@ impl Parser<'_> {
         // expressions: `send x via p to q.r#(1)`
         let mut sends = led == SEND_KW;
         let mut assigns = led == ASSIGN_KW;
+        // whether a transition has come to what it does on the way
+        let mut effects = false;
         // `if c action t { }` and `while c action b { }` hand the node its
         // body as a declaration: `ActionBodyParameter = ( 'action'
         // UsageDeclaration? )? '{' ActionBodyItem* '}'`, once, after what
@@ -2832,6 +2834,14 @@ impl Parser<'_> {
                         }
                         continue;
                     }
+                    // `do send s to p { ... } then b;`: the body is of what
+                    // the transition does -- `TransitionSendActionUsage =
+                    // SendNodeDeclaration ( '{' ActionBodyItem* '}' )?`
+                    if effects && self.at(THEN_KW) {
+                        effects = false;
+                        operand = false;
+                        continue;
+                    }
                     return;
                 }
                 EOF | R_BRACE => {
@@ -2943,6 +2953,7 @@ impl Parser<'_> {
                 DO_KW => {
                     self.bump();
                     self.acts(DO_KW);
+                    effects = true;
                 }
                 ELSE_KW | AT_KW | AFTER_KW | WHEN_KW | UNTIL_KW | ASSIGN_KW | SEND_KW
                 | TERMINATE_KW | LOOP_KW | ORDERED_KW | NONUNIQUE_KW | SUBTYPE_KW | SUBSET_KW
@@ -3086,6 +3097,9 @@ impl Parser<'_> {
                     && k.is_def_kind_kw()
                     && (self.nth_is_name(1)
                         || (after_flow && self.nth(1) == L_BRACE)
+                        // `accept s do action { ... } then b;`: the
+                        // action a transition performs
+                        || (after_do && led != DO_KW && k == ACTION_KW && self.nth(1) == L_BRACE)
                         // `end a step all b`: KerML's `isSufficient ?=
                         // 'all'` opens a declaration
                         || self.nth(1) == ALL_KW

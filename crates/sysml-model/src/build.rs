@@ -184,6 +184,10 @@ fn build_node(
         {
             let flow = model.create(ElementKind::SuccessionAsUsage);
             model.add_owned(owner, flow);
+            let composite = crate::membership_kind(model, flow)
+                .is_a(ElementKind::FeatureMembership)
+                && composes(ElementKind::SuccessionAsUsage, model.kind(owner));
+            model.set(flow, "isComposite", Value::Bool(composite));
             built.source.push((flow, node.clone()));
             counts_source_end(model, flow, node, built);
         }
@@ -591,7 +595,13 @@ fn build_node(
                 // to it, not members of the node itself: `inputParameters()->size() = 2`
                 // counts a `for` loop's sequence and its body, however many statements
                 // the body is written with.
-                let under = body_parameter(model, id, &child).unwrap_or(id);
+                // And the body before the `then` of a transition is the
+                // effect's.
+                let carried = match model.maybe(id, "effectAction") {
+                    Some(Value::RefList(all)) if goes_on(&child) => all.first().copied(),
+                    _ => None,
+                };
+                let under = body_parameter(model, id, &child).or(carried).unwrap_or(id);
                 for member in child.children() {
                     // `loop { ... } until c;` is one node written as two statements, and what
                     // the `until` asks belongs to the loop before it -- a second loop
@@ -693,6 +703,14 @@ fn build_node(
         }
     }
     Some(id)
+}
+
+/// Whether the `then` of its statement is still to come after a body.
+fn goes_on(body: &SyntaxNode) -> bool {
+    std::iter::successors(body.next_sibling_or_token(), |it| {
+        it.next_sibling_or_token()
+    })
+    .any(|it| it.kind() == SyntaxKind::THEN_KW)
 }
 
 /// The loop an `until` written next closes, where the statement before
@@ -2329,7 +2347,9 @@ fn asked_after_if(node: &SyntaxNode) -> (String, Option<SyntaxNode>) {
         .children_with_tokens()
         .skip_while(|part| part.kind() != SyntaxKind::IF_KW)
         .skip(1)
-        .take_while(|part| part.kind() != SyntaxKind::THEN_KW)
+        // what a transition does on its way, `if c do a then b;`, is
+        // nothing it asks
+        .take_while(|part| !matches!(part.kind(), SyntaxKind::THEN_KW | SyntaxKind::DO_KW))
         .filter(|part| !part.kind().is_trivia())
         .collect();
     let words: Vec<String> = parts.iter().map(|it| it.to_string()).collect();
@@ -3393,6 +3413,12 @@ fn is_composite(node: &SyntaxNode, kind: ElementKind, owning: ElementKind) -> bo
     if !kind.is_a(ElementKind::Usage) {
         return has_token(node, SyntaxKind::COMPOSITE_KW);
     }
+    composes(kind, owning)
+}
+
+/// Whether what `owning` owns of kind `kind` is part of it, where the
+/// notation says nothing of it.
+fn composes(kind: ElementKind, owning: ElementKind) -> bool {
     // `validateAttributeDefinitionFeatures` and its usage twin --
     // "the features of an attribute are all referential". A data value
     // has no parts, so nothing declared inside one is something it is
