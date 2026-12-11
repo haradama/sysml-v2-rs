@@ -1338,10 +1338,11 @@ pub fn definition_diagram_with_imports(
     }
 
     let (groups, framed) = packages_of(model, &nodes);
-    for (at, second, package) in loose.packages {
-        let Some((held, frame)) = drawn_as(package, &index, (&groups, &framed)) else {
-            continue;
-        };
+    let drawn = |package| drawn_as(package, &index, (&groups, &framed));
+    let spots = loose.packages.into_iter();
+    for (at, second, (held, frame)) in
+        spots.filter_map(|(at, second, package)| Some((at, second, drawn(package)?)))
+    {
         let edge = &mut edges[at];
         match second {
             false => (edge.from, edge.frames.0) = (held, frame),
@@ -10608,6 +10609,18 @@ mod notation_tests {
             joined(&diagram),
             [("a", "b", Relation::Dependency, Some("d"))]
         );
+    }
+
+    #[test]
+    fn a_dependency_between_two_parts_of_one_box_is_drawn_inside_it() {
+        let diagram = internal(
+            "part def T { part a { part x; part y; } dependency from a::x to a::y; }\n",
+            "T",
+        );
+        assert!(diagram.edges.is_empty());
+        let links = &the_box(&diagram, "a").links;
+        assert_eq!((links[0].from, links[0].to), (0, 1));
+        assert_eq!(links[0].relation, Relation::Dependency);
     }
 
     #[test]
