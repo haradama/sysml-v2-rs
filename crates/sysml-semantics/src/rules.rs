@@ -749,6 +749,36 @@ macro_rules! typing {
     };
 }
 
+/// A row of [`TYPINGS`] that asks for one type: where two are written,
+/// one specializes the other, and the more general is no type of the
+/// feature besides it (`deriveFeatureType`).
+macro_rules! single {
+    ($name:literal, $metaclass:ident, $kind:ident, $says:literal) => {
+        sysml_model::Rule {
+            name: $name,
+            metaclass: ElementKind::$metaclass,
+            ocl: concat!(
+                "ownedSpecialization->selectByKind(FeatureTyping)->reject(isImplied)->forAll(t | t.type.oclIsKindOf(",
+                stringify!($kind),
+                ") and self.ownedSpecialization->selectByKind(FeatureTyping)->reject(isImplied)->forAll(u | t.type.specializes(u.type) or u.type.specializes(t.type)))"
+            ),
+            says: $says,
+        }
+    };
+}
+
+/// A row of [`TYPINGS`] about the ends of an interface.
+macro_rules! port_ends {
+    ($name:literal, $metaclass:ident, $says:literal) => {
+        sysml_model::Rule {
+            name: $name,
+            metaclass: ElementKind::$metaclass,
+            ocl: "ownedEndFeature->forAll(oclIsKindOf(PortUsage))",
+            says: $says,
+        }
+    };
+}
+
 /// What the abstract syntax holds the types of a feature to, where it
 /// narrows `type` by redefinition rather than by a constraint.
 ///
@@ -786,7 +816,9 @@ macro_rules! typing {
 ///
 /// One row per property whose chain of redefinitions reaches `type`; a
 /// property that only subsets (`itemDefinition`, `partDefinition`,
-/// `Step::behavior`) narrows nothing, and has no row. Each row is named by
+/// `Step::behavior`) narrows nothing, and has no row unless the text of
+/// the specification says what it does not: "A view usage must be defined
+/// by a single view definition" (7.26.2). Each row is named by
 /// the property, since the specification names no constraint for it, and
 /// asked only of the elements no more specific row is about: a port typed
 /// by an attribute breaks `OccurrenceUsage::occurrenceDefinition` as well,
@@ -796,7 +828,7 @@ const TYPINGS: &[sysml_model::Rule] = &[
         "The types of a Usage are Classifiers: `/definition : Classifier [0..*] {redefines type}`."),
     typing!("AttributeUsage::attributeDefinition", AttributeUsage, DataType,
         "The types of an AttributeUsage are DataTypes: `/attributeDefinition : DataType [0..*] {redefines definition}`."),
-    typing!("EnumerationUsage::enumerationDefinition", EnumerationUsage, EnumerationDefinition,
+    single!("EnumerationUsage::enumerationDefinition", EnumerationUsage, EnumerationDefinition,
         "The types of an EnumerationUsage are EnumerationDefinitions: `/enumerationDefinition : EnumerationDefinition [1] {redefines attributeDefinition}`."),
     typing!("OccurrenceUsage::occurrenceDefinition", OccurrenceUsage, Class, [ConnectorAsUsage],
         "An OccurrenceUsage is a Usage whose types are all Classes: `/occurrenceDefinition : Class [0..*] {redefines definition}`."),
@@ -808,14 +840,36 @@ const TYPINGS: &[sysml_model::Rule] = &[
         "The types of an AllocationUsage are AllocationDefinitions: `/allocationDefinition : AllocationDefinition [0..*] {redefines connectionDefinition}`, which redefines `association`."),
     typing!("ActionUsage::actionDefinition", ActionUsage, Behavior,
         "The types of an ActionUsage are Behaviors: `/actionDefinition : Behavior [0..*] {redefines behavior, occurrenceDefinition}`."),
-    typing!("CalculationUsage::calculationDefinition", CalculationUsage, Function,
+    single!("CalculationUsage::calculationDefinition", CalculationUsage, Function,
         "The types of a CalculationUsage are Functions: `/calculationDefinition : Function [0..1] {redefines function, actionDefinition}`."),
-    typing!("CaseUsage::caseDefinition", CaseUsage, CaseDefinition,
+    single!("CaseUsage::caseDefinition", CaseUsage, CaseDefinition,
         "The types of a CaseUsage are CaseDefinitions: `/caseDefinition : CaseDefinition [0..1] {redefines calculationDefinition}`."),
-    typing!("AnalysisCaseUsage::analysisCaseDefinition", AnalysisCaseUsage, AnalysisCaseDefinition,
+    single!("AnalysisCaseUsage::analysisCaseDefinition", AnalysisCaseUsage, AnalysisCaseDefinition,
         "The types of an AnalysisCaseUsage are AnalysisCaseDefinitions: `/analysisCaseDefinition : AnalysisCaseDefinition [0..1] {redefines caseDefinition}`."),
-    typing!("UseCaseUsage::useCaseDefinition", UseCaseUsage, UseCaseDefinition,
+    single!("UseCaseUsage::useCaseDefinition", UseCaseUsage, UseCaseDefinition,
         "The types of a UseCaseUsage are UseCaseDefinitions: `/useCaseDefinition : UseCaseDefinition [0..1] {redefines caseDefinition}`."),
+    single!("VerificationCaseUsage::verificationCaseDefinition", VerificationCaseUsage, VerificationCaseDefinition,
+        "A VerificationCaseUsage is typed by a single VerificationCaseDefinition: `/verificationCaseDefinition : VerificationCaseDefinition [0..1] {subsets caseDefinition}`."),
+    single!("ConstraintUsage::constraintDefinition", ConstraintUsage, Predicate,
+        "A ConstraintUsage is typed by a single Predicate: `/constraintDefinition : Predicate [0..1] {redefines predicate}`."),
+    single!("RequirementUsage::requirementDefinition", RequirementUsage, RequirementDefinition,
+        "A RequirementUsage is typed by a single RequirementDefinition: `/requirementDefinition : RequirementDefinition [0..1] {redefines constraintDefinition}`."),
+    single!("ConcernUsage::concernDefinition", ConcernUsage, ConcernDefinition,
+        "A ConcernUsage is typed by a single ConcernDefinition: `/concernDefinition : ConcernDefinition [0..1] {redefines requirementDefinition}`."),
+    single!("ViewpointUsage::viewpointDefinition", ViewpointUsage, ViewpointDefinition,
+        "A ViewpointUsage is typed by a single ViewpointDefinition: `/viewpointDefinition : ViewpointDefinition [0..1] {redefines requirementDefinition}`."),
+    single!("ViewUsage::viewDefinition", ViewUsage, ViewDefinition,
+        "A ViewUsage is typed by a single ViewDefinition: `/viewDefinition : ViewDefinition [0..1] {redefines partDefinition}`."),
+    single!("RenderingUsage::renderingDefinition", RenderingUsage, RenderingDefinition,
+        "A RenderingUsage is typed by a single RenderingDefinition: `/renderingDefinition : RenderingDefinition [0..1] {redefines partDefinition}`."),
+    typing!("ConnectionUsage::connectionDefinition", ConnectionUsage, Association,
+        "The types of a ConnectionUsage are Associations: `/connectionDefinition : AssociationStructure [0..*] {redefines association}`."),
+    typing!("FlowUsage::flowDefinition", FlowUsage, Interaction,
+        "The types of a FlowUsage are Interactions: `/flowDefinition : Interaction [0..*] {redefines actionDefinition, interaction}`."),
+    port_ends!("InterfaceDefinition::interfaceEnd", InterfaceDefinition,
+        "The ends of an InterfaceDefinition are PortUsages: `/interfaceEnd : PortUsage [0..*] {redefines connectionEnd}`."),
+    port_ends!("InterfaceUsage::interfaceEnd", InterfaceUsage,
+        "The ends of an InterfaceUsage are PortUsages: \"All the end features of an interface definition or usage must be port usages\" (SysML 7.14.2)."),
 ];
 
 /// The property a derivation is about, read off its name where the body
@@ -3087,7 +3141,9 @@ impl Scope<'_> {
             return Some(self.specializes(typed, of));
         }
         if kind.is_a(ElementKind::FeatureReferenceExpression) {
-            let referent = sysml_model::referent_of(model, expr)?;
+            let members = model.owned(expr);
+            let referent = sysml_model::referent_of(model, expr)
+                .or_else(|| members.iter().find_map(|&it| named_by(model, it)))?;
             // a reference to an expression comes to what that one
             // evaluates to, which is not what it specializes
             if model.kind(referent).is_a(ElementKind::Expression) {
@@ -3143,12 +3199,8 @@ impl Scope<'_> {
             let mut queue = self.ws.supertypes(expr);
             let model = self.ws.model();
             queue.extend(model.types_of(expr));
-            queue.extend(model.owned(expr).iter().filter_map(|&child| {
-                match (model.kind(child), model.maybe(child, "memberElement")) {
-                    (ElementKind::Membership, Some(Value::Ref(it))) => Some(*it),
-                    _ => None,
-                }
-            }));
+            let members = model.owned(expr).iter();
+            queue.extend(members.filter_map(|&it| named_by(model, it)));
             let mut seen = vec![expr];
             while let Some(up) = queue.pop() {
                 if seen.contains(&up) {
@@ -3161,6 +3213,9 @@ impl Scope<'_> {
                 queue.extend(self.ws.supertypes(up));
             }
             return None;
+        }
+        if let (ElementKind::Expression, [inner]) = (kind, &self.operands(expr)[..]) {
+            return self.result_specializes(*inner, of);
         }
         None
     }
@@ -3188,13 +3243,16 @@ impl Scope<'_> {
             if is_bare_relationship(model.kind(child)) {
                 continue;
             }
-            if model.kind(child).is_a(ElementKind::Feature)
+            if is_expression(child) {
+                found.push(child);
+            } else if model.kind(child).is_a(ElementKind::Feature)
                 && sysml_model::membership_kind(model, child)
                     != ElementKind::ReturnParameterMembership
             {
                 // the parameter's value, held by the `FeatureValue` the
                 // parameter owns
                 for &held in model.owned(child) {
+                    found.extend(Some(held).filter(|&it| is_expression(it)));
                     found.extend(model.owned(held).iter().copied().filter(|&it| {
                         model.kind(held) == ElementKind::FeatureValue && is_expression(it)
                     }));
@@ -3610,6 +3668,12 @@ fn role_of_one(ws: &Workspace, member: ElementId) -> Option<Role> {
         Some(role @ (Role::Return | Role::Subject | Role::Objective | Role::Render)) => Some(role),
         _ => None,
     }
+}
+
+/// What a membership that owns nothing names.
+fn named_by(model: &sysml_model::Model, member: ElementId) -> Option<ElementId> {
+    let named = model.maybe(member, "memberElement")?.as_id();
+    named.filter(|_| model.kind(member) == ElementKind::Membership)
 }
 
 /// Whether an element is owned as a relationship rather than as a
@@ -5359,6 +5423,49 @@ mod tests {
                 .all(|it| it.rule != "validateSubsettingFeaturingTypes"),
             "{checked:?}"
         );
+    }
+
+    /// What an expression comes to is read off whichever shape holds it:
+    /// the membership naming what it refers to, and the expression it
+    /// stands for, owned outright or by what it is handed.
+    #[test]
+    fn what_an_expression_comes_to_is_read_off_the_shape_it_has() {
+        let mut ws = Workspace::new();
+        let text = "package ScalarValues { attribute def Boolean; }\n\
+                    package P { attribute yes : ScalarValues::Boolean; }\n";
+        ws.add_file("test.sysml", text);
+        ws.resolve_all();
+        let boolean = ws.named_globally("ScalarValues::Boolean").unwrap();
+        let yes = ws.named_globally("P::yes").unwrap();
+        let model = &mut ws.model;
+        let mut under = |owner: Option<ElementId>, kind: ElementKind| {
+            let it = model.create(kind);
+            if let Some(owner) = owner {
+                model.add_owned(owner, it);
+            }
+            it
+        };
+        let wraps = under(None, ElementKind::Expression);
+        let literal = under(Some(wraps), ElementKind::LiteralBoolean);
+        let refers = under(None, ElementKind::FeatureReferenceExpression);
+        let member = under(Some(refers), ElementKind::Membership);
+        let asks = under(None, ElementKind::OperatorExpression);
+        let handed = under(Some(asks), ElementKind::Feature);
+        let held = under(Some(handed), ElementKind::LiteralBoolean);
+        model.set(member, "memberElement", Value::Ref(yes));
+        let present = HashSet::new();
+        let mut scope = Scope {
+            ws: &mut ws,
+            bound: HashMap::new(),
+            self_: Val::Elem(wraps),
+            implicit: None,
+            depth: 0,
+            present: &present,
+        };
+        assert_eq!(scope.operands(wraps), [literal]);
+        assert_eq!(scope.operands(asks), [held]);
+        assert_eq!(scope.result_specializes(wraps, boolean), Some(true));
+        assert_eq!(scope.result_specializes(refers, boolean), Some(true));
     }
 
     /// A derivation that leads to itself is given up on.

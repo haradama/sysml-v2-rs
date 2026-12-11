@@ -204,6 +204,9 @@ impl<'a> Generator<'a> {
             {
                 let path = binding(model, id).and_then(|bound| bound.get(binding::ITEM).cloned());
                 for &requirement in verified {
+                    // `verify requirement : R;` restates `R`, whose stub
+                    // is the one there is
+                    let requirement = model.type_of(requirement).unwrap_or(requirement);
                     claims
                         .verifications
                         .entry(requirement)

@@ -176,6 +176,136 @@ fn a_definition_is_no_value() {
     }
 }
 
+/// `referencedFeature=[Feature|QualifiedName]`, and the same of every
+/// other place that refers to a feature: a definition there is no more
+/// what the name means than it is in `part x :> D;`.
+#[test]
+fn what_is_referred_to_as_a_feature_is_one() {
+    for written in [
+        "part car { perform D; }",
+        "part car { exhibit D; }",
+        "part car { event D; }",
+        "part car { assert D; }",
+        "part car { satisfy D; }",
+        "part car { satisfy requirement r : R by D; }",
+        "part car { connect D to p; }",
+        "part car { connect p to Pkg; }",
+        "part car { allocate p to D; }",
+        "part car { bind p = D; }",
+        "part car { flow from p.q to D; }",
+        "part car { message from D to p; }",
+        "requirement r { require D; }",
+        "requirement r { assume D; }",
+        "requirement r { frame D; }",
+        "view v { render D; }",
+        "use case u { include D; }",
+        "verification v { objective { verify D; } }",
+        "variation part v { variant D; }",
+        "action a { action b; first D then b; }",
+        "action a { first D; }",
+        "action a { action b; if D then b; }",
+        "action a { send p to D; }",
+        "action a { send D to p; }",
+        "action a { accept x : D via D; }",
+        "action a { for i in D { } }",
+        "action a { assign D := 1; }",
+        "action a { while not D { } }",
+        "state s { state t; transition first D then t; }",
+        "state s { state t; transition first t then D; }",
+        "state s { entry D; }",
+        "calc c { D }",
+        "part x[D];",
+        "attribute x = -D;",
+        "attribute x = if D ? 1 else 2;",
+        "attribute x = (p, D);",
+        "attribute x = D.?{ in y; true };",
+        "part x : Pkg;",
+        "#Pkg part x;",
+        "@Pkg;",
+        "action a { accept x : Pkg; }",
+    ] {
+        let text = format!(
+            "package P {{ package Pkg; part def D; requirement def R; part p {{ out item q; }} {written} }}"
+        );
+        assert_eq!(wrong_kinds("m.sysml", &text), 1, "{written}");
+    }
+    // a type asked about, cast to or read the metadata of is no feature,
+    // and `self` is what it is written in
+    for written in [
+        "attribute x = p istype D;",
+        "attribute x = (p as D);",
+        "attribute x = D.metadata;",
+        "attribute x = (p, p).{ in y; y };",
+        "attribute x = -self;",
+        "action a { send p to self; }",
+        "satisfy requirement r : R by p;",
+    ] {
+        let text = format!(
+            "package P {{ part def D; requirement def R; part p; part o {{ {written} }} }}"
+        );
+        assert_eq!(wrong_kinds("m.sysml", &text), 0, "{written}");
+    }
+}
+
+/// And the same of what KerML relates: a feature where the abstract
+/// syntax has one, a classifier or a type where it has that.
+#[test]
+fn what_a_relationship_relates_is_what_it_is_declared_to() {
+    for written in [
+        "connector c from K to f;",
+        "succession s first K then f;",
+        "binding b of f = K;",
+        "flow w from K to f;",
+        "subset f :> K;",
+        "subset K :> f;",
+        "redefinition f :>> K;",
+        "inverse f of K;",
+        "feature x inverse of K;",
+        "typing f : Pkg;",
+        "typing K : K;",
+        "feature x ~ Pkg;",
+        "conjugate K ~ Pkg;",
+        "disjoint K from Pkg;",
+        "class x disjoint from Pkg;",
+        "feature x featured by Pkg;",
+        "featuring x of f by Pkg;",
+        "subtype K :> Pkg;",
+        "subclassifier K :> f;",
+        "class x unions Pkg;",
+        "class x intersects Pkg;",
+        "class x differences Pkg;",
+        "feature x chains f.K;",
+        "type x specializes Pkg;",
+    ] {
+        let text =
+            format!("package P {{ package Pkg; class K; feature f {{ class K; }} {written} }}");
+        assert_eq!(wrong_kinds("m.kerml", &text), 1, "{written}");
+    }
+    for written in [
+        "subtype K :> f;",
+        "type x specializes f;",
+        "typing f : K;",
+        "disjoint K from f;",
+        "class x unions K, f;",
+    ] {
+        let text = format!("package P {{ class K; feature f; {written} }}");
+        assert_eq!(wrong_kinds("m.kerml", &text), 0, "{written}");
+    }
+}
+
+/// The names in `text` that reach something, and the wrong kind of it.
+fn wrong_kinds(file: &str, text: &str) -> usize {
+    let mut ws = Workspace::default();
+    ws.add_file(file, text);
+    ws.resolve_all();
+    let missing = ws.unresolved();
+    assert!(
+        missing.iter().all(|it| it.wrong_kind.is_some()),
+        "{text}: {missing:?}"
+    );
+    missing.len()
+}
+
 /// `ConnectorEnd` owns a reference subsetting of the chain it is written
 /// as, so what the connector relates is that chain.
 #[test]

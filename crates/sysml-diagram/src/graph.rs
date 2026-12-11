@@ -3578,10 +3578,11 @@ fn inferred_ref(model: &Model, usage: ElementId) -> bool {
         || referenced_feature(model, usage).is_some()
         || owning.is_a(ElementKind::DataType)
         || owning.is_a(ElementKind::AttributeUsage)
-        // a port owns nothing composite but its nested ports, and a port
-        // on anything else is a place to connect and not a part
-        || (owning.is_a(ElementKind::PortDefinition) || owning.is_a(ElementKind::PortUsage))
-            != kind.is_a(ElementKind::PortUsage);
+        // a port on anything but a port is a place to connect and not a
+        // part
+        || kind.is_a(ElementKind::PortUsage)
+            && !owning.is_a(ElementKind::PortDefinition)
+            && !owning.is_a(ElementKind::PortUsage);
     !implied && sysml_model::membership_kind(model, usage) == ElementKind::FeatureMembership
 }
 

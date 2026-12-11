@@ -108,6 +108,9 @@ pub struct Unresolved {
     /// a;` reaches the part `a` where a classifier is wanted. Such a name
     /// is no missing import and no misspelling, and is not said to be.
     pub wrong_kind: Option<(ElementId, ElementKind)>,
+    /// What the last part of the name was looked for in, where that part
+    /// alone is missing: what `a` is, of `a.cc`.
+    pub within: Option<ElementId>,
 }
 
 /// A successfully resolved reference (for go-to-definition etc.).
@@ -440,6 +443,10 @@ pub struct Workspace {
     /// wrong kind of thing, with the kind it had to be: handed to the
     /// miss recorded next, which is that lookup's.
     wrong_kind: Option<(ElementId, ElementKind)>,
+    /// What the last part of the last name looked up was not found in,
+    /// where every part before it was found: the missing name's, as
+    /// `wrong_kind` is.
+    stopped: Option<ElementId>,
     /// The elements whose cached supertypes or semantic bases were
     /// worked out while a name was missing, and so are only as
     /// complete as the workspace was at the time.
@@ -496,7 +503,7 @@ impl Clone for Workspace {
             // resolved to nothing before one is not settled
             globals: HashMap::new(),
             declared: self.declared.clone(),
-            expressions: Vec::new(),
+            expressions: self.expressions.clone(),
             redefining: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
@@ -513,6 +520,7 @@ impl Clone for Workspace {
             depth: 0,
             misses: self.misses,
             wrong_kind: None,
+            stopped: None,
             incomplete: self.incomplete.clone(),
             origin: self.root,
             imports: self.imports.clone(),
@@ -567,6 +575,7 @@ impl Workspace {
             depth: 0,
             misses: 0,
             wrong_kind: None,
+            stopped: None,
             incomplete: HashSet::new(),
             origin: root,
             imports: HashMap::new(),
@@ -666,6 +675,12 @@ impl Workspace {
     /// The outermost elements a file declares.
     pub fn file_roots(&self, file: usize) -> &[ElementId] {
         &self.files[file].roots
+    }
+
+    /// Whether a file has been resolved whole. One added and not resolved
+    /// yet answers lookups as any does, and says nothing of its own.
+    pub fn is_resolved(&self, file: usize) -> bool {
+        self.settled.contains(&file)
     }
 
     /// Every reference that found nothing, with where it was written.
@@ -1102,8 +1117,9 @@ impl Workspace {
         // `a.cc` is a feature chain, and what it missed is `cc` among the
         // features reached through `a`: what is offered for it is written
         // the same way, `a.c`, since a name spelled from the root put in
-        // its place means another feature altogether. And no import brings
-        // a feature of `a` into scope, so nothing is "declared as" for it.
+        // its place means another feature altogether, and so does one that
+        // `a` does not have. And no import brings a feature of `a` into
+        // scope, so nothing is "declared as" for it.
         let chained: Vec<Option<&str>> = wanted
             .iter()
             .map(|it| it.rfind('.').map(|at| &it[..at]))
@@ -1113,6 +1129,20 @@ impl Workspace {
             .map(|it| it.rsplit(['.', ':']).next().unwrap_or(it))
             .collect();
         let lowered: Vec<String> = asked.iter().map(|it| it.to_lowercase()).collect();
+
+        // what each chain could have gone on to
+        let reached: Vec<HashSet<ElementId>> = wanted
+            .iter()
+            .zip(&chained)
+            .map(|(name, chain)| {
+                let asked_of = self
+                    .unresolved
+                    .iter()
+                    .filter(|it| chain.is_some() && it.name == *name)
+                    .find_map(|it| it.within);
+                asked_of.map_or_else(HashSet::new, |it| self.features_reached(it))
+            })
+            .collect();
 
         let mut elsewhere: Vec<Vec<ElementId>> = vec![Vec::new(); wanted.len()];
         let mut near: Vec<Vec<(u8, usize, usize, ElementId)>> = vec![Vec::new(); wanted.len()];
@@ -1127,6 +1157,9 @@ impl Workspace {
         for (id, name) in self.named_elements() {
             let spelled = name.to_lowercase();
             for (at, needle) in lowered.iter().enumerate() {
+                if chained[at].is_some() && !reached[at].contains(&id) {
+                    continue;
+                }
                 // Names are case-sensitive, so "declared as" -- a claim
                 // that this is the very name, wanting only an import --
                 // holds of the exact spelling alone. `B` is not
@@ -1179,7 +1212,9 @@ impl Workspace {
         (0..wanted.len())
             .map(|at| {
                 let mut ranked = std::mem::take(&mut near[at]);
-                ranked.retain(|&(_, _, _, id)| self.can_be_named_from_outside(id));
+                ranked.retain(|&(_, _, _, id)| {
+                    chained[at].is_some() || self.can_be_named_from_outside(id)
+                });
                 ranked.sort_by_key(|&(kind, off, len, id)| (kind, off, len, id));
                 let written = |id: ElementId| match chained[at] {
                     Some(through) => {
@@ -1245,6 +1280,30 @@ impl Workspace {
                 self.model.name(it).is_some()
                     && self.model.member_visibility(it) != Some(sysml_model::Vis::Private)
             })
+    }
+
+    /// The features a chain may go on to after `from`: its own and those
+    /// it has from what it specializes, as the lookup that missed among
+    /// them worked that out.
+    fn features_reached(&self, from: ElementId) -> HashSet<ElementId> {
+        let mut types = vec![from];
+        let mut at = 0;
+        while let Some(it) = types.get(at) {
+            let further = self.supertypes.get(it).into_iter().flatten().copied();
+            let further: Vec<ElementId> = further.filter(|it| !types.contains(it)).collect();
+            types.extend(further);
+            at += 1;
+        }
+        types
+            .iter()
+            .flat_map(|&it| self.model.owned(it))
+            .copied()
+            .filter(|&it| self.model.kind(it).is_a(ElementKind::Feature))
+            .filter(|&it| {
+                let written = self.model.member_visibility(it);
+                written.is_none_or(|it| it == sysml_model::Vis::Public)
+            })
+            .collect()
     }
 
     /// The names that may legally be written at a point in a file: the

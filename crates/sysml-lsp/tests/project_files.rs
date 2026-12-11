@@ -687,3 +687,75 @@ fn a_buffer_with_no_file_under_it_is_what_the_project_resolves_against() {
     client.stop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// What an unedited file says does not depend on whether the file it
+/// names is saved. `Wheel` in `a` and in `c` is the one `Base` has, before
+/// `b` is edited and after: `c` misses no name without `b`, and reads a
+/// file that does.
+#[test]
+fn an_unsaved_file_changes_nothing_of_what_names_it() {
+    let root = workspace("sysml-lsp-unsaved-neighbour-test");
+    let texts = [
+        (
+            "a.sysml",
+            "package A { private import B::*; part def Wheel; part def Car :> Base {\n\
+             part w : Wheel;\n} }\n",
+        ),
+        (
+            "b.sysml",
+            "package B { part def Base { part def Wheel; } }\n",
+        ),
+        (
+            "c.sysml",
+            "package C { private import A::*; part def Truck :> Car {\n\
+             part w : Wheel;\n} }\n",
+        ),
+        (
+            "d.sysml",
+            "package D { part def Wheel;\npart w : Wheel;\n }\n",
+        ),
+    ];
+    for (name, text) in texts {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let (mut client, handle) = over(&root);
+    let uri = |name: &str| lsp_types::Url::from_file_path(root.join(name)).unwrap();
+    for (name, text) in texts {
+        client.notify(
+            lsp_types::notification::DidOpenTextDocument::METHOD,
+            json!({ "textDocument": {
+                "uri": uri(name), "languageId": "sysml", "version": 1, "text": text
+            }}),
+        );
+        client.diagnostics_for(uri(name).as_str());
+    }
+    let wheels = |client: &mut Client| -> Vec<String> {
+        ["a.sysml", "c.sysml", "d.sysml"]
+            .iter()
+            .map(|name| {
+                let found = client.request(
+                    lsp_types::request::GotoDefinition::METHOD,
+                    json!({
+                        "textDocument": { "uri": uri(name) },
+                        "position": { "line": 1, "character": 10 }
+                    }),
+                );
+                let at = found["uri"].as_str().unwrap_or("nothing");
+                at.rsplit('/').next().unwrap_or(at).to_string()
+            })
+            .collect()
+    };
+    let saved = wheels(&mut client);
+    assert_eq!(saved, ["b.sysml", "b.sysml", "d.sysml"]);
+    for version in 2..4 {
+        client.notify(
+            lsp_types::notification::DidChangeTextDocument::METHOD,
+            json!({
+                "textDocument": { "uri": uri("b.sysml"), "version": version },
+                "contentChanges": [{ "text": format!("{}{}", " ".repeat(version), texts[1].1) }]
+            }),
+        );
+        assert_eq!(wheels(&mut client), saved);
+    }
+    client.stop(handle);
+}

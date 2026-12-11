@@ -721,16 +721,22 @@ pub(crate) fn expected_kind(
     part: SyntaxKind,
     is_definition: bool,
     declaring: ElementKind,
-) -> Option<ElementKind> {
+) -> ElementKind {
     match part {
-        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW if is_definition => declaring
-            .is_a(ElementKind::Classifier)
-            .then_some(ElementKind::Classifier),
+        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW
+            if is_definition && declaring.is_a(ElementKind::Classifier) =>
+        {
+            ElementKind::Classifier
+        }
+        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW if is_definition => ElementKind::Type,
         SyntaxKind::SUBSETTING
         | SyntaxKind::CROSSES_KW
         | SyntaxKind::REDEFINITION
-        | SyntaxKind::REFERENCES => Some(ElementKind::Feature),
-        _ => None,
+        | SyntaxKind::REFERENCES
+        | SyntaxKind::CHAINS_KW
+        | SyntaxKind::INVERSE_KW => ElementKind::Feature,
+        // a typing, `unions`, `disjoint from`, `featured by` and the rest
+        _ => ElementKind::Type,
     }
 }
 
@@ -822,6 +828,17 @@ pub(crate) fn relation_ends(kind: ElementKind) -> Option<(SyntaxKind, &'static s
         _ => return None,
     };
     Some(ends)
+}
+
+/// What the abstract syntax declares those two ends to be.
+pub(crate) fn relation_end_kinds(kind: ElementKind) -> (ElementKind, ElementKind) {
+    use ElementKind::*;
+    match kind {
+        Subclassification => (Classifier, Classifier),
+        Subsetting | Redefinition | FeatureInverting => (Feature, Feature),
+        FeatureTyping | TypeFeaturing => (Feature, Type),
+        _ => (Type, Type),
+    }
 }
 
 /// The reference written directly after `keyword`, if the next thing is one.

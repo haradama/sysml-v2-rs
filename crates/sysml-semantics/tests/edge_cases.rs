@@ -316,7 +316,7 @@ fn what_a_model_means_by_naming_something_it_already_has() {
     // `include x[0..*]` — the brackets are how many times, not which one
     let include_ws = ws(&[(
         "u.sysml",
-        "package U {\n\tuse case def Fuel { actor fueler; }\n\tuse case def Drive { include Fuel[0..*] { actor :>> fueler; } }\n}\n",
+        "package U {\n\tuse case def Fuel { actor fueler; }\n\tuse case fuel : Fuel;\n\tuse case def Drive { include fuel[0..*] { actor :>> fueler; } }\n}\n",
     )]);
     assert!(
         include_ws.unresolved().is_empty(),
@@ -327,7 +327,7 @@ fn what_a_model_means_by_naming_something_it_already_has() {
     // `render asElementTable` renders by what it names, as `perform` does
     let render_ws = ws(&[(
         "v.sysml",
-        "package V {\n\trendering def AsTable { view columnView; }\n\tview v { render AsTable { view :>> columnView; } }\n}\n",
+        "package V {\n\trendering AsTable { view columnView; }\n\tview v { render AsTable { view :>> columnView; } }\n}\n",
     )]);
     assert!(
         render_ws.unresolved().is_empty(),
@@ -428,7 +428,7 @@ fn a_parameter_redefines_the_one_at_its_position_and_not_the_one_of_its_name() {
 fn a_base_type_behind_a_condition_offers_every_side_of_it() {
     let ws = ws(&[(
         "m.sysml",
-        "package P {\n    metadata def SemanticMetadata { attribute baseType; }\n    part def Left { attribute onlyLeft; }\n    part def Right { attribute onlyRight; }\n    metadata def Either :> SemanticMetadata {\n        :>> baseType = if true ? Left else Right;\n    }\n    #Either part def W { attribute :>> onlyLeft; attribute :>> onlyRight; }\n}\n",
+        "package P {\n    metadata def SemanticMetadata { attribute baseType; }\n    part def Left { attribute onlyLeft; }\n    part def Right { attribute onlyRight; }\n    part left : Left;\n    part right : Right;\n    metadata def Either :> SemanticMetadata {\n        :>> baseType = if true ? left else right;\n    }\n    #Either part def W { attribute :>> onlyLeft; attribute :>> onlyRight; }\n}\n",
     )]);
     assert!(ws.unresolved().is_empty(), "{:?}", ws.unresolved());
 }

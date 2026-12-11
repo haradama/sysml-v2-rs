@@ -620,6 +620,181 @@ const REJECTED: &[(&str, &str, &[&str])] = &[
         "package P {\n\tpart def D;\n\tpart def C { part q : D { part r : D; } }\n\tconnection def A { end x : D crosses y.q.r; end y : C; }\n}\n",
         &["validateCrossSubsettingCrossedFeature"],
     ),
+    (
+        "a calculation typed by two",
+        "package P {\n\tcalc def A;\n\tcalc def B;\n\tpart x { calc c : A, B; }\n}\n",
+        &["CalculationUsage::calculationDefinition"],
+    ),
+    (
+        "a calculation typed by one and what it specializes",
+        "package P {\n\tcalc def A;\n\tcalc def B :> A;\n\tpart x { calc c : A, B; calc d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a case typed by two",
+        "package P {\n\tcase def A;\n\tcase def B;\n\tpart x { case c : A, B; }\n}\n",
+        &["CaseUsage::caseDefinition"],
+    ),
+    (
+        "a case typed by one and what it specializes",
+        "package P {\n\tcase def A;\n\tcase def B :> A;\n\tpart x { case c : A, B; case d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "an analysis case typed by two",
+        "package P {\n\tanalysis def A;\n\tanalysis def B;\n\tpart x { analysis c : A, B; }\n}\n",
+        &["AnalysisCaseUsage::analysisCaseDefinition"],
+    ),
+    (
+        "an analysis case typed by one and what it specializes",
+        "package P {\n\tanalysis def A;\n\tanalysis def B :> A;\n\tpart x { analysis c : A, B; analysis d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a use case typed by two",
+        "package P {\n\tuse case def A;\n\tuse case def B;\n\tpart x { use case c : A, B; }\n}\n",
+        &["UseCaseUsage::useCaseDefinition"],
+    ),
+    (
+        "a use case typed by one and what it specializes",
+        "package P {\n\tuse case def A;\n\tuse case def B :> A;\n\tpart x { use case c : A, B; use case d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a verification case typed by two",
+        "package P {\n\tverification def A;\n\tverification def B;\n\tpart x { verification c : A, B; }\n}\n",
+        &["VerificationCaseUsage::verificationCaseDefinition"],
+    ),
+    (
+        "a verification case typed by one and what it specializes",
+        "package P {\n\tverification def A;\n\tverification def B :> A;\n\tpart x { verification c : A, B; verification d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a requirement typed by two",
+        "package P {\n\trequirement def A;\n\trequirement def B;\n\tpart x { requirement c : A, B; }\n}\n",
+        &["RequirementUsage::requirementDefinition"],
+    ),
+    (
+        "a requirement typed by one and what it specializes",
+        "package P {\n\trequirement def A;\n\trequirement def B :> A;\n\tpart x { requirement c : A, B; requirement d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a concern typed by two",
+        "package P {\n\tconcern def A;\n\tconcern def B;\n\tpart x { concern c : A, B; }\n}\n",
+        &["ConcernUsage::concernDefinition"],
+    ),
+    (
+        "a concern typed by one and what it specializes",
+        "package P {\n\tconcern def A;\n\tconcern def B :> A;\n\tpart x { concern c : A, B; concern d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a viewpoint typed by two",
+        "package P {\n\tviewpoint def A;\n\tviewpoint def B;\n\tpart x { viewpoint c : A, B; }\n}\n",
+        &["ViewpointUsage::viewpointDefinition"],
+    ),
+    (
+        "a viewpoint typed by one and what it specializes",
+        "package P {\n\tviewpoint def A;\n\tviewpoint def B :> A;\n\tpart x { viewpoint c : A, B; viewpoint d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a constraint typed by two",
+        "package P {\n\tconstraint def A;\n\tconstraint def B;\n\tpart x { constraint c : A, B; }\n}\n",
+        &["ConstraintUsage::constraintDefinition"],
+    ),
+    (
+        "a constraint typed by one and what it specializes",
+        "package P {\n\tconstraint def A;\n\tconstraint def B :> A;\n\tpart x { constraint c : A, B; constraint d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a view typed by two",
+        "package P {\n\tview def A;\n\tview def B;\n\tpart x { view c : A, B; }\n}\n",
+        &["ViewUsage::viewDefinition"],
+    ),
+    (
+        "a view typed by one and what it specializes",
+        "package P {\n\tview def A;\n\tview def B :> A;\n\tpart x { view c : A, B; view d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a rendering typed by two",
+        "package P {\n\trendering def A;\n\trendering def B;\n\tpart x { rendering c : A, B; }\n}\n",
+        &["RenderingUsage::renderingDefinition"],
+    ),
+    (
+        "a rendering typed by one and what it specializes",
+        "package P {\n\trendering def A;\n\trendering def B :> A;\n\tpart x { rendering c : A, B; rendering d :> c : A; }\n}\n",
+        &[],
+    ),
+    (
+        "a requirement typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { requirement c : A; }\n}\n",
+        &["RequirementUsage::requirementDefinition"],
+    ),
+    (
+        "a concern typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { concern c : A; }\n}\n",
+        &["ConcernUsage::concernDefinition"],
+    ),
+    (
+        "a viewpoint typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { viewpoint c : A; }\n}\n",
+        &["ViewpointUsage::viewpointDefinition"],
+    ),
+    (
+        "a constraint typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { constraint c : A; }\n}\n",
+        &["ConstraintUsage::constraintDefinition"],
+    ),
+    (
+        "a view typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { view c : A; }\n}\n",
+        &["ViewUsage::viewDefinition"],
+    ),
+    (
+        "a rendering typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { rendering c : A; }\n}\n",
+        &["RenderingUsage::renderingDefinition"],
+    ),
+    (
+        "an enumeration typed by two",
+        "package P {\n\tenum def A { a; }\n\tenum def B { b; }\n\tpart x { enum c : A, B; }\n}\n",
+        &["EnumerationUsage::enumerationDefinition"],
+    ),
+    (
+        "a connection typed by a part definition",
+        "package P {\n\tpart def A;\n\tpart x { part a; part b; connection c : A connect a to b; }\n}\n",
+        &["ConnectionUsage::connectionDefinition"],
+    ),
+    (
+        "a flow typed by an action definition",
+        "package P {\n\taction def A;\n\tpart x { part a; part b; flow f : A from a to b; }\n}\n",
+        &["FlowUsage::flowDefinition"],
+    ),
+    (
+        "an interface between parts",
+        "package P {\n\tinterface def I { end part a; end port b; }\n\tpart x { port q; interface { end c ::> q; end part d ::> q; } }\n}\n",
+        &["InterfaceDefinition::interfaceEnd", "InterfaceUsage::interfaceEnd"],
+    ),
+    (
+        "a part that a port is made of",
+        "package P {\n\tport def D { part a; ref part b; port c; in item d; attribute e; }\n\tport p { part a; ref part b; port c; }\n}\n",
+        &["validatePortDefinitionOwnedUsagesNotComposite", "validatePortUsageNestedUsagesNotComposite"],
+    ),
+    (
+        "what happens in a port in order",
+        "package P {\n\tport p { event occurrence a; then event occurrence b; }\n}\n",
+        &[],
+    ),
+    (
+        "a then in a parallel state",
+        "package P {\n\tstate def D parallel { state a; then b; state b; }\n\tstate s parallel { state a; then b; state b; }\n}\n",
+        &["validateStateDefinitionParallelSubactions", "validateStateUsageParallelSubactions"],
+    ),
 ];
 
 #[test]
