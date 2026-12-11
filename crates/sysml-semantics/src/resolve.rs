@@ -479,7 +479,7 @@ impl Workspace {
                         part_kind,
                         &t.segments,
                         may_name_itself(part_kind, is_definition),
-                        expected_kind(part_kind, is_definition, self.model.kind(id)),
+                        Some(expected_kind(part_kind, is_definition, self.model.kind(id))),
                     )
                 });
                 match found {

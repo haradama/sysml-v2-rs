@@ -721,28 +721,22 @@ pub(crate) fn expected_kind(
     part: SyntaxKind,
     is_definition: bool,
     declaring: ElementKind,
-) -> Option<ElementKind> {
+) -> ElementKind {
     match part {
         SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW
             if is_definition && declaring.is_a(ElementKind::Classifier) =>
         {
-            Some(ElementKind::Classifier)
+            ElementKind::Classifier
         }
-        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW if is_definition => Some(ElementKind::Type),
+        SyntaxKind::SUBSETTING | SyntaxKind::CROSSES_KW if is_definition => ElementKind::Type,
         SyntaxKind::SUBSETTING
         | SyntaxKind::CROSSES_KW
         | SyntaxKind::REDEFINITION
         | SyntaxKind::REFERENCES
         | SyntaxKind::CHAINS_KW
-        | SyntaxKind::INVERSE_KW => Some(ElementKind::Feature),
-        SyntaxKind::TYPING
-        | SyntaxKind::UNIONS_KW
-        | SyntaxKind::INTERSECTS_KW
-        | SyntaxKind::DIFFERENCES_KW
-        | SyntaxKind::DISJOINT_KW
-        | SyntaxKind::CONJUGATES_KW
-        | SyntaxKind::FEATURED_KW => Some(ElementKind::Type),
-        _ => None,
+        | SyntaxKind::INVERSE_KW => ElementKind::Feature,
+        // a typing, `unions`, `disjoint from`, `featured by` and the rest
+        _ => ElementKind::Type,
     }
 }
 
