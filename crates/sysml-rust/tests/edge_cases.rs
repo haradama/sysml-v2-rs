@@ -3385,3 +3385,14 @@ fn a_name_over_two_lines_and_one_called_std_still_compile() {
     assert!(rust.contains("pub struct std_ {"), "{rust}");
     compiles(&rust);
 }
+
+/// `accept S via 5` listens through a value that is no name.
+#[test]
+fn what_an_accept_listens_through_is_said_though_it_has_no_name() {
+    let rust = generate(
+        "package S { item def Go; state def W { entry; then a; state a; state b; \
+         transition first a accept Go via 5 then b; } }",
+    )
+    .unwrap();
+    assert!(rust.contains("accepts through"), "{rust}");
+}

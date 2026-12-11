@@ -3618,10 +3618,16 @@ fn identified(model: &Model, element: ElementId, name: &str) -> String {
 
 /// The types a usage declares after its colon, and nothing where it
 /// declares none: what it subsets or redefines is typed, but that typing
-/// is not something its own declaration wrote.
+/// is not something its own declaration wrote. Nor is the one that makes
+/// every `enum red;` of a `Colour` a `Colour`.
 fn declared_type(model: &Model, usage: ElementId) -> Option<String> {
     let declared: Vec<String> = model
-        .types_of(usage)
+        .owned(usage)
+        .iter()
+        .filter(|&&rel| {
+            model.kind(rel).is_a(ElementKind::FeatureTyping) && !model.flag(rel, "isImplied")
+        })
+        .filter_map(|&rel| model.maybe(rel, "type").and_then(Value::as_id))
         .filter_map(|ty| {
             // `ConjugatedPortTyping = '~' QualifiedName`: the tilde is the
             // notation's and the name after it the port definition's, not

@@ -896,8 +896,13 @@ impl Writer<'_> {
             // "A Usage parsed with isEnd = true for which mayTimeVary =
             // true must also have isConstant set to true, even though this
             // is not explicitly notated": an end that is constant is one
-            // the notation leaves it unsaid of
+            // the notation leaves it unsaid of -- but for one of nothing
+            // that varies, which says so itself
             (true, _) => {
+                let varies_in = model
+                    .owner(elem)
+                    .is_some_and(|it| model.kind(it).is_a(K::Type));
+                let unsaid = end && (varies_in || self.cross_feature(elem).is_some());
                 modifiers.extend(end.then_some("end"));
                 modifiers.extend(flag("isDerived").then_some("derived"));
                 // `abstract` goes without saying of a variation
@@ -905,7 +910,7 @@ impl Writer<'_> {
                 modifiers.extend(varies.then_some("variation"));
                 let is_abstract = flag("isAbstract") && !flag("isVariation");
                 modifiers.extend((is_abstract && !abstract_unsaid).then_some("abstract"));
-                modifiers.extend((flag("isConstant") && !end).then_some("constant"));
+                modifiers.extend((flag("isConstant") && !unsaid).then_some("constant"));
             }
         }
         words.extend(modifiers.iter().map(|it| it.to_string()));

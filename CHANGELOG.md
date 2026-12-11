@@ -29,6 +29,8 @@ Read and looked up:
 - `accept s do action { ... } then b;` is one transition, which goes on
   past the body; `connect`, `bind` and `first` take metadata and an end
   in front; and the end of a `binding x ::> a = b` keeps its name.
+- The `constant` in `end constant x part f;` is the cross feature's, and
+  `end a succession flow f ...` is a succession flow.
 - `then b;` after a state is a transition; transitions, control nodes
   and payloads keep what they declare; several `chains` clauses are one
   chain; interface ends are ports.
@@ -60,7 +62,10 @@ Generated Rust and plans:
   constraint` is negated; guards are translated with their units; a state
   machine starts where its entry goes; handed values are converted or
   declined.
-- `rustgen` and `plan` say more of what they leave out.
+- `rustgen` and `plan` say more of what they leave out; `accept Go via
+  5` is among it.
+- A plan says what a definition asserts, in `asserts`, and what the
+  states of a machine do, in `state_actions`.
 - What is generated compiles where a name has a line break in it, and
   where a definition is called `std`.
 
@@ -75,6 +80,9 @@ Diagrams:
 - A swimlane view runs down the page in the order of the flow, with what
   nobody performs in a column beside the lanes. What was in no lane was
   in one row above them all.
+- An enumeration's value, or a variant, is not drawn with the type it has
+  by being one. A drawing of a thousand lines and more takes about half
+  as long.
 - What two connections say of their ends is no longer written one over
   the other.
 - `import --diagram` draws a document as `diagram` draws the file it

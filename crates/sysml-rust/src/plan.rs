@@ -159,6 +159,10 @@ pub struct Definition {
     /// What it does on the way out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_exit: Option<String>,
+    /// What it does on the way into, in and out of the states inside it,
+    /// for those that do anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_actions: Vec<StateActions>,
     /// What moves it between them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<Transition>,
@@ -192,6 +196,51 @@ pub struct Definition {
     /// whole of why the two parts are there together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<Connection>,
+    /// What it claims holds of itself: `assert constraint`, and `assert
+    /// not` for what does not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asserts: Vec<Assertion>,
+}
+
+/// What a state inside a state machine does, each by the name of the
+/// action or of what types it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StateActions {
+    /// The state, written as a transition writes it: `on`, and `on.idle`
+    /// for one inside another.
+    pub state: String,
+    /// What it does on the way in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_entry: Option<String>,
+    /// What it does for as long as it is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub during: Option<String>,
+    /// What it does on the way out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_exit: Option<String>,
+}
+
+/// One thing a definition claims.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Assertion {
+    /// What the model calls it, where it calls it anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the claim is that it does not hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negated: bool,
+    /// The constraint claimed, qualified, where it is one declared
+    /// elsewhere.
+    #[serde(rename = "of", default, skip_serializing_if = "Option::is_none")]
+    pub constraint: Option<String>,
+    /// The condition, as the model wrote it, where it is written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// What the model says it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
 }
 
 /// One feature of a definition, with everything a generator must ask
@@ -765,6 +814,7 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
         on_entry: acting(ws, &owned, Role::Entry),
         during: acting(ws, &owned, Role::Do),
         on_exit: acting(ws, &owned, Role::Exit),
+        state_actions: state_actions(ws, &owned),
         transitions: transitions(ws, &owned, shape == "state machine"),
         returns: {
             let result = owned
@@ -807,6 +857,14 @@ fn definition(ws: &mut Workspace, id: ElementId, shape: &'static str) -> Definit
             mine.into_iter()
                 .filter_map(|child| connection(ws, child))
                 .collect()
+        },
+        asserts: {
+            let mine: Vec<ElementId> = owned
+                .iter()
+                .copied()
+                .filter(|&child| ws.model().kind(child) == ElementKind::AssertConstraintUsage)
+                .collect();
+            mine.into_iter().map(|child| assertion(ws, child)).collect()
         },
     }
 }
@@ -1115,6 +1173,52 @@ fn acting(ws: &Workspace, owned: &[ElementId], role: Role) -> Option<String> {
             .and_then(|ty| model.name(ty))
             .map(str::to_string)
     })
+}
+
+/// What the states among `owned` do, and those inside them.
+fn state_actions(ws: &Workspace, owned: &[ElementId]) -> Vec<StateActions> {
+    let model = ws.model();
+    let mut all = Vec::new();
+    let states = owned.iter().copied();
+    for state in states.filter(|&it| model.kind(it) == ElementKind::StateUsage) {
+        let inside = model.owned(state);
+        let Some(named) = state_path(model, state) else {
+            continue;
+        };
+        let does = StateActions {
+            state: named,
+            on_entry: acting(ws, inside, Role::Entry),
+            during: acting(ws, inside, Role::Do),
+            on_exit: acting(ws, inside, Role::Exit),
+        };
+        if [&does.on_entry, &does.during, &does.on_exit] != [&None; 3] {
+            all.push(does);
+        }
+        all.extend(state_actions(ws, inside));
+    }
+    all
+}
+
+/// What an `assert constraint` claims: a constraint declared elsewhere,
+/// which it is typed by or refers to, or the condition in its own body.
+fn assertion(ws: &mut Workspace, usage: ElementId) -> Assertion {
+    let model = ws.model();
+    let referred = model.owned(usage).iter().find_map(|&rel| {
+        let refers =
+            model.kind(rel) == ElementKind::ReferenceSubsetting && !model.flag(rel, "isImplied");
+        model
+            .maybe(rel, "referencedFeature")
+            .filter(|_| refers)
+            .and_then(Value::as_id)
+    });
+    let claimed = referred.or_else(|| model.type_of(usage));
+    Assertion {
+        name: model.name(usage).map(str::to_string),
+        negated: model.flag(usage, "isNegated"),
+        expression: expression_of(ws, usage),
+        constraint: claimed.map(|it| ws.qualified_name_of(it)),
+        documentation: ws.documentation_of(usage),
+    }
 }
 
 /// The result expression of a calculation or constraint, as written.

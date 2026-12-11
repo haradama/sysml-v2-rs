@@ -10,7 +10,7 @@
 
 use elkrs::alg_layered::options_gen::{
     SPACING_EDGE_EDGE_BETWEEN_LAYERS, SPACING_EDGE_NODE_BETWEEN_LAYERS,
-    SPACING_NODE_NODE_BETWEEN_LAYERS,
+    SPACING_NODE_NODE_BETWEEN_LAYERS, THOROUGHNESS,
 };
 use elkrs::core::engine::RecursiveGraphLayoutEngine;
 use elkrs::core::options_gen::{
@@ -374,6 +374,12 @@ impl Built {
 /// engine sets apart as components rather than as nodes.
 fn spaced(options: &elkrs::graph::properties::PropertyMap, diagram: &Diagram, style: &Style) {
     let apart = style.h_gap.max(2.0 * border_room(diagram, style));
+    // The engine arranges each layer seven times over and keeps the one
+    // with the fewest crossings. Past a thousand lines that is most of the
+    // time it takes, over a drawing nobody follows line by line.
+    if diagram.edges.len() > 1000 {
+        options.set(&THOROUGHNESS, 1);
+    }
     options.set(&SPACING_NODE_NODE, apart);
     options.set(&SPACING_COMPONENT_COMPONENT, apart);
     options.set(&SPACING_NODE_NODE_BETWEEN_LAYERS, style.v_gap);
@@ -651,6 +657,22 @@ mod tests {
             .position(|node| node.name == name)
             .unwrap_or_else(|| panic!("no box named {name}"));
         &layout.placed[node]
+    }
+
+    /// Past a thousand lines a layer is arranged the once.
+    #[test]
+    fn a_drawing_of_a_thousand_lines_is_arranged_with_less_care() {
+        let mut diagram = diagram();
+        let asked = |diagram: &Diagram| {
+            let graph = ElkGraph::new();
+            let options = &graph.node(graph.root).properties;
+            spaced(options, diagram, &Style::default());
+            options.get(&THOROUGHNESS)
+        };
+        assert_eq!(asked(&diagram), 7);
+        let line = diagram.edges[0].clone();
+        diagram.edges.resize(1001, line);
+        assert_eq!(asked(&diagram), 1);
     }
 
     #[test]

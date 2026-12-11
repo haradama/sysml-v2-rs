@@ -2123,7 +2123,10 @@ fn reify_action_arguments(
                 .children()
                 .find(|it| it.kind() == SyntaxKind::VALUE)
                 .and_then(|value| value.children().find(|it| it.kind().is_expression())),
-            Some(keyword) => operand_after_in(node, *keyword, window),
+            // a name, or `via 5` and `to (if a ? b else c)`
+            Some(keyword) => operand_after_in(node, *keyword, window).or_else(|| {
+                node_after_in(node, *keyword, window).filter(|it| it.kind().is_expression())
+            }),
             // `assign a.b := 1;` assigns to the `b` of what `a` comes to:
             // `AssignmentTargetParameter = ( ownedRelationship +=
             // AssignmentTargetBinding '.' )?`
@@ -3472,11 +3475,13 @@ fn composes(kind: ElementKind, owning: ElementKind) -> bool {
 /// )? ...`, with `EndFeaturePrefix : Feature = ( isConstant ?= 'const' {
 /// isVariable = true } )? isEnd ?= 'end'`. Read off the statement the
 /// cross feature was built from, `const end [1] feature a;` made the
-/// `[1]` constant and left `a` as it was.
+/// `[1]` constant and left `a` as it was. (SysML has nothing before its
+/// `end`, and the `constant` of `end constant x part a;` is `x`'s.)
 fn takes_the_cross_feature(model: &mut Model, end: ElementId, cross: ElementId) {
     takes_the_end_role(model, end);
+    let before = !model.kind(end).is_a(ElementKind::Usage);
     for flag in ["isConstant", "isVariable"] {
-        if model.flag(cross, flag) && model.kind(end).feature(flag).is_some() {
+        if before && model.flag(cross, flag) && model.kind(end).feature(flag).is_some() {
             model.set(end, flag, Value::Bool(true));
             model.set(cross, flag, Value::Bool(false));
         }

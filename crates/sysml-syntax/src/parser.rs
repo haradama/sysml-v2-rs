@@ -3124,6 +3124,8 @@ impl Parser<'_> {
                     && k.is_def_kind_kw()
                     && (self.nth_is_name(1)
                         || (after_flow && self.nth(1) == L_BRACE)
+                        // `end a succession flow f from x to y;`
+                        || (k == SUCCESSION_KW && self.nth(1) == FLOW_KW)
                         // `accept s do action { ... } then b;`: the
                         // action a transition performs
                         || (after_do && led != DO_KW && k == ACTION_KW && self.nth(1) == L_BRACE)

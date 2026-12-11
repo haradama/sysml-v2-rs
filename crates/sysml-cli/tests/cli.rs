@@ -2138,3 +2138,18 @@ fn what_is_inside_a_redefinition_of_the_librarys_is_named_from_outside_it() {
     let text = std::fs::read_to_string(&back).unwrap();
     assert!(text.contains("part s :> W::subparts::q;"), "{text}");
 }
+
+/// An `enum red;` is a `Colour` by standing in one, and no drawing says
+/// that its declaration wrote so.
+#[test]
+fn a_drawn_value_of_an_enumeration_has_the_type_it_was_written_with() {
+    let dir = temp_dir("drawn-enumeration");
+    let text = "enum def Colour { enum red; } variation part def Way { variant part on : Other; \
+                variant part off; } part def Other;";
+    let model = write(&dir, "m.sysml", text);
+    let out = sysml(&["diagram", model.to_str().unwrap()]);
+    let svg = String::from_utf8_lossy(&out.stdout);
+    for said in [">red<", ">on : Other<", ">off<"] {
+        assert!(svg.contains(said), "{said}: {svg}");
+    }
+}

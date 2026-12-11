@@ -589,3 +589,37 @@ fn the_first_of_a_step_with_no_name_is_not_written() {
         of.sysml
     );
 }
+
+/// What stands between `end` and the name of a cross feature is said of
+/// the cross feature: an end is constant without saying so.
+#[test]
+fn a_constant_cross_feature_stays_one() {
+    let doc = document(
+        "m.sysml",
+        "connection def C { end constant x part f; end part g; }",
+    );
+    let of = |name: &str| doc.iter().find(|it| it["declaredName"] == name).unwrap();
+    assert_eq!(of("x")["isConstant"], true);
+    let text = written(&doc).sysml;
+    assert!(text.contains("end constant x part f;"), "{text}");
+}
+
+/// `end a succession flow f ...` is a succession flow, and `a` a feature.
+#[test]
+fn a_cross_feature_before_a_succession_flow_is_no_succession() {
+    kept(
+        "m.kerml",
+        "class A { feature a; feature b; }",
+        &[
+            "assoc X {",
+            "end c succession flow f from A::a to A::b;",
+            "}",
+        ],
+    );
+}
+
+/// An end of nothing that varies over time says it is constant.
+#[test]
+fn an_end_in_a_package_says_it_is_constant() {
+    kept("m.sysml", "", &["end constant attribute a;"]);
+}

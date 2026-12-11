@@ -720,3 +720,56 @@ fn a_note_stays_on_its_line_whatever_the_model_is_called() {
         "",
     );
 }
+
+/// What a part claims of itself, and what the states of a machine do.
+#[test]
+fn a_plan_says_what_is_asserted_and_what_each_state_does() {
+    let plan = plan_of(
+        "constraint def Small { in v : Real; v < 3.0 } action def Warm;\n\
+         part def Car { attribute m : Real; constraint ok { m > 0.0 }\n\
+         assert constraint c1 { m > 1.0 } assert constraint c2 : Small { in v = m; }\n\
+         assert not constraint { m > 9.0 } assert ok; }\n\
+         state def W { state on { entry action a : Warm; exit action b;\n\
+         state idle { do action d : Warm; } } state off; state { do action e; } }",
+    );
+    let said: Vec<_> = planned(&plan, "S::Car")
+        .asserts
+        .iter()
+        .map(|it| {
+            (
+                it.name.as_deref(),
+                it.negated,
+                it.constraint.as_deref(),
+                it.expression.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some("c1"), false, None, Some("m > 1.0")),
+            (Some("c2"), false, Some("S::Small"), None),
+            (None, true, None, Some("m > 9.0")),
+            (None, false, Some("S::Car::ok"), None),
+        ]
+    );
+    let does: Vec<_> = planned(&plan, "S::W")
+        .state_actions
+        .iter()
+        .map(|it| {
+            (
+                it.state.as_str(),
+                it.on_entry.as_deref(),
+                it.during.as_deref(),
+                it.on_exit.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        does,
+        [
+            ("on", Some("a"), None, Some("b")),
+            ("on.idle", None, Some("d"), None)
+        ]
+    );
+}
