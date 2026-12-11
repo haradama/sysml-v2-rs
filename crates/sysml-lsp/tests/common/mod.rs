@@ -26,8 +26,9 @@ use serde_json::{json, Value};
 
 /// How long a test waits on the server before calling it hung. Long
 /// enough that a corpus-sized project loading under coverage
-/// instrumentation is not mistaken for a deadlock.
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+/// instrumentation is not mistaken for a deadlock: the Vehicle example
+/// is twenty seconds of it, four at a time, and a hosted runner slower.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub struct Client {
     connection: Connection,
