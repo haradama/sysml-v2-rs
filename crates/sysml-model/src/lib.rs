@@ -1298,13 +1298,29 @@ impl Model {
             // `RequirementConstraintMembership` -- and a `satisfy spec
             // by v;` that answered to `spec` was brought in beside the
             // requirement itself by every `import P::**` over it.
+            // `Feature::namingFeature()` is of a feature, by what it
+            // redefines itself: `redefinition b redefines a;` in a package
+            // names neither the package nor `b`
+            if !self.kind(at).is_a(ElementKind::Feature) {
+                return None;
+            }
             let satisfies = self.kind(at).is_a(ElementKind::SatisfyRequirementUsage);
+            let of = at;
             at = self.owned(at).iter().find_map(|&rel| {
-                let target = match self.kind(rel) {
-                    ElementKind::Redefinition => "redefinedFeature",
-                    ElementKind::ReferenceSubsetting if !satisfies => "referencedFeature",
+                let (target, specific) = match self.kind(rel) {
+                    ElementKind::Redefinition => ("redefinedFeature", "redefiningFeature"),
+                    ElementKind::ReferenceSubsetting if !satisfies => {
+                        ("referencedFeature", "referencingFeature")
+                    }
                     _ => return None,
                 };
+                if self
+                    .maybe(rel, specific)
+                    .and_then(Value::as_id)
+                    .is_some_and(|it| it != of)
+                {
+                    return None;
+                }
                 self.maybe(rel, target).and_then(Value::as_id)
             })?;
         }

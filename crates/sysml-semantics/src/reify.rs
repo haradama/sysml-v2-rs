@@ -505,6 +505,12 @@ impl Workspace {
                     related.insert(0, source);
                     written_at.insert(0, node.text_range().start());
                     reached.insert(0, Reached::Beside(source));
+                } else if !self.model.kind(id).is_a(ElementKind::Flow) {
+                    // `part q { then part r; }`: the end it runs from is
+                    // there, and refers to nothing. Made of the one end,
+                    // the succession ran from `r`.
+                    written_at.insert(0, node.text_range().start());
+                    reached.insert(0, Reached::Nothing);
                 }
             }
         }
@@ -616,6 +622,9 @@ impl Workspace {
                 }
                 Reached::Beside(target) => {
                     self.end_reaching(holder, vec![target], None, (false, counted.take()))
+                }
+                Reached::Nothing => {
+                    self.end_reaching(holder, Vec::new(), None, (false, counted.take()))
                 }
             };
             ends.push((at, end));
@@ -853,12 +862,16 @@ impl Workspace {
         let declared = node
             .children()
             .find(|child| matches!(child.kind(), SyntaxKind::DEFINITION | SyntaxKind::USAGE))?;
+        // beside the connector, or in it where it is one of its ends:
+        // `then r ::> a3;`
         let owner = self.model.owner(connector)?;
-        self.model
-            .owned(owner)
-            .iter()
-            .copied()
-            .find(|member| self.source.get(member) == Some(&declared))
+        [owner, connector].into_iter().find_map(|holder| {
+            self.model
+                .owned(holder)
+                .iter()
+                .copied()
+                .find(|member| self.source.get(member) == Some(&declared))
+        })
     }
     /// What a `send`, an `accept` or an `assign` names.
     ///

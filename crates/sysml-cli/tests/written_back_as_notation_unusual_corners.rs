@@ -744,7 +744,8 @@ fn a_step_that_follows_nothing_is_a_succession_from_the_start() {
         "m.sysml",
         "package P { action def X { then a; action a; } }",
     );
-    says(&sysml, &["action a;"]);
+    // from an end that refers to nothing, to the action declared after it
+    says(&sysml, &["then action a;"]);
 }
 
 #[test]

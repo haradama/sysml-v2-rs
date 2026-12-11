@@ -133,6 +133,9 @@ enum Licence {
     Next,
     /// Anywhere in the tail.
     Throughout,
+    /// Anywhere, and what is declared is the end a cross feature was
+    /// written in front of: `end x : T feature y;`.
+    Crossing,
 }
 
 struct Parser<'t> {
@@ -534,6 +537,30 @@ impl Parser<'_> {
     /// ?= 'end' ...`, and KerML's `EndFeaturePrefix = ( isConstant ?=
     /// 'const' ... )? isEnd ?= 'end'`. What follows it is the end's cross
     /// feature or its own declaration, and is not held to this order.
+    /// Whether a prefix read after `end`, with nothing more before the
+    /// kind keyword, is a cross feature of its own: SysML's
+    /// `BasicUsagePrefix`, as `OwnedCrossFeature = BasicUsagePrefix
+    /// UsageDeclaration` declares nothing more. What is said of an
+    /// occurrence -- `individual`, `snapshot` -- is the end's own. KerML's
+    /// `OwnedCrossFeature = BasicFeaturePrefix FeatureDeclaration` has a
+    /// declaration, and `end const feature e;` says the end is constant.
+    fn crosses(&self, prefix: SyntaxKind) -> bool {
+        match self.dialect {
+            crate::Dialect::KerML => false,
+            crate::Dialect::SysML => matches!(
+                prefix,
+                IN_KW
+                    | OUT_KW
+                    | INOUT_KW
+                    | DERIVED_KW
+                    | ABSTRACT_KW
+                    | VARIATION_KW
+                    | CONSTANT_KW
+                    | REF_KW
+            ),
+        }
+    }
+
     fn prefixes_in_order(&mut self, prefixes: &[(SyntaxKind, std::ops::Range<usize>)]) {
         let place = |kind: SyntaxKind| match kind {
             MEMBER_KW | VARIANT_KW => 0,
@@ -658,6 +685,27 @@ impl Parser<'_> {
 
     /// Whether `kind` is written before this statement ends, outside any
     /// parentheses.
+    /// Whether a kind keyword, or a `ref`, is still to come in the
+    /// statement's head, before its value or body.
+    fn kind_ahead(&self) -> bool {
+        let mut depth = 0usize;
+        for token in self.tokens[self.pos..]
+            .iter()
+            .filter(|t| !t.kind.is_trivia())
+        {
+            match token.kind {
+                L_PAREN | L_BRACKET => depth += 1,
+                R_PAREN | R_BRACKET => depth = depth.saturating_sub(1),
+                SEMICOLON | L_BRACE | R_BRACE | EQ | COLON_EQ | DEFAULT_KW if depth == 0 => {
+                    return false
+                }
+                found if depth == 0 && (found == REF_KW || found.is_def_kind_kw()) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn statement_has(&self, kind: SyntaxKind) -> bool {
         let mut depth = 0usize;
         for token in self.tokens[self.pos..]
@@ -2036,6 +2084,13 @@ impl Parser<'_> {
         let mut written: Vec<SyntaxKind> = Vec::new();
         let mut prefixes: Vec<(SyntaxKind, std::ops::Range<usize>)> = Vec::new();
         let mut tagged = std::mem::take(&mut self.tagged_member);
+        // Where the cross feature an `end` carries stops, once one of its
+        // own prefixes has been read after the `end`
+        let mut crossed: Option<Checkpoint> = None;
+        // and where the last `ref` after it stood, which with no kind
+        // after it is the kind: `end constant ref r;` is `ReferenceUsage =
+        // EndUsagePrefix 'ref' Usage`, its cross feature `constant`
+        let mut referred: Option<(Checkpoint, Option<Checkpoint>)> = None;
         loop {
             if self.current().is_modifier_kw() {
                 let here = self.current();
@@ -2057,13 +2112,44 @@ impl Parser<'_> {
                     continue;
                 }
                 written.push(here);
+                if ended && here == REF_KW && self.dialect == crate::Dialect::SysML {
+                    referred = Some((self.checkpoint(), crossed));
+                }
                 self.bump();
+                if ended && self.crosses(here) {
+                    crossed = Some(self.checkpoint());
+                }
             } else if self.at(HASH) && self.nth_starts_qualified(1) {
                 tagged = true;
                 self.opt_prefix_metadata();
             } else {
                 break;
             }
+        }
+        // `end abstract flow f ...`, `end in var all y expr e;`: what
+        // stands between the `end` and the kind keyword is the cross
+        // feature -- `FeaturePrefix = ( EndFeaturePrefix ( ownedRelationship
+        // += OwnedCrossFeatureMember )? | BasicFeaturePrefix ) ...` and
+        // `OwnedCrossFeature = BasicFeaturePrefix FeatureDeclaration` --
+        // and not the end's, which may be none of derived, abstract,
+        // composite or a portion. Where it is only prefixes, the kind
+        // follows them here; with a declaration, the tail reads it.
+        let kind_follows = self.current().is_def_kind_kw() || self.at(MESSAGE_KW);
+        let split = match referred {
+            _ if kind_follows => crossed,
+            // the `ref` was the last prefix, and some went before it
+            Some((at, Some(_))) if !self.current().is_modifier_kw() && !self.kind_ahead() => {
+                Some(at)
+            }
+            _ => None,
+        };
+        if let Some(at) = split {
+            self.start_node_at(cp, USAGE);
+            self.declaring_effect = effect;
+            self.handed_body = handed;
+            self.definition_or_usage(at);
+            self.finish_node();
+            return;
         }
         // `abstract message messages : M ...` — message declarations after
         // modifiers behave like a usage kind
@@ -2219,7 +2305,12 @@ impl Parser<'_> {
         } else {
             // usages: only take a name the next token confirms, so that
             // `flow p1.torque to p2.torque;` keeps `p1.torque` an expression
-            if self.current().is_keyword() && self.keyword_declared() {
+            // `end <s> attribute :>> b;` -- after the cross feature, the
+            // kind of the end
+            if self.current().is_keyword()
+                && !(ended && !kinded && self.current().is_def_kind_kw())
+                && self.keyword_declared()
+            {
                 self.keyword_as_name();
             } else if !(self.carries_payload && self.ends_with_no_from(0)
                 // `connector d ::> x to a;`: with no `from`, the name is
@@ -2424,9 +2515,11 @@ impl Parser<'_> {
         };
         if is_metadata && node == USAGE {
             self.metadata_tail();
-        } else if ended {
+        } else if ended && !kinded {
             // `end x [1..*] feature y : T;` goes on to declare the end's
             // feature, which is what lets a kind keyword follow
+            self.element_tail_licensed(EOF, Licence::Crossing);
+        } else if ended {
             self.element_tail_licensed(EOF, Licence::Throughout);
         } else if prefixed && !kinded {
             // `in event occurrence e;`, `variation perform action a;`:
@@ -2614,7 +2707,8 @@ impl Parser<'_> {
                         | FRAME_KW
                 )
         };
-        let mut throughout = licence == Licence::Throughout;
+        let crossing = licence == Licence::Crossing;
+        let mut throughout = matches!(licence, Licence::Throughout | Licence::Crossing);
         let mut licensed = licence != Licence::No || opens(led);
         // Whether what was read last ends an operand -- a name, a type, a
         // value, a multiplicity -- that another may not follow until some
@@ -3120,9 +3214,16 @@ impl Parser<'_> {
                 // feature declaration ends the enclosing element, and so
                 // does the nameless `then action { ... }`, which declares
                 // the action the succession runs into
+                // `end <a> a ref;`: the `ref` is the kind of the end
+                REF_KW if crossing => {
+                    let nested = self.checkpoint();
+                    self.definition_or_usage(nested);
+                    return;
+                }
                 k if may_declare
                     && k.is_def_kind_kw()
-                    && (self.nth_is_name(1)
+                    && (crossing
+                        || self.nth_is_name(1)
                         || (after_flow && self.nth(1) == L_BRACE)
                         // `end a succession flow f from x to y;`
                         || (k == SUCCESSION_KW && self.nth(1) == FLOW_KW)
@@ -3838,7 +3939,7 @@ impl Parser<'_> {
             // `end u feature z : T;` names it `u`
             || self.at_name()
                 && self.declaring_end
-                && (self.nth(1) == HASH || self.nth(1).is_def_kind_kw())
+                && (matches!(self.nth(1), HASH | REF_KW) || self.nth(1).is_def_kind_kw())
         {
             self.opt_name();
         }

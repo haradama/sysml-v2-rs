@@ -245,6 +245,9 @@ enum Reached {
     Written(Vec<String>, Vec<usize>, Option<ElementId>),
     /// the neighbour standing in for an end the statement left unwritten
     Beside(ElementId),
+    /// nothing: `then b;` first in its body follows no step, and
+    /// `EmptySourceEndMember` is an end that refers to nothing
+    Nothing,
 }
 
 /// What a pass of resolution came to.

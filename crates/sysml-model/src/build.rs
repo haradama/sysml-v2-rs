@@ -653,7 +653,7 @@ fn build_node(
                 // have, and owns the cross feature written before it.
                 if crossed.as_ref().is_some_and(|it| *it == child) {
                     if let Some(end) = build_node(model, &child, owner, built) {
-                        takes_the_cross_feature(model, end, id);
+                        takes_the_cross_feature(model, end, id, node);
                     }
                     continue;
                 }
@@ -675,9 +675,16 @@ fn build_node(
                 let effect = kind == ElementKind::TransitionUsage && declares_effect(&child);
                 // an end a succession declares is the succession's, however
                 // the statement opens: `first [1] q ::> a then b;`
+                // and so is one written with no keyword at all: `first d
+                // ::> a then e ::> b;`, where `then action e ::> b;`
+                // declares a step beside it
                 let ends = kind.is_a(ElementKind::Connector)
                     && writes_an_end(&child)
-                    && crossing_clause(&child).is_some();
+                    && (crossing_clause(&child).is_some()
+                        || !child
+                            .children_with_tokens()
+                            .filter_map(|it| it.into_token())
+                            .any(|it| !it.kind().is_trivia()));
                 let parent = if handed || effect || ends || node.kind() != CONTROL_STMT {
                     Some(id)
                 } else {
@@ -3477,9 +3484,17 @@ fn composes(kind: ElementKind, owning: ElementKind) -> bool {
 /// cross feature was built from, `const end [1] feature a;` made the
 /// `[1]` constant and left `a` as it was. (SysML has nothing before its
 /// `end`, and the `constant` of `end constant x part a;` is `x`'s.)
-fn takes_the_cross_feature(model: &mut Model, end: ElementId, cross: ElementId) {
+fn takes_the_cross_feature(model: &mut Model, end: ElementId, cross: ElementId, node: &SyntaxNode) {
     takes_the_end_role(model, end);
-    let before = !model.kind(end).is_a(ElementKind::Usage);
+    // `const end abstract flow f;`, not `end const x feature f;`
+    let words: Vec<SyntaxKind> = node
+        .children_with_tokens()
+        .filter_map(|it| it.into_token())
+        .map(|it| it.kind())
+        .filter(|it| !it.is_trivia())
+        .collect();
+    let at = |word| words.iter().position(|&it| it == word);
+    let before = at(SyntaxKind::CONST_KW).is_some_and(|it| Some(it) < at(SyntaxKind::END_KW));
     for flag in ["isConstant", "isVariable"] {
         if before && model.flag(cross, flag) && model.kind(end).feature(flag).is_some() {
             model.set(end, flag, Value::Bool(true));
