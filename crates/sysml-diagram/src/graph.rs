@@ -2749,7 +2749,17 @@ fn satisfier_of(model: &Model, assertion: ElementId) -> Option<ElementId> {
 /// lines of its objective name.
 fn verified(model: &Model, case: ElementId) -> Vec<ElementId> {
     match model.maybe(case, "verifiedRequirement") {
-        Some(Value::RefList(requirements)) => requirements.clone(),
+        Some(Value::RefList(requirements)) => {
+            // `verify requirement r : R;` declares what it verifies, and
+            // it is what types it that is on the canvas
+            let declared_here =
+                |it| std::iter::successors(Some(it), |up| model.owner(*up)).any(|up| up == case);
+            let traced = requirements.iter().map(|&it| match declared_here(it) {
+                true => model.type_of(it).unwrap_or(it),
+                false => it,
+            });
+            traced.collect()
+        }
         _ => Vec::new(),
     }
 }

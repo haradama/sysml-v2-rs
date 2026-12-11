@@ -1797,6 +1797,11 @@ impl Writer<'_> {
             let _ = write!(self.out, "{indent}{prefix}then {counted}{written}");
             return true;
         }
+        // a `then b;` after a state is a transition, and what it follows
+        // the `entry` with is the one succession there
+        if self.in_a_state(elem) && model.member_role(source) != Some(Role::Entry) {
+            return false;
+        }
         let Some(named) = self.feature_ref(target) else {
             return false;
         };
@@ -1854,12 +1859,7 @@ impl Writer<'_> {
         if !self.says_nothing(elem, &skip) {
             return false;
         }
-        let in_state = model.owner(elem).is_some_and(|owner| {
-            matches!(
-                model.kind(owner),
-                K::StateDefinition | K::StateUsage | K::ExhibitStateUsage
-            )
-        });
+        let in_state = self.in_a_state(elem);
         let Some(target) = self.feature_ref(target) else {
             return false;
         };
@@ -1936,17 +1936,15 @@ impl Writer<'_> {
         let triggers = refs("triggerAction");
         let guards = refs("guardExpression");
         let effects = refs("effectAction");
-        let in_state = model.owner(elem).is_some_and(|owner| {
-            matches!(
-                model.kind(owner),
-                K::StateDefinition | K::StateUsage | K::ExhibitStateUsage
-            )
-        });
+        let in_state = self.in_a_state(elem);
         let mut line = format!("{indent}{}", self.prefix(elem));
         line.push_str(if in_state { "transition" } else { "succession" });
-        if let Some(name) = model.name(elem) {
-            let _ = write!(line, " {}", sysml_syntax::quote(name));
+        for name in self.called(elem) {
+            line.push(' ');
+            line.push_str(&name);
         }
+        // `transition t : T :> u first a then b;`
+        self.header(elem, &mut line, false);
         let _ = write!(line, " first {source}");
         if let Some(&trigger) = triggers.first() {
             let Some(said) = self.trigger(trigger).filter(|_| in_state) else {
@@ -1981,6 +1979,16 @@ impl Writer<'_> {
             .collect();
         self.finish(line, elem, depth, &skip);
         true
+    }
+
+    /// Whether an element is a member of a state's body.
+    fn in_a_state(&self, elem: ElementId) -> bool {
+        self.model.owner(elem).is_some_and(|owner| {
+            matches!(
+                self.model.kind(owner),
+                K::StateDefinition | K::StateUsage | K::ExhibitStateUsage
+            )
+        })
     }
 
     /// The names a declaration gives, as they are written: `<s> name`.
@@ -3468,7 +3476,7 @@ fn composite_by_default(kind: K, owning: K) -> bool {
         return false;
     }
     if owning.is_a(K::PortDefinition) || owning.is_a(K::PortUsage) {
-        return kind.is_a(K::PortUsage);
+        return !kind.is_a(K::SuccessionAsUsage) && !kind.is_a(K::BindingConnectorAsUsage);
     }
     !kind.is_a(K::PortUsage)
 }

@@ -3313,7 +3313,14 @@ fn edges(ws: &Workspace, open: &[usize]) -> Vec<Edge> {
         }
         if let Some(V::RefList(requirements)) = model.maybe(elem, "verifiedRequirement") {
             for &requirement in requirements {
-                add(elem, "verifies", requirement);
+                // `verify requirement r : R;` declares what it verifies,
+                // and traces to what types it as a satisfaction does
+                let mut above = std::iter::successors(Some(requirement), |it| model.owner(*it));
+                let traced = match above.any(|it| it == elem) {
+                    true => model.type_of(requirement).unwrap_or(requirement),
+                    false => requirement,
+                };
+                add(elem, "verifies", traced);
             }
         }
         // a connection of more than two ends is not a link between two

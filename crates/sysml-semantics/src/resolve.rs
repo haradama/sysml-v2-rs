@@ -79,7 +79,15 @@ impl Workspace {
                 // stands its documents on a resolved library, and a
                 // reach that re-entered it resolved most of it again
                 // and recorded every reference in it a second time
-                if !done.contains(&reference.from) || done.contains(&reference.target) {
+                if done.contains(&reference.target) {
+                    continue;
+                }
+                // what resolving itself added -- a transition's payload
+                // parameter, which its guard is read from -- is in no
+                // file's list, and what owns it is
+                let mut above =
+                    std::iter::successors(Some(reference.from), |&it| self.model.owner(it));
+                if !above.any(|it| done.contains(&it)) {
                     continue;
                 }
                 let elsewhere = self.elem_file.get(&reference.target).copied();
@@ -460,6 +468,9 @@ impl Workspace {
         node: &SyntaxNode,
         stats: &mut ResolveStats,
     ) {
+        // the steps of every `chains` the declaration writes: `feature f
+        // chains a chains b.c;` goes through all three
+        let mut chain = Vec::new();
         for (part_kind, targets) in relationship_parts(node) {
             for t in targets {
                 // `member step merge ... featured by
@@ -503,14 +514,13 @@ impl Workspace {
                             // each step and not each segment:
                             // `chains K::f.g` goes through `K::f`
                             // and never through the package
-                            let mut chain = Vec::new();
                             for &depth in &t.chain {
                                 if let Some(step) = self.resolve_from(id, &t.segments[..depth]) {
                                     self.reify(id, is_definition, part_kind, step);
                                     chain.push(step);
                                 }
                             }
-                            self.try_set(id, "chainingFeature", Value::RefList(chain));
+                            self.try_set(id, "chainingFeature", Value::RefList(chain.clone()));
                             continue;
                         }
                         // A dotted operand names a chain, not the feature at the end of it. The

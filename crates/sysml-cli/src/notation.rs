@@ -354,7 +354,7 @@ pub const NOTATION: &[Notation] = &[
                 \tverification def <'T.1'> PressureTest {\n\
                 \t\tsubject boiler : Boiler;\n\
                 \t\tobjective {\n\
-                \t\t\tverify SafePressure;\n\
+                \t\t\tverify requirement : SafePressure;\n\
                 \t\t}\n\
                 \t}\n\
                 }\n",
