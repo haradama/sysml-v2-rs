@@ -710,3 +710,13 @@ fn a_parameter_inherited_by_two_ways_is_one() {
     .rust;
     assert!(rust.contains("fn both(&mut self, x: f64);"), "{rust}");
 }
+
+#[test]
+fn a_note_stays_on_its_line_whatever_the_model_is_called() {
+    runs(
+        "part 'two\\nlines';\n\
+         part def P { part a; part b; connection 'two\\nmore' connect a to b; }",
+        "",
+        "",
+    );
+}

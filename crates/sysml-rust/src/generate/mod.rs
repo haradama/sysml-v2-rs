@@ -165,7 +165,7 @@ pub fn generate(model: &Model, roots: &[ElementId]) -> Result<Generated, Rustgen
     for (def, why) in &generator.skipped {
         let name = model.name(*def).expect("collected named");
         generator.open(OpenKind::Skipped, name, None, why);
-        writeln!(out, "\n// not generated: `{name}` -- {why}")
+        writeln!(out, "\n// not generated: `{}` -- {why}", on_one_line(name))
             .expect("writing to a String cannot fail");
     }
     for &root in roots {
@@ -175,7 +175,7 @@ pub fn generate(model: &Model, roots: &[ElementId]) -> Result<Generated, Rustgen
             };
             let name = model.effective_name(usage).unwrap_or("(unnamed)");
             generator.open(OpenKind::Skipped, name, None, &why);
-            writeln!(out, "\n// not generated: `{name}` -- {why}")
+            writeln!(out, "\n// not generated: `{}` -- {why}", on_one_line(name))
                 .expect("writing to a String cannot fail");
         }
     }

@@ -1009,12 +1009,12 @@ impl<'a> Generator<'a> {
             let called = model.name(member).map(|name| format!("`{name}` "));
             let ends = crate::plan::joined(model, member)
                 .map(|(from, to)| format!("from `{from}` to `{to}` "));
-            notes.push(format!(
+            notes.push(on_one_line(&format!(
                 "{}{}-- {} not generated",
                 called.unwrap_or_default(),
                 ends.unwrap_or_default(),
                 kind.name()
-            ));
+            )));
         }
         notes
     }
