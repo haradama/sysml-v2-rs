@@ -1472,7 +1472,11 @@ fn named(
             .named_elements()
             .map(|(id, _)| id)
             .filter(|id| {
-                ws.qualified_name_of(*id) == name || ws.qualified_name_written(*id) == name
+                let written = ws.qualified_name_written(*id);
+                let last = written.strip_suffix(name);
+                ws.qualified_name_of(*id) == name
+                    || last == Some("")
+                    || name.starts_with('\'') && last.is_some_and(|owner| owner.ends_with("::"))
             })
             .collect();
     }
@@ -1874,12 +1878,10 @@ fn rustgen(
 /// somewhere to go.
 ///
 /// What it can then do with the model is bounded by what a model on its
-/// own is enough for. Counting it is; drawing it is, since a diagram
-/// asks for elements and the relationships between them and nothing
-/// else. Checking the specification's constraints is not, and neither is
-/// writing the notation back out -- both want a workspace, which is
-/// files, and this document is not files. Rather than half-answer those,
-/// this does the two it can and says so.
+/// own is enough for. Counting it is; drawing it is, read again from the
+/// notation it would be written as ([`redrawn`]). Checking the
+/// specification's constraints is not: that wants a workspace, which is
+/// files, and this document is not files.
 fn import(
     path: &Path,
     diagram: Option<&Path>,

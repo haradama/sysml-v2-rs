@@ -713,12 +713,22 @@ impl<'a> Canvas<'a> {
                     // line as a whole: a detour bends, and a name offset to
                     // one side of the line's far end lands back across the
                     // run it is written over.
+                    //
+                    // An end that names a port stops at the square, whether
+                    // the box lists the port or the line brings the square
+                    // with it: an arrowhead run on to the border is under it.
+                    let squares = (edge.ends.0.is_some(), edge.ends.1.is_some());
                     let (first_toward, second_toward, run) = match route {
                         None => {
+                            let (one, other) = ((x1, y1), (x2, y2));
+                            let walked = [
+                                off_port(one, other, squares.0 && !first_is_port, self.style),
+                                off_port(other, one, squares.1 && !second_is_port, self.style),
+                            ];
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
-                                &[(x1, y1), (x2, y2)],
+                                &walked,
                                 (marker, class),
                                 true,
                             );
@@ -726,10 +736,8 @@ impl<'a> Canvas<'a> {
                         }
                         Some(Detour::Channel(channel)) => {
                             ((x1, y1), (x2, y2)) = detour;
-                            let (sx, sy) =
-                                off_port((x1, y1), (x1, channel), first_is_port, self.style);
-                            let (ex, ey) =
-                                off_port((x2, y2), (x2, channel), second_is_port, self.style);
+                            let (sx, sy) = off_port((x1, y1), (x1, channel), squares.0, self.style);
+                            let (ex, ey) = off_port((x2, y2), (x2, channel), squares.1, self.style);
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
@@ -748,20 +756,46 @@ impl<'a> Canvas<'a> {
                             // the engine came in by, so the end is brought
                             // round to it rather than drawn straight there,
                             // which ran through the box.
+                            //
+                            // Two squares of one box keep their bends at
+                            // heights of their own: at one height, a line
+                            // round to the one ran along a line round to
+                            // the other, and the two read as joined.
+                            let reach = |at: usize, name: &Option<String>| {
+                                let before = self
+                                    .anchors
+                                    .iter()
+                                    .filter(|anchor| anchor.at == at)
+                                    .position(|anchor| Some(&anchor.name) == name.as_ref());
+                                let nth = before.unwrap_or_default() % 4;
+                                self.style.padding * (1.0 + 0.5 * nth as f64)
+                            };
                             let mut walked = route.to_vec();
                             if let Some(anchor) = held.1 {
-                                walked = rejoin(self.layout, &walked, anchor, to, self.style);
+                                walked = rejoin(
+                                    self.layout,
+                                    &walked,
+                                    anchor,
+                                    to,
+                                    reach(edge.to, &edge.ends.1),
+                                );
                             }
                             if let Some(anchor) = held.0 {
                                 walked.reverse();
-                                walked = rejoin(self.layout, &walked, anchor, from, self.style);
+                                walked = rejoin(
+                                    self.layout,
+                                    &walked,
+                                    anchor,
+                                    from,
+                                    reach(edge.from, &edge.ends.0),
+                                );
                                 walked.reverse();
                             }
                             let last = walked.len() - 1;
                             let (start, finish) = (walked[0], walked[last]);
                             let toward = (walked[1], walked[last - 1]);
-                            walked[0] = off_port(start, toward.0, first_is_port, self.style);
-                            walked[last] = off_port(finish, toward.1, second_is_port, self.style);
+                            walked[0] = off_port(start, toward.0, squares.0, self.style);
+                            walked[last] = off_port(finish, toward.1, squares.1, self.style);
                             self.verge = self
                                 .verge
                                 .max(walked.iter().map(|&(x, _)| x).fold(0.0, f64::max));
@@ -783,10 +817,8 @@ impl<'a> Canvas<'a> {
                         Some(Detour::Sidestep(column)) => {
                             ((x1, y1), (x2, y2)) = detour;
                             let (first, second) = bands;
-                            let (sx, sy) =
-                                off_port((x1, y1), (x1, first), first_is_port, self.style);
-                            let (ex, ey) =
-                                off_port((x2, y2), (x2, second), second_is_port, self.style);
+                            let (sx, sy) = off_port((x1, y1), (x1, first), squares.0, self.style);
+                            let (ex, ey) = off_port((x2, y2), (x2, second), squares.1, self.style);
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
@@ -1547,14 +1579,13 @@ fn rejoin(
     route: &[(f64, f64)],
     (point, away): ((f64, f64), (f64, f64)),
     rect: &Placed,
-    style: &Style,
+    reach: f64,
 ) -> Vec<(f64, f64)> {
     let last = route.len() - 1;
     let met = route[last];
     if (met.0 - point.0).abs() < SAME && (met.1 - point.1).abs() < SAME {
         return route.to_vec();
     }
-    let reach = style.padding;
     // a little short of the border along the leg the engine came in on,
     // so the new bends start outside the box
     let before = route[last - 1];
@@ -3886,7 +3917,10 @@ mod tests {
         let square = (rect.x, rect.y + rect.height / 2.0);
         let route = [(rect.x - 40.0, square.1), square];
         let away = (square.0 - 10.0, square.1);
-        assert_eq!(rejoin(&layout, &route, (square, away), rect, &style), route);
+        assert_eq!(
+            rejoin(&layout, &route, (square, away), rect, style.padding),
+            route
+        );
     }
 
     /// The same drawing with its lines routed by the renderer rather
@@ -6781,5 +6815,50 @@ pub(crate) mod anchor_tests {
         let put = clear_spot(&aside, &[], &taken, &style);
         let rect = text_box(put, "middle", &aside.text, &style);
         assert!(!overlaps(&rect, &taken[0]), "{put:?}");
+    }
+
+    #[test]
+    fn two_lines_to_a_port_its_box_does_not_list_share_one_square() {
+        let ws = resolved(
+            "part def A { out item o; attribute v; }\n\
+             part def T {\n\
+             \tpart a : A; part b : A; part c : A;\n\
+             \tflow a.o to b.o; flow a.o to c.o; bind a.v = b.v; bind a.v = c.v;\n\
+             }\n",
+        );
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "T")
+            .map(|(id, _)| id)
+            .unwrap();
+        let svg = crate::render(
+            &crate::interconnection_diagram(ws.model(), owner),
+            &Style::default(),
+        );
+        let squares: Vec<f64> = svg
+            .lines()
+            .filter(|line| line.starts_with("<rect class=\"port\""))
+            .map(|line| anchor_tests::number(line, " y=\""))
+            .collect();
+        // two on `a`, and two each on `b` and on `c`
+        assert_eq!(squares.len(), 6, "{svg}");
+        // each line as its heights, in the order it walks them
+        let walked: Vec<Vec<f64>> = svg
+            .lines()
+            .filter(|line| line.starts_with("<path class=\"edge\""))
+            .map(|line| {
+                line.split(['V', '"'])
+                    .skip(1)
+                    .filter_map(|run| run.split_whitespace().next()?.parse().ok())
+                    .collect()
+            })
+            .collect();
+        // the two drawn round to a square run at heights of their own
+        let (flow, bind) = (walked[1][0], walked[3][0]);
+        assert!((flow - bind).abs() > 1.0, "{walked:?}");
+        // and an arrowhead stops at the square it points at, not under it
+        for line in &walked[..2] {
+            assert!(squares.contains(line.last().unwrap()), "{walked:?}");
+        }
     }
 }

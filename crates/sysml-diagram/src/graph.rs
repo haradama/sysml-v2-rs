@@ -1703,8 +1703,8 @@ fn enclosing_packages(model: &Model, element: ElementId) -> Vec<(ElementId, &str
 ///
 /// The same shape serves a `part def`, a `state def` and an `action def`,
 /// because all three are children of the definition related by a two-ended
-/// statement. Edges whose ends leave the definition, and self-edges
-/// between two features of one box, are left undrawn.
+/// statement. A line with an end that leaves the definition is not
+/// drawn, and is listed in [`Diagram::not_drawn`].
 pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<ElementId, usize> = HashMap::new();
@@ -10481,5 +10481,192 @@ mod notation_tests {
             .map(|node| lines(node).map(Feature::label).collect())
             .unwrap();
         assert_eq!(ports, ["pIn : ~PwrPort", "q : ~'a b'"]);
+    }
+
+    #[test]
+    fn a_line_between_two_parts_of_one_box_is_drawn_inside_it_wherever_it_is_written() {
+        let diagram = internal(
+            "part def P {\n\
+             \tpart a { part x { port p; } part y { port q; } }\n\
+             \tpart b;\n\
+             \tconnect a.x to a.y;\n\
+             \tconnect a.x.p to a.y.q;\n\
+             \tconnect a to b;\n\
+             }\n",
+            "P",
+        );
+        let a = the_box(&diagram, "a");
+        let links: Vec<_> = a
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.from,
+                    link.to,
+                    link.ends.0.as_deref(),
+                    link.ends.1.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(links, [(0, 1, None, None), (0, 1, Some("p"), Some("q"))]);
+        assert_eq!(reaching(&diagram), [("a".to_string(), "b".to_string())]);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn a_port_whose_name_is_quoted_is_the_port_its_line_ends_at() {
+        let diagram = internal(
+            "part def T {\n\
+             \tpart a { port 'data in'; }\n\
+             \tpart b { port q; }\n\
+             \tconnect a.'data in' to b.q;\n\
+             }\n",
+            "T",
+        );
+        let a = the_box(&diagram, "a");
+        let listed: Vec<&str> = lines(a).map(|line| line.name.as_str()).collect();
+        assert_eq!(listed, ["'data in'"]);
+        assert_eq!(diagram.edges[0].ends.0.as_deref(), Some("'data in'"));
+    }
+
+    #[test]
+    fn a_usage_in_no_package_is_a_box_as_one_in_a_package_is() {
+        let usages = "attribute x;\nport pt;\noccurrence o;\nitem i;\n";
+        assert_eq!(names(&whole(usages)), ["x", "pt", "o", "i"]);
+        let packaged = whole(&format!("package P {{ {usages} }}\n"));
+        assert_eq!(names(&packaged), ["x", "pt", "o", "i"]);
+    }
+
+    #[test]
+    fn a_dependency_between_packages_joins_their_frames() {
+        let diagram = whole(
+            "package P { part def X; }\npackage Q { part def Y; }\n\
+             dependency from P to Q;\ndependency from P::X to Q;\n",
+        );
+        let frames: Vec<_> = diagram.edges.iter().map(|edge| edge.frames).collect();
+        assert_eq!(frames, [(Some(0), Some(1)), (None, Some(1))]);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn a_package_with_nothing_drawn_in_it_is_a_folder_where_a_line_ends() {
+        let diagram = whole(
+            "package Top { package A; package B; package Lonely; attribute z;\n\
+             \tdependency Use from A to B; }\n",
+        );
+        let shapes: Vec<_> = diagram
+            .nodes
+            .iter()
+            .map(|node| (node.name.as_str(), node.shape == Shape::Package))
+            .collect();
+        assert_eq!(shapes, [("z", false), ("A", true), ("B", true)]);
+        assert_eq!(
+            joined(&diagram),
+            [("A", "B", Relation::Dependency, Some("Use"))]
+        );
+        // and both are inside the package that holds them
+        assert_eq!(diagram.groups[0].nodes, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_comment_about_a_package_is_joined_to_its_frame() {
+        let diagram = whole("package Q { part def Z; }\ncomment about Q, Q::Z /* both */\n");
+        let ends: Vec<_> = diagram
+            .edges
+            .iter()
+            .map(|edge| (edge.relation, edge.frames))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                (Relation::Annotation, (None, Some(0))),
+                (Relation::Annotation, (None, None))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_to_what_is_not_drawn_is_counted_as_left_out() {
+        let diagram = whole(
+            "part def A { attribute m; }\npart def B;\n\
+             dependency from A::m to B;\ncomment c /* x */\ncomment about c /* y */\n",
+        );
+        assert_eq!(joined(&diagram), []);
+        assert_eq!(
+            diagram.not_drawn,
+            ["dependency from A::m to B", "comment about c"]
+        );
+    }
+
+    #[test]
+    fn a_dependency_between_two_parts_is_a_line_of_the_interconnection_view() {
+        let diagram = internal(
+            "part def T { part a; part b; dependency d from a to b; }\n",
+            "T",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [("a", "b", Relation::Dependency, Some("d"))]
+        );
+    }
+
+    #[test]
+    fn an_item_is_a_box_and_an_attribute_is_one_only_where_a_line_ends_at_it() {
+        let diagram = internal(
+            "part def P {\n\
+             \titem fuel; part tank; occurrence trip; attribute seen; attribute plain;\n\
+             \tconnect tank to fuel; connect trip to fuel; bind seen = tank;\n\
+             }\n",
+            "P",
+        );
+        let mut boxes = names(&diagram);
+        boxes.sort();
+        assert_eq!(boxes, ["fuel", "seen", "tank", "trip"]);
+        assert_eq!(diagram.edges.len(), 3);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn an_action_s_own_parameters_are_the_ends_of_the_lines_that_name_them() {
+        let diagram = internal(
+            "action def A {\n\
+             \tin a; out b; in unused;\n\
+             \taction s { in i; out o; }\n\
+             \tbind a = s.i;\n\
+             \tflow from s.o to b;\n\
+             }\n",
+            "A",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("a", "s", Relation::Binding, Some("=")),
+                ("s", "b", Relation::Flow, None)
+            ]
+        );
+        assert!(!names(&diagram).contains(&"unused"));
+    }
+
+    #[test]
+    fn an_interface_end_typed_by_a_conjugated_port_ends_on_the_port() {
+        for end in [
+            "end a : PD; end b : ~PD;",
+            "end port a : PD; end port b : ~PD;",
+        ] {
+            let diagram = whole(&format!("port def PD;\ninterface def I {{ {end} }}\n"));
+            let ends: Vec<_> = diagram
+                .edges
+                .iter()
+                .map(|edge| diagram.nodes[edge.to].name.as_str())
+                .collect();
+            assert_eq!(ends, ["PD", "PD"], "{end}");
+        }
+    }
+
+    #[test]
+    fn a_ref_says_so_once_and_a_message_is_a_message() {
+        let diagram = alone("part def D { ref r; ref part q; message m; }\n", "D");
+        let said: Vec<String> = lines(&diagram.nodes[0]).map(Feature::label).collect();
+        assert_eq!(said, ["ref r", "ref q", "message m"]);
     }
 }

@@ -145,6 +145,79 @@ fn what_it_read_can_be_drawn() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("box(es)"));
 }
 
+/// What `diagram` draws of a file, and what `import` draws of the document
+/// `export` writes for it, each with what it said.
+fn both_ways(name: &str, model: &str) -> [(String, String); 2] {
+    let json = exported(name, model, &[]);
+    let source = dir().join(format!("{name}.sysml"));
+    [
+        ["diagram", source.to_str().unwrap(), "-o"],
+        ["import", json.to_str().unwrap(), "--diagram"],
+    ]
+    .map(|[command, from, to]| {
+        let svg = dir().join(format!("{name}-{command}.svg"));
+        // (`diagram` draws a model with a name in it that resolves to
+        // nothing, and fails)
+        let out = sysml(&[command, from, to, svg.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (std::fs::read_to_string(&svg).expect(&said), said)
+    })
+}
+
+/// A drawing of a document has every line and label a drawing of the
+/// file it was exported from has: they are one model.
+#[test]
+fn a_document_is_drawn_as_the_file_it_came_from_is() {
+    let [(here, _), (there, said)] = both_ways(
+        "same-drawing",
+        "package P {\n\
+         \tprivate import ScalarValues::Real;\n\
+         \tport def PD;\n\
+         \tinterface def I { end a : PD; end b : ~PD; }\n\
+         \tpart def A { port p : PD; attribute m : Real[0..*] = 1.5; }\n\
+         \tpart a : A; part b : A;\n\
+         \tconnect a.p to b.p;\n\
+         \tallocate a to b;\n\
+         \trequirement r; satisfy r by a;\n\
+         \tdependency from a to b;\n\
+         }\n",
+    );
+    assert_eq!(here, there);
+    assert!(there.matches("class=\"edge").count() >= 5, "{there}");
+    assert!(!said.contains("warning"), "{said}");
+}
+
+/// Where the document cannot be read as notation, it is drawn from what
+/// is stored in it, and the drawing is not passed off as a whole one.
+#[test]
+fn a_document_the_notation_cannot_say_is_drawn_with_a_warning() {
+    // `#nothing` names nothing, and without it `def D;` is no notation
+    let model = "#nothing def D;\npart def A;\npart def B :> A;\n";
+    let [(here, _), (there, said)] = both_ways("no-notation", model);
+    assert!(
+        said.contains("some lines and labels may be missing"),
+        "{said}"
+    );
+    for svg in [here, there] {
+        assert_eq!(svg.matches("url(#specialization)").count(), 1, "{svg}");
+    }
+}
+
+/// And where it reads but a name in it comes to nothing, that is said.
+#[test]
+fn a_document_naming_what_is_not_in_it_says_so_when_it_is_drawn() {
+    let [_, (_, said)] = both_ways(
+        "names-nothing",
+        "private import Elsewhere::*;\npart def A;\nassert constraint { missing == 2 }\n",
+    );
+    assert!(
+        said.contains("warning: 1 name(s) in this document"),
+        "{said}"
+    );
+    assert!(said.contains("a NamespaceImport in"), "{said}");
+    assert!(said.contains("is not drawn"), "{said}");
+}
+
 /// A skin reaches the drawing, and a skin that will not read stops it
 /// before anything is written.
 #[test]
