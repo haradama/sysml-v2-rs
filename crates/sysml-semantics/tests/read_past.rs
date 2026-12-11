@@ -291,3 +291,38 @@ fn an_alias_used_before_it_is_declared_names_all_it_is_written_with() {
         assert_eq!(said, written, "{text}");
     }
 }
+
+/// A copy of a workspace resolves what is asked of it as the workspace
+/// itself would: what its expressions name is found again, and nothing
+/// is said twice.
+#[test]
+fn a_copy_resolves_again_to_the_same() {
+    let mut ws = resolved(
+        "c.sysml",
+        "package P {
+            item def X; part p; attribute a = new X(); calc def F { in n; n }
+            attribute b = F(a); attribute c = (b istype F) and a.nope;
+            action q { send new X() to p; send new Nope() to p; }
+         }",
+    );
+    let said = |ws: &Workspace| {
+        let mut names: Vec<String> = ws
+            .references()
+            .iter()
+            .map(|it| format!("{:?} {}", it.range, ws.qualified_name_of(it.target)))
+            .chain(missing(ws).into_iter().map(String::from))
+            .collect();
+        names.sort();
+        (names, ws.model().len())
+    };
+    let first = said(&ws);
+    assert!(first.0.iter().any(|it| it == "Nope"), "{first:?}");
+    assert!(ws.is_resolved(0));
+    ws.resolve_files(&[0]);
+    assert_eq!(said(&ws), first);
+    let mut copy = ws.clone();
+    copy.resolve_files(&[0]);
+    assert_eq!(said(&copy), first);
+    let other = copy.add_file("d.sysml", "package Q;");
+    assert!(!copy.is_resolved(other));
+}

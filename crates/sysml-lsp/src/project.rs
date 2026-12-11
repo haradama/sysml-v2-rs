@@ -407,7 +407,14 @@ impl Server {
                 index.insert(real, file);
                 added.push(file);
             }
+            let unresolved = ws.clone();
             ws.resolve_files(&added);
+            let waiting = waiting_on_a_name(&ws, &added);
+            if !waiting.is_empty() {
+                ws = unresolved;
+                added.retain(|it| !waiting.contains(it));
+                ws.resolve_files(&added);
+            }
             self.project_index = index;
             self.substituted = substituted;
             self.project = Some(ws);
@@ -437,30 +444,11 @@ impl Server {
                     }
                 };
             }
-            // The project layer was resolved without every buffer added
-            // here: one whose file it left out for no longer matching
-            // the disk, and one with no file under it at all -- a new
-            // file not yet saved, an `untitled:` one, a file deleted
-            // while it was open. A project file that names something
-            // declared in one of them could not find it, and what it
-            // could not find may be here now, so anything with a name
-            // missing is resolved again -- normally nothing at all, and
-            // never the whole project. Asked only when this layer added
-            // a buffer of its own, which is the only way a declaration
-            // the layer below lacks can be here. Asked only for the first
-            // kind, `part a : B;` would go on underlining `B` after a new
-            // buffer declared it, until `a` itself was edited.
-            if !open.is_empty() {
-                let mut stale: Vec<usize> = ws
-                    .unresolved()
-                    .iter()
-                    .map(|it| it.file)
-                    .filter(|it| !open.contains(it))
-                    .collect();
-                stale.sort_unstable();
-                stale.dedup();
-                open.extend(stale);
-            }
+            // and the files the layer below left for this one
+            let left = self.project_index.values().copied();
+            open.extend(left.filter(|&it| !ws.is_resolved(it)));
+            open.sort_unstable();
+            open.dedup();
             ws.resolve_files(&open);
             self.analysis = Some(Analysis {
                 ws,
@@ -569,5 +557,41 @@ impl Server {
             }
             _ => name,
         }
+    }
+}
+
+/// The files of `added` that cannot be resolved for good without the
+/// buffers: those that name something the project does not hold, and
+/// those that name something in one of them.
+///
+/// A name missing from the project may be declared in a buffer added to
+/// it -- a file an editor has changed, a new one not yet saved -- and the
+/// file naming it is then to be resolved against that. Resolved once
+/// already, it would not come out the same: what a file resolves to is
+/// written into the model, as relationships, values and implied
+/// specializations, and what was written with a name missing would stand
+/// beside what is written with it there. So these are left unresolved in
+/// the layer that is kept, and resolved with the buffers.
+fn waiting_on_a_name(ws: &Workspace, added: &[usize]) -> HashSet<usize> {
+    let missing = ws.unresolved().iter().map(|it| it.file);
+    let mut waiting: HashSet<usize> = missing.filter(|it| added.contains(it)).collect();
+    if waiting.is_empty() {
+        return waiting;
+    }
+    let names: HashSet<(usize, usize)> = ws
+        .references()
+        .iter()
+        .filter_map(|it| Some((it.file, ws.element_place(it.target)?.0)))
+        .filter(|(from, to)| from != to && added.contains(from))
+        .collect();
+    loop {
+        let reached = names
+            .iter()
+            .filter(|(from, to)| waiting.contains(to) && !waiting.contains(from));
+        let reached: Vec<usize> = reached.map(|&(from, _)| from).collect();
+        if reached.is_empty() {
+            return waiting;
+        }
+        waiting.extend(reached);
     }
 }

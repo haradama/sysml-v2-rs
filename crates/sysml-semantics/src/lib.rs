@@ -503,7 +503,7 @@ impl Clone for Workspace {
             // resolved to nothing before one is not settled
             globals: HashMap::new(),
             declared: self.declared.clone(),
-            expressions: Vec::new(),
+            expressions: self.expressions.clone(),
             redefining: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
@@ -675,6 +675,12 @@ impl Workspace {
     /// The outermost elements a file declares.
     pub fn file_roots(&self, file: usize) -> &[ElementId] {
         &self.files[file].roots
+    }
+
+    /// Whether a file has been resolved whole. One added and not resolved
+    /// yet answers lookups as any does, and says nothing of its own.
+    pub fn is_resolved(&self, file: usize) -> bool {
+        self.settled.contains(&file)
     }
 
     /// Every reference that found nothing, with where it was written.
