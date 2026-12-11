@@ -423,6 +423,14 @@ impl Archive {
         Ok(texts)
     }
 
+    /// The models it holds in JSON, by their paths.
+    pub fn in_json(&self) -> impl Iterator<Item = &str> {
+        self.members
+            .iter()
+            .map(|(member, _)| member.as_str())
+            .filter(|member| member.ends_with(".json"))
+    }
+
     /// Its models in JSON as one document, which is what one is that
     /// holds several root namespaces: an element of one names those of
     /// another by `@id`, so they are read together.

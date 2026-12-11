@@ -621,7 +621,7 @@ fn what_a_performance_refers_to_is_written_once_or_not_as_the_shorthand() {
             .push(json!({ "@id": id }));
         d.push(copy);
     });
-    says(&w.sysml, &["perform action ::> take, take;"]);
+    says(&w.sysml, &["perform action ::> take ::> take;"]);
 }
 
 #[test]

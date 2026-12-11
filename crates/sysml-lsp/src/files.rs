@@ -81,6 +81,26 @@ impl Files {
         Files::Handed(BTreeMap::new())
     }
 
+    /// What `entry`, a path as a person writes one, names under `dir`.
+    ///
+    /// A host with no filesystem keeps a file under its URL, where a
+    /// space is `%20`: `my models` joined on as it is named nothing.
+    pub fn below(&self, dir: &Path, entry: &str) -> PathBuf {
+        let url = match self {
+            Files::Disk => None,
+            Files::Handed(_) => dir.to_str().and_then(|it| Url::parse(it).ok()),
+        };
+        let Some(mut url) = url else {
+            return dir.join(entry);
+        };
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments
+                .pop_if_empty()
+                .extend(entry.split('/').filter(|it| !it.is_empty()));
+        }
+        PathBuf::from(url.as_str())
+    }
+
     /// Every model file under `dir`, however deep.
     pub fn under(&self, dir: &Path) -> Vec<PathBuf> {
         match self {

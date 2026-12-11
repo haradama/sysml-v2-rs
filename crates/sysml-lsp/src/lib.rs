@@ -465,12 +465,14 @@ fn begin(mut files: Files, params: serde_json::Value) -> Result<Box<Server>, Str
             // an entry that is already a whole URI names one place, the
             // way an absolute path does -- which is how a client says it
             // where the workspace is not a filesystem
-            if path.is_absolute() || Url::parse(entry).is_ok() {
+            if path.is_absolute() {
                 vec![path.to_path_buf()]
+            } else if let Ok(url) = Url::parse(entry) {
+                files.path_of(&url).into_iter().collect()
             } else {
                 // a relative entry is one per workspace folder, the way a
                 // client writes `"vendor"` and means its own `vendor`
-                roots.iter().map(|root| root.join(path)).collect()
+                roots.iter().map(|root| files.below(root, entry)).collect()
             }
         })
         .collect();

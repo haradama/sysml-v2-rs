@@ -1274,7 +1274,15 @@ fn load_paths(ws: &mut sysml_semantics::Workspace, paths: &[PathBuf]) -> Result<
         if is_archive(path) {
             let bytes = std::fs::read(path).map_err(|err| failed("read", err.to_string()))?;
             let archive = sysml_cli::kpar::read(&bytes).map_err(|why| failed("read", why))?;
-            for (member, text) in archive.texts().map_err(|why| failed("load", why))? {
+            let texts = archive.texts().map_err(|why| failed("load", why))?;
+            for member in archive.in_json() {
+                eprintln!(
+                    "note: {}: `{member}` is a model in JSON, and only those in the textual \
+                     notation are read here",
+                    path.display()
+                );
+            }
+            for (member, text) in texts {
                 ws.add_file(format!("{}/{member}", path.display()), text);
             }
             continue;

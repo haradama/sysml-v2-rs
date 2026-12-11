@@ -72,6 +72,7 @@ pub fn parse_dialect(text: &str, dialect: crate::Dialect) -> Parse {
         gave_up: false,
         plain_target: false,
         carries_payload: false,
+        declaring_end: false,
         in_metadata_body: false,
         opens_metadata_body: false,
         declaring_effect: false,
@@ -168,6 +169,9 @@ struct Parser<'t> {
     /// The declaration about to be read is the action a transition's `do`
     /// writes, which a `then` may follow straight after its name.
     declaring_effect: bool,
+    /// The declaration about to be read is an `end`'s, whose name a
+    /// `#keyword` may follow: it is the cross feature's.
+    declaring_end: bool,
     /// The member being read opened with a `#keyword`, before the
     /// declaration's own modifiers, which must come before it.
     tagged_member: bool,
@@ -232,6 +236,11 @@ enum Clauses {
     Classifier,
     /// `PackageDeclaration = ( 'package' | 'namespace' ) Identification`
     Package,
+    /// An import or an alias, which says nothing after what it names.
+    Relationship,
+    /// `MetadataUsage = ... MetadataUsageDeclaration ( 'about' ... )?
+    /// MetadataBody`, its one typing being the declaration.
+    Metadata,
     /// A usage whose kind is all it is -- `PartUsage =
     /// OccurrenceUsagePrefix 'part' Usage` -- and not the opening of a
     /// statement, as `action` is of an `ActionNode` and `connection` of a
@@ -336,6 +345,25 @@ impl Clauses {
             {
                 Some("this is said of a usage: a definition has a name and what it specializes, with `:>` or `specializes`")
             }
+            Clauses::Definition if matches!(kind, TILDE) => {
+                Some("no definition is conjugated: a port usage is, where it is typed, with `: ~P`")
+            }
+            Clauses::Metadata
+                if (of_a_feature && !matches!(kind, COLON | TYPED_KW | DEFINED_KW))
+                    || matches!(kind, L_BRACKET | COLON_GT) =>
+            {
+                Some("a metadata usage says what it is of and what it is about, and nothing more")
+            }
+            Clauses::Relationship
+                if !matches!(kind, SEMICOLON | L_BRACE | R_BRACE | EOF)
+                    && !matches!(kind, IDENT | UNRESTRICTED_NAME)
+                    && !kind.is_def_kind_kw()
+                    && !kind.is_modifier_kw()
+                    && !kind.is_visibility_kw()
+                    && !Clauses::Relationship.ends_before(kind) =>
+            {
+                Some("nothing is said after what this names: expected `;` or `{`")
+            }
             Clauses::Classifier if of_a_feature => {
                 Some("this is said of a feature: a classifier has a name, a multiplicity and the types it is related to")
             }
@@ -368,6 +396,9 @@ enum BodyOf {
     Package,
     /// A view definition or usage: `ViewDefinitionBodyItem`, `ViewBodyItem`
     View,
+    /// A part, an item, an attribute or a port: `DefinitionBodyItem`,
+    /// which lists none of what an action or a state does
+    Structure,
     #[default]
     Other,
 }
@@ -516,6 +547,13 @@ impl Parser<'_> {
             _ => 8,
         };
         let text = self.text;
+        // `TypeFeatureMember = MemberPrefix 'member' ownedRelatedElement
+        // += FeatureElement`: the word is the membership's, before all
+        // that is the feature's own
+        let prefixes = match prefixes {
+            [(MEMBER_KW, _), own @ ..] => own,
+            all => all,
+        };
         if let Some(end) = prefixes.iter().position(|(kind, _)| *kind == END_KW) {
             let constant =
                 self.dialect == crate::Dialect::KerML && end == 1 && prefixes[0].0 == CONST_KW;
@@ -830,6 +868,12 @@ impl Parser<'_> {
                 | AT_KW
                 | AFTER_KW
         ) || (self.nth(1) == L_BRACKET && self.counted_name_is_declared());
+        // `accept <s> sig : Sig;` -- an `Identification` has both names
+        if self.at(LT) {
+            self.opt_short_name();
+            self.opt_name();
+            return;
+        }
         // `accept [1] S;` counts the payload before it types it:
         // `PayloadFeature = ... | ownedRelationship += OwnedMultiplicity
         // ownedRelationship += OwnedFeatureTyping`
@@ -1012,6 +1056,23 @@ impl Parser<'_> {
         {
             self.error("an `else` follows the `if` or the action it is the other way out of, and there is none here");
         }
+        // `ActionBodyItem` and `StateBodyItem` list what an action and a
+        // state do, and `DefinitionBodyItem` none of it, save the `first
+        // ... then ...` any body orders its occurrences by. What a
+        // constraint says as well -- where a control node, a transition or
+        // an `exit` belongs -- is left to it.
+        if self.dialect == crate::Dialect::SysML
+            && self.within == BodyOf::Structure
+            && matches!(
+                self.current(),
+                SEND_KW | ASSIGN_KW | TERMINATE_KW | WHILE_KW | LOOP_KW | FOR_KW
+            )
+        {
+            let word = self.word();
+            self.error(format!(
+                "`{word}` is done by an action, and this is the body of none"
+            ));
+        }
         // `WhileLoopNode = ActionNodePrefix ( 'while' ... | 'loop' ... )
         // ownedRelationship += ActionBodyParameterMember ( 'until'
         // ownedRelationship += ExpressionParameterMember ';' )?`: an
@@ -1162,7 +1223,10 @@ impl Parser<'_> {
                 && self.nth(2) == GT
                 && (self.at_anonymous_usage_from(3)
                     || self.nth(3).specializes_a_feature()
-                    || matches!(self.nth(3), SEMICOLON | L_BRACE | L_BRACKET)) =>
+                    || matches!(
+                        self.nth(3),
+                        SEMICOLON | L_BRACE | L_BRACKET | EQ | COLON_EQ | DEFAULT_KW
+                    )) =>
             {
                 self.start_node_at(cp, USAGE);
                 self.opt_short_name();
@@ -1178,6 +1242,12 @@ impl Parser<'_> {
                 self.finish_node();
             }
             _ if self.at_expr_start() => {
+                // `ResultExpressionMember` is of a `CalculationBody`, of
+                // KerML's `FunctionBody` and of a case's: what a package
+                // holds has no result
+                if self.within == BodyOf::Package {
+                    self.error("expected a member (definition, usage, package, import, ...): an expression is the result of what calculates, and a package has none");
+                }
                 self.start_node_at(cp, EXPR_STMT);
                 self.expression();
                 self.end_expression_statement();
@@ -1252,11 +1322,9 @@ impl Parser<'_> {
             // prefixes; it is the reference form that is a statement
             PERFORM_KW | EXHIBIT_KW | EVENT_KW | INCLUDE_KW | SATISFY_KW | ASSERT_KW
             | ASSUME_KW | REQUIRE_KW | VERIFY_KW | FRAME_KW => {
-                let target = match after {
-                    NOT_KW => count + 2,
-                    _ => count + 1,
-                };
-                self.nth_is_name(target)
+                // `ref assert not constraint c { ... }`: no declaration
+                // has a `not`
+                after == NOT_KW || names
             }
             _ => false,
         };
@@ -1323,8 +1391,7 @@ impl Parser<'_> {
             self.finish_node();
         }
         // `import SI::mm mm;` imports one name, and nothing follows it
-        self.named = true;
-        self.element_tail();
+        self.relationship_body();
         self.finish_node();
     }
 
@@ -1345,9 +1412,17 @@ impl Parser<'_> {
             );
         }
         self.qualified_name_chain();
-        self.named = true;
-        self.element_tail();
+        self.relationship_body();
         self.finish_node();
+    }
+
+    /// The body an import or an alias ends with, which is all that
+    /// follows what it names: `RelationshipBody = ';' | '{'
+    /// RelationshipOwnedElement* '}'`.
+    fn relationship_body(&mut self) {
+        self.named = true;
+        self.clauses = Clauses::Relationship;
+        self.element_tail();
     }
 
     /// `doc Name? (locale "...")? /* ... */`
@@ -1408,7 +1483,7 @@ impl Parser<'_> {
     fn filter_member(&mut self, cp: Checkpoint) {
         // `ElementFilterMember` is a `PackageBodyElement` and, in SysML, a
         // member of a view's body; no other body lists it
-        if self.within == BodyOf::Other {
+        if matches!(self.within, BodyOf::Other | BodyOf::Structure) {
             self.error("a `filter` is a member of a package or of a view, and of nothing else");
         }
         self.start_node_at(cp, FILTER);
@@ -1435,7 +1510,9 @@ impl Parser<'_> {
                 || (self.nth(n) == DEFINED_KW && self.nth(n + 1) == BY_KW)
                 || (self.nth_is_word(n, "typed") && self.nth(n + 1) == BY_KW)
         };
-        if self.at(AT) && ((self.nth_is_name(at) && typed(at + 1)) || (short && typed(at))) {
+        // and `@ : M;` declares one with no name, `Identification` being
+        // either of its names or none
+        if self.at(AT) && ((self.nth_is_name(at) && typed(at + 1)) || typed(at)) {
             self.start_node_at(cp, USAGE);
             self.bump();
             self.opt_short_name();
@@ -1483,14 +1560,24 @@ impl Parser<'_> {
             // ConnectorEndMember`, `'bind' ConnectorEndMember '='
             // ConnectorEndMember`, `Dependency = ... client ( ',' client )*
             // 'to' supplier ...` -- and one side alone is no statement
-            let wants = match led {
-                CONNECT_KW | ALLOCATE_KW if !self.at(L_PAREN) => Some((TO_KW, "to")),
-                DEPENDENCY_KW => Some((TO_KW, "to")),
-                BIND_KW => Some((EQ, "=")),
+            let wants: Option<(&[SyntaxKind], &str)> = match led {
+                CONNECT_KW | ALLOCATE_KW if !self.at(L_PAREN) => Some((&[TO_KW], "to")),
+                DEPENDENCY_KW => Some((&[TO_KW], "to")),
+                BIND_KW => Some((&[EQ], "=")),
+                // and KerML's own: `subset a subsets b;`, `inverse a of
+                // b;`, `disjoint a from b;`
+                SUBTYPE_KW | SUBCLASSIFIER_KW => Some((&[COLON_GT, SPECIALIZES_KW], "specializes")),
+                SUBSET_KW => Some((&[COLON_GT, SUBSETS_KW], "subsets")),
+                REDEFINITION_KW => Some((&[COLON_GT_GT, REDEFINES_KW], "redefines")),
+                TYPING_KW => Some((&[COLON, TYPED_KW], "typed by")),
+                CONJUGATE_KW => Some((&[TILDE, CONJUGATES_KW], "conjugates")),
+                DISJOINT_KW => Some((&[FROM_KW], "from")),
+                INVERSE_KW => Some((&[OF_KW], "of")),
+                FEATURING_KW => Some((&[BY_KW], "by")),
                 _ => None,
             };
-            if let Some((joint, spelled)) = wants {
-                if !self.statement_has(joint) {
+            if let Some((joints, spelled)) = wants {
+                if !joints.iter().any(|joint| self.statement_has(*joint)) {
                     self.error(format!(
                         "expected `{spelled}` in this statement: it relates one side to another"
                     ));
@@ -1793,10 +1880,12 @@ impl Parser<'_> {
         // = VariantUsageElement` -- as a kind keyword after the word
         // already is. Left to this statement, the name after them was a
         // reference, and what was declared had none.
+        // `variant message m;` too: a message is read there alone
         if matches!(led, RETURN_KW | VARIANT_KW)
-            && self.current().is_modifier_kw()
-            && !matches!(self.current(), END_KW | VARIANT_KW | MEMBER_KW)
-            && self.declares_after_prefixes()
+            && (self.at(MESSAGE_KW)
+                || (self.current().is_modifier_kw()
+                    && !matches!(self.current(), END_KW | VARIANT_KW | MEMBER_KW)
+                    && self.declares_after_prefixes()))
         {
             let nested = self.checkpoint();
             self.definition_or_usage(nested);
@@ -1817,6 +1906,13 @@ impl Parser<'_> {
                 _ => CONNECTOR_STMT,
             };
             self.lead_stmt(nested, node);
+            self.finish_node();
+            return;
+        }
+        // `variant assert not constraint c { ... }`
+        if led == VARIANT_KW && self.at(ASSERT_KW) && self.nth(1) == NOT_KW {
+            let nested = self.checkpoint();
+            self.adapter_usage(nested);
             self.finish_node();
             return;
         }
@@ -2059,6 +2155,9 @@ impl Parser<'_> {
         {
             self.error("a definition says what kind it is of: expected `part`, `action` or another kind before `def`");
         }
+        if self.at(DEF_KW) && (carries || matches!(kind_kw, BINDING_KW | SUCCESSION_KW)) {
+            self.error("there is no definition of this kind: it is a usage");
+        }
         self.eat(DEF_KW);
         // `struct all Curve` -- KerML's sufficiency marker, which SysML
         // reserves the word for and has no use of here: `part def all;` was
@@ -2071,6 +2170,9 @@ impl Parser<'_> {
         // FeatureDeclaration? ...`, before the name it declares
         if kind_kw == INV_KW && matches!(self.current(), TRUE_KW | FALSE_KW) {
             self.bump();
+            // `inv true all i`: `FeatureDeclaration = ( isSufficient ?=
+            // 'all' )? ...` comes after it
+            self.eat(ALL_KW);
         }
         self.opt_prefix_metadata();
         self.opt_short_name();
@@ -2090,7 +2192,10 @@ impl Parser<'_> {
         if node == DEFINITION {
             // `def` has been read, and a definition's name is the only
             // thing that belongs after it
-            if self.current().is_keyword() && !relates {
+            // `state def parallel { ... }`: `StateDefBody = ';' | (
+            // isParallel ?= 'parallel' )? '{' ...`
+            let parallel = kind_kw == STATE_KW && self.at(PARALLEL_KW) && self.nth(1) == L_BRACE;
+            if self.current().is_keyword() && !relates && !parallel {
                 self.keyword_as_name();
             } else {
                 self.opt_name();
@@ -2104,8 +2209,10 @@ impl Parser<'_> {
                 self.keyword_as_name();
             } else if !(self.carries_payload && self.ends_with_no_from(0)) {
                 self.declaring_effect = effect;
+                self.declaring_end = ended;
                 self.opt_decl_name();
                 self.declaring_effect = false;
+                self.declaring_end = false;
             }
         }
         // `MultiplicitySubset = 'multiplicity' Identification Subsets
@@ -2281,6 +2388,7 @@ impl Parser<'_> {
         self.opens_on_ends = connects || carries;
         self.opens_body = match kind_kw {
             VIEW_KW => BodyOf::View,
+            PART_KW | ITEM_KW | ATTRIBUTE_KW | PORT_KW => BodyOf::Structure,
             _ => BodyOf::Other,
         };
         if is_metadata && node == USAGE {
@@ -2730,9 +2838,11 @@ impl Parser<'_> {
                 COLON_GT_GT | REDEFINES_KW => self.relationship_part(REDEFINITION),
                 COLON_COLON_GT | REFERENCES_KW => self.relationship_part(REFERENCES),
                 CHAINS_KW | UNIONS_KW | INTERSECTS_KW | DIFFERENCES_KW | DISJOINT_KW
-                | INVERSE_KW | FEATURED_KW | CONJUGATES_KW | CONJUGATE_KW | TILDE => {
-                    self.kerml_relation_part()
-                }
+                | INVERSE_KW | FEATURED_KW | CONJUGATES_KW | CONJUGATE_KW | TILDE => self
+                    .kerml_relation_part(matches!(
+                        led,
+                        DISJOINING_KW | INVERTING_KW | FEATURING_KW
+                    )),
                 // `FeatureSpecializationPart = FeatureSpecialization+
                 // MultiplicityPart? FeatureSpecialization* | MultiplicityPart
                 // FeatureSpecialization*`: one, on either side of what it
@@ -2925,10 +3035,9 @@ impl Parser<'_> {
                     self.definition_or_usage(nested);
                     return;
                 }
-                k if k.is_visibility_kw() && !may_declare => {
+                k if k.is_visibility_kw() => {
                     self.error_and_bump("a visibility stands before the member it is of")
                 }
-                k if k.is_visibility_kw() => self.bump(),
                 // `connect [1] lugNutPort ::> wheel.lugNutPort to ...` — a
                 // named connector end; parse just the name and its
                 // reference so `to`/`from` stay with the enclosing statement
@@ -2962,6 +3071,9 @@ impl Parser<'_> {
                     && k.is_def_kind_kw()
                     && (self.nth_is_name(1)
                         || (after_flow && self.nth(1) == L_BRACE)
+                        // `end a step all b`: KerML's `isSufficient ?=
+                        // 'all'` opens a declaration
+                        || self.nth(1) == ALL_KW
                         // `entry action : Act;`: `'action' UsageDeclaration`,
                         // whose name is as optional as any usage's. Read as
                         // clauses of the statement, its type was dropped.
@@ -3145,6 +3257,10 @@ impl Parser<'_> {
     /// of a metadata usage.
     fn metadata_tail(&mut self) {
         self.opens_metadata_body = true;
+        // a usage in a metadata body, which ends as this does, says more
+        if self.clauses == Clauses::Any && !self.in_metadata_body {
+            self.clauses = Clauses::Metadata;
+        }
         self.element_tail();
         self.opens_metadata_body = false;
     }
@@ -3277,19 +3393,27 @@ impl Parser<'_> {
 
     /// KerML: `chains a.b`, `disjoint from T`, `inverse of f`, `featured by T`,
     /// `unions T`, `conjugates T` and its spelling `~ T`, ...
-    fn kerml_relation_part(&mut self) {
+    /// `stated` where it is what a statement of its own says -- `disjoining
+    /// d disjoint A from B;` -- whose `from` comes after what it is of.
+    fn kerml_relation_part(&mut self, stated: bool) {
         self.start_node(RELATION);
         let lead = self.current();
         self.bump();
         match lead {
             DISJOINT_KW => {
-                self.eat(FROM_KW);
+                if !self.eat(FROM_KW) && !stated {
+                    self.expect(FROM_KW);
+                }
             }
             INVERSE_KW => {
-                self.eat(OF_KW);
+                if !self.eat(OF_KW) && !stated {
+                    self.expect(OF_KW);
+                }
             }
             FEATURED_KW => {
-                self.eat(BY_KW);
+                if !self.eat(BY_KW) && !stated {
+                    self.expect(BY_KW);
+                }
             }
             // `~ ~ A` says nothing `A` does not: the type it conjugates
             // is named once
@@ -3319,6 +3443,9 @@ impl Parser<'_> {
             self.error("a multiplicity bound is a literal or the name of a feature, alone or either side of one `..`");
         }
         self.bump();
+        if self.at(R_BRACKET) {
+            self.error("expected the bound of the multiplicity");
+        }
         // `[n * 2]` and `[1..count]` bound by expressions, whose names
         // are references like any other: read as tokens, a name in a
         // bound was never looked up, and one that names nothing passed
@@ -3655,6 +3782,9 @@ impl Parser<'_> {
             // the transition, which goes on to its target; anywhere
             // else `succession a then b` makes `a` where the flow starts
             || self.at_name() && self.declaring_effect && self.nth(1) == THEN_KW
+            // `end a #K connect x to y;`: the cross feature of an end,
+            // and then the user-defined keywords of the end itself
+            || self.at_name() && self.declaring_end && self.nth(1) == HASH
         {
             self.opt_name();
         }
@@ -4076,7 +4206,9 @@ impl Parser<'_> {
                     self.bump();
                     if !self.at(R_BRACKET) {
                         self.expr_bp(0);
-                        while self.eat(COMMA) {
+                        // `SequenceExpressionList = OwnedExpression ','? |
+                        // ...`: the last comma may have nothing after it
+                        while self.eat(COMMA) && !self.at(R_BRACKET) {
                             self.expr_bp(0);
                         }
                     }

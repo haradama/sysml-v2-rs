@@ -56,6 +56,11 @@ enum Said {
     Crossed,
     /// `[m]`, with `ordered` and `nonunique` after it
     Counted,
+    /// `~ T`
+    Conjugated,
+    /// `unions A, B` and the like, by the words it is written with: KerML
+    /// has them after everything a type specializes
+    Related(&'static str),
 }
 
 /// What came of writing a model out.
@@ -243,6 +248,10 @@ impl Writer<'_> {
                     .is_some_and(|owner| model.kind(owner).is_a(K::Type)),
             };
         }
+        // the chain of features a name with dots in it stands for
+        if kind == K::Feature && model.name(child).is_none() && !self.chain(child).is_empty() {
+            return true;
+        }
         // what a transition leaves is said by its `first`
         if kind == K::Membership
             && model
@@ -323,27 +332,16 @@ impl Writer<'_> {
                 (Some(one), Some(other)) => {
                     let mut line = format!("{indent}{}", self.prefix(elem));
                     let (before, between) = words;
-                    match (model.name(elem), kind) {
+                    let called = self.called(elem).join(" ");
+                    let _ = match (called.as_str(), kind) {
+                        ("", _) => write!(line, "{before} {one} {between} {other}"),
                         // `featuring F of y by C;` names it in the
                         // middle of the one word
-                        (Some(name), K::TypeFeaturing) => {
-                            let _ = write!(
-                                line,
-                                "featuring {} of {one} by {other}",
-                                sysml_syntax::quote(name)
-                            );
+                        (_, K::TypeFeaturing) => {
+                            write!(line, "featuring {called} of {one} by {other}")
                         }
-                        (Some(name), _) => {
-                            let _ = write!(
-                                line,
-                                "{declared} {} {before} {one} {between} {other}",
-                                sysml_syntax::quote(name)
-                            );
-                        }
-                        (None, _) => {
-                            let _ = write!(line, "{before} {one} {between} {other}");
-                        }
-                    }
+                        _ => write!(line, "{declared} {called} {before} {one} {between} {other}"),
+                    };
                     self.finish(line, elem, depth, &[]);
                 }
                 _ => self.leave_out(elem, &indent),
@@ -568,7 +566,8 @@ impl Writer<'_> {
         self.alias_names(membership) == (None, None)
             && model.owner(membership).is_some_and(|owner| {
                 let kind = model.kind(owner);
-                kind.is_a(K::Behavior) || kind.is_a(K::Step)
+                // KerML has no such statement: its one is an alias
+                kind.is_a(K::ActionDefinition) || kind.is_a(K::ActionUsage)
             })
     }
 
@@ -627,7 +626,7 @@ impl Writer<'_> {
             words.push(prefix.trim_end().to_string());
         }
         // `member feature f;` -- a feature a type owns without its being a
-        // feature of it
+        // feature of it, which SysML has no word for
         if model.owning_member(elem)
             && kind.is_a(K::Feature)
             && model
@@ -635,6 +634,10 @@ impl Writer<'_> {
                 .is_some_and(|owner| model.kind(owner).is_a(K::Type))
             && !model.flag(elem, "isEnd")
         {
+            if kind.is_a(K::Usage) {
+                self.leave_out(elem, &indent);
+                return;
+            }
             words.push("member".to_string());
         }
         let role = model.member_role(elem);
@@ -668,13 +671,10 @@ impl Writer<'_> {
             Some(Role::Subject | Role::Actor | Role::Stakeholder | Role::Return | Role::Objective)
         );
         let direction = model.direction(elem).filter(|_| !parameter);
-        if let Some(direction) = direction {
-            words.push(direction.to_string());
-        }
         // an enumeration is a variation of its literals, and says so by
         // being one: `enum def` writes neither word
         // a message is an abstract flow, and says so by its keyword
-        let message = kind == K::FlowUsage && model.flag(elem, "isAbstract");
+        let message = self.message(elem);
         let keyword = if message { "message" } else { keyword };
         let in_role = matches!(role, Some(Role::Entry | Role::Do | Role::Exit))
             // `do action e` on a transition the same way
@@ -687,86 +687,20 @@ impl Writer<'_> {
             K::PerformActionUsage if in_role => "action",
             // `inv false { ... }` -- `'inv' ( 'true' | isNegated ?= 'false' )?`
             K::Invariant if model.flag(elem, "isNegated") => "inv false",
+            K::LibraryPackage if model.flag(elem, "isStandard") => "standard library package",
             _ => keyword,
         };
-        // the words in front of the keyword, in the order each notation
-        // takes them: KerML's `const end feature b;` and `derived var
-        // feature v;`, SysML's `derived constant ref attribute y;` and `end
-        // [1] item a;`
-        let flag = |name: &str| model.flag(elem, name);
-        let end = flag("isEnd");
         let kerml = !kind.is_a(K::Usage) && !kind.is_a(K::Definition);
-        let mut modifiers: Vec<&str> = Vec::new();
-        let mut cross = None;
-        if end {
-            cross = self.cross_multiplicity(elem);
+        let (before, prefixed) = self.before_the_keyword(elem, !parameter);
+        let tagged = before.last().is_some_and(|it| it.starts_with('#'));
+        // `def X;` says no kind, where the metadata that would is not to
+        // be named
+        if kind == K::Definition && !tagged {
+            self.leave_out(elem, &indent);
+            return;
         }
-        if kerml {
-            if end {
-                if flag("isConstant") {
-                    modifiers.push("const");
-                }
-                modifiers.push("end");
-            } else {
-                for (name, word) in [("isDerived", "derived"), ("isAbstract", "abstract")] {
-                    if flag(name) {
-                        modifiers.push(word);
-                    }
-                }
-                if flag("isComposite") && !kind.is_a(K::Connector) {
-                    modifiers.push("composite");
-                } else if flag("isPortion") {
-                    modifiers.push("portion");
-                }
-                if flag("isConstant") {
-                    modifiers.push("const");
-                } else if flag("isVariable") {
-                    modifiers.push("var");
-                }
-            }
-        } else if !message && kind != K::EnumerationDefinition {
-            if end {
-                modifiers.push("end");
-            }
-            // `abstract` goes without saying of a variation
-            for (name, word) in [
-                ("isDerived", "derived"),
-                ("isVariation", "variation"),
-                ("isConstant", "constant"),
-            ] {
-                // "A Usage parsed with isEnd = true for which mayTimeVary
-                // = true must also have isConstant set to true, even
-                // though this is not explicitly notated": an end that is
-                // constant is one the notation leaves it unsaid of
-                if flag(name) && !(end && name == "isConstant") {
-                    modifiers.push(word);
-                }
-            }
-            if flag("isAbstract") && !flag("isVariation") {
-                modifiers.insert(
-                    modifiers
-                        .iter()
-                        .position(|w| *w == "variation" || *w == "constant")
-                        .unwrap_or(modifiers.len()),
-                    "abstract",
-                );
-            }
-        } else if end {
-            modifiers.push("end");
-        }
-        words.extend(modifiers.iter().map(|it| it.to_string()));
-        // `end [1] port p;` -- the cross feature of an end, after `end`
-        let crossing = cross.map(|(feature, multiplicity)| {
-            words.push(multiplicity);
-            feature
-        });
-        // a usage of a kind that composes, held by reference, says so
-        if self.referential(elem) && !end {
-            words.push("ref".to_string());
-        }
-        if flag("isIndividual") {
-            words.push("individual".to_string());
-        }
+        words.extend(before);
+        let mut prefixed = prefixed;
         // `render asTreeDiagram;`, `verify r;`, `require c;` -- a role
         // that refers to what plays it, rather than declaring it
         let refers = matches!(
@@ -774,12 +708,6 @@ impl Writer<'_> {
             Some(Role::Render | Role::Verify | Role::Frame | Role::Require | Role::Assume)
         ) && self.declared(elem).is_none()
             && model.maybe(elem, "declaredShortName").is_none();
-        // `#service def X;` -- a definition or usage of no kind of its own
-        // is written with the metadata that says what it is in front
-        let (tagged, mut prefixed) =
-            self.prefix_metadata(elem, matches!(kind, K::Definition | K::Usage));
-        words.extend(tagged);
-        prefixed.extend(crossing);
         // `verify r;` held only as what the case verifies: the requirement
         // usage refers to nothing, and saying `verify requirement;` of it
         // would say the case verifies a requirement of its own
@@ -834,20 +762,13 @@ impl Writer<'_> {
         }
         if kind == K::AssertConstraintUsage && model.flag(elem, "isNegated") {
             words.push("assert not constraint".to_string());
-        } else if let Some(portion) = model
-            .maybe(elem, "portionKind")
-            .and_then(Value::as_str)
-            .filter(|_| model.flag(elem, "isPortion"))
-        {
+        } else if kind == K::OccurrenceUsage && self.portion(elem).is_some() {
             // `timeslice t;` is an occurrence of no other word, and
             // `snapshot part p;` a part
-            words.push(portion.to_string());
-            if kind != K::OccurrenceUsage {
-                words.push(keyword.to_string());
-            }
-        } else if kind == K::ReferenceUsage && (direction.is_some() || parameter) {
+        } else if kind == K::ReferenceUsage && (direction.is_some() || parameter || tagged) {
             // `in x : T;` -- a parameter is a reference, and the word
-            // that would say so is not written
+            // that would say so is not written; nor is it between the
+            // metadata in front of a usage and what it declares, `#M x;`
         } else if kind == K::ReferenceUsage && self.declared(elem).is_none() && self.redefines(elem)
         {
             // `:>> m = 2;` is a reference of no keyword
@@ -865,16 +786,16 @@ impl Writer<'_> {
             );
             words.extend((!role_says && !keyword.is_empty()).then(|| keyword.to_string()));
         }
+        // `class all C;` -- a type whose every instance is one; SysML writes
+        // no such word, and a definition it implies one of says nothing
+        if model.flag(elem, "isSufficient") && kerml {
+            words.push("all".to_string());
+        }
         if let Some(short) = model
             .maybe(elem, "declaredShortName")
             .and_then(Value::as_str)
         {
             words.push(format!("<{}>", sysml_syntax::quote(short)));
-        }
-        // `class all C;` -- a type whose every instance is one; SysML writes
-        // no such word, and a definition it implies one of says nothing
-        if model.flag(elem, "isSufficient") && kerml {
-            words.push("all".to_string());
         }
         if let Some(name) = self.declared(elem) {
             words.push(sysml_syntax::quote(name));
@@ -918,6 +839,100 @@ impl Writer<'_> {
         self.finish(line, elem, depth, &prefixed);
     }
 
+    /// The words in front of the keyword of a definition, a usage or a
+    /// feature, in the order each notation takes them, and what it owns
+    /// that they say: KerML's `const end feature b;` and `in derived var
+    /// feature v;`, SysML's `derived constant ref individual snapshot #M
+    /// part p;` and `end [1] item a;`. `directed` is whether the notation
+    /// has its direction said.
+    fn before_the_keyword(
+        &mut self,
+        elem: ElementId,
+        directed: bool,
+    ) -> (Vec<String>, Vec<ElementId>) {
+        let model = self.model;
+        let kind = model.kind(elem);
+        let flag = |name: &str| model.flag(elem, name);
+        let mut words: Vec<String> = Vec::new();
+        let mut said = Vec::new();
+        let end = flag("isEnd");
+        let direction = model.direction(elem).filter(|_| directed);
+        words.extend(direction.filter(|_| !end).map(str::to_string));
+        // an enumeration is a variation of its literals, and a message an
+        // abstract flow: their keywords say so
+        let quiet = kind == K::EnumerationDefinition;
+        let abstract_unsaid = quiet || self.message(elem);
+        let mut modifiers: Vec<&str> = Vec::new();
+        match (kind.is_a(K::Usage) || kind.is_a(K::Definition), end) {
+            (false, true) => {
+                modifiers.extend(flag("isConstant").then_some("const"));
+                modifiers.push("end");
+            }
+            (false, false) => {
+                modifiers.extend(flag("isDerived").then_some("derived"));
+                modifiers.extend(flag("isAbstract").then_some("abstract"));
+                let part = [("isComposite", "composite"), ("isPortion", "portion")];
+                let varies = [("isConstant", "const"), ("isVariable", "var")];
+                for one_of in [part, varies] {
+                    modifiers.extend(one_of.iter().find(|it| flag(it.0)).map(|it| it.1));
+                }
+            }
+            // "A Usage parsed with isEnd = true for which mayTimeVary =
+            // true must also have isConstant set to true, even though this
+            // is not explicitly notated": an end that is constant is one
+            // the notation leaves it unsaid of
+            (true, _) => {
+                modifiers.extend(end.then_some("end"));
+                modifiers.extend(flag("isDerived").then_some("derived"));
+                // `abstract` goes without saying of a variation
+                let varies = flag("isVariation") && !quiet;
+                modifiers.extend(varies.then_some("variation"));
+                let is_abstract = flag("isAbstract") && !flag("isVariation");
+                modifiers.extend((is_abstract && !abstract_unsaid).then_some("abstract"));
+                modifiers.extend((flag("isConstant") && !end).then_some("constant"));
+            }
+        }
+        words.extend(modifiers.iter().map(|it| it.to_string()));
+        words.extend(direction.filter(|_| end).map(str::to_string));
+        // `end [1] port p;` -- the cross feature of an end, after `end`
+        if let Some((feature, declared)) = self.cross_feature(elem).filter(|_| end) {
+            words.push(declared);
+            said.push(feature);
+        }
+        // a usage of a kind that composes, held by reference, says so
+        if self.referential(elem) && !end {
+            words.push("ref".to_string());
+        }
+        if flag("isIndividual") {
+            words.push("individual".to_string());
+        }
+        words.extend(self.portion(elem).map(str::to_string));
+        // `#service def X;` -- a definition or usage of no kind of its own
+        // is written with the metadata that says what it is in front
+        let (tagged, tags) = self.prefix_metadata(elem, matches!(kind, K::Definition | K::Usage));
+        words.extend(tagged);
+        said.extend(tags);
+        (words, said)
+    }
+
+    /// Whether a flow is a message, which is an abstract one -- and not
+    /// for being a variation, which is abstract too.
+    fn message(&self, elem: ElementId) -> bool {
+        let model = self.model;
+        model.kind(elem) == K::FlowUsage
+            && model.flag(elem, "isAbstract")
+            && !model.flag(elem, "isVariation")
+    }
+
+    /// `snapshot` or `timeslice`, of a usage that is one.
+    fn portion(&self, elem: ElementId) -> Option<&str> {
+        let model = self.model;
+        model
+            .maybe(elem, "portionKind")
+            .and_then(Value::as_str)
+            .filter(|_| model.flag(elem, "isPortion"))
+    }
+
     /// The metadata a declaration is written with in front, `#M`, and the
     /// elements that says.
     ///
@@ -946,7 +961,8 @@ impl Writer<'_> {
             let before_the_heading = owned[at + 1..].iter().any(|&later| {
                 !model.flag(later, "isImplied")
                     && !annotates(later)
-                    && self.said_in_the_header(later)
+                    && (self.said_in_the_header(later)
+                        || sysml_model::relates_through(model, later))
             });
             if !always && !before_the_heading {
                 continue;
@@ -957,7 +973,7 @@ impl Writer<'_> {
                     _ => None,
                 }
             });
-            if let Some(named) = typed.and_then(|ty| self.name_of(ty)) {
+            if let Some(named) = typed.and_then(|ty| self.typed_by(ty)) {
                 words.push(format!("#{named}"));
                 said.push(child);
             }
@@ -976,6 +992,21 @@ impl Writer<'_> {
         let _ = writeln!(self.out, "{} {{", line.trim_end());
         self.members(elem, depth + 1, skip);
         let _ = writeln!(self.out, "{indent}}}");
+    }
+
+    /// What a typing names: a type, or the chain of features that is one.
+    fn typed_by(&self, ty: ElementId) -> Option<String> {
+        match self.chain(ty).is_empty() {
+            true => self.type_name(ty),
+            false => self.feature_ref(ty),
+        }
+    }
+
+    /// The short name an element declares.
+    fn short_name(&self, elem: ElementId) -> Option<&str> {
+        self.model
+            .maybe(elem, "declaredShortName")
+            .and_then(Value::as_str)
     }
 
     /// The name an element declares, as the text would write it.
@@ -1006,7 +1037,11 @@ impl Writer<'_> {
             || model.flag(elem, "isComposite")
             || model.direction(elem).is_some()
             || model.member_role(elem).is_some()
-            || kind.is_a(K::ConnectorAsUsage)
+            // a transition's effect is said after its `do`
+            || sysml_model::transition_role(model, elem).is_some()
+            // `then b;` runs to what it runs to without a word
+            || kind.is_a(K::BindingConnectorAsUsage)
+            || kind.is_a(K::SuccessionAsUsage) && !kind.is_a(K::FlowUsage)
         {
             return false;
         }
@@ -1113,10 +1148,7 @@ impl Writer<'_> {
             Some((last, names)) if *last == part => names.push(name),
             _ => said.push((part, vec![name])),
         };
-        let mut conjugates = None;
-        // KerML's type and feature relationships, each written after the
-        // specializations with the words it is written with
-        let mut related: Vec<(&str, String)> = Vec::new();
+        let mut chains = false;
         let mut multiplicity = None;
         let mut value = None;
         for &rel in model.owned(elem) {
@@ -1140,11 +1172,7 @@ impl Writer<'_> {
             };
             match model.kind(rel) {
                 K::FeatureTyping | K::ConjugatedPortTyping => {
-                    let name = target("type").and_then(|t| match self.chain(t).is_empty() {
-                        true => self.type_name(t),
-                        false => self.feature_ref(t),
-                    });
-                    if let Some(name) = name {
+                    if let Some(name) = target("type").and_then(|t| self.typed_by(t)) {
                         say(Said::Typed, name);
                     }
                 }
@@ -1159,7 +1187,9 @@ impl Writer<'_> {
                     }
                 }
                 K::Conjugation => {
-                    conjugates = target("originalType").and_then(|t| self.feature_ref(t));
+                    if let Some(name) = target("originalType").and_then(|t| self.feature_ref(t)) {
+                        say(Said::Conjugated, name);
+                    }
                 }
                 K::CrossSubsetting => {
                     if let Some(name) = target("crossedFeature").and_then(|t| self.feature_ref(t)) {
@@ -1181,8 +1211,16 @@ impl Writer<'_> {
                         _ => ("disjoint from", "disjoiningType"),
                     };
                     if let Some(name) = target(prop).and_then(|t| self.feature_ref(t)) {
-                        related.push((word, name));
+                        say(Said::Related(word), name);
                     }
+                }
+                // `feature bf chains b.f;` -- a declared feature that is a
+                // chain, which its first step says the whole of
+                K::FeatureChaining if !std::mem::replace(&mut chains, true) => {
+                    let chain = self
+                        .chained(elem)
+                        .unwrap_or_else(|| self.missing("FeatureChaining", elem));
+                    say(Said::Related("chains"), chain);
                 }
                 K::Subsetting => {
                     if let Some(name) = target("subsettedFeature").and_then(|t| self.feature_ref(t))
@@ -1238,22 +1276,6 @@ impl Writer<'_> {
                 _ => {}
             }
         }
-        // `feature bf chains b.f;` -- a declared feature that is a chain
-        let chains = match model.kind(elem).is_a(K::Feature)
-            && model
-                .owned(elem)
-                .iter()
-                .any(|&it| model.kind(it) == K::FeatureChaining && !model.flag(it, "isImplied"))
-        {
-            true => Some(
-                self.chained(elem)
-                    .unwrap_or_else(|| self.missing("FeatureChaining", elem)),
-            ),
-            false => None,
-        };
-        if let Some(original) = conjugates {
-            let _ = write!(line, " ~ {original}");
-        }
         let anonymous =
             self.declared(elem).is_none() && model.maybe(elem, "declaredShortName").is_none();
         // a declaration of no name begins with what it specializes rather
@@ -1275,6 +1297,8 @@ impl Writer<'_> {
                 said.insert(0, counted);
             }
         }
+        // what it is related by comes after what it specializes
+        said.sort_by_key(|(part, _)| matches!(part, Said::Related(_)));
         let mut ordering = String::new();
         if model.flag(elem, "isOrdered") {
             ordering.push_str(" ordered");
@@ -1282,8 +1306,13 @@ impl Writer<'_> {
         if model.maybe(elem, "isUnique") == Some(&Value::Bool(false)) {
             ordering.push_str(" nonunique");
         }
-        let counted = multiplicity.is_some();
+        // the words go with the count, `[0..*] ordered nonunique`, and
+        // where nothing is counted after what it specializes
+        let mut ordering = Some(ordering);
         for (part, names) in said {
+            if matches!(part, Said::Related(_)) {
+                line.push_str(&ordering.take().unwrap_or_default());
+            }
             let lead = match part {
                 Said::Typed => " : ",
                 Said::Specialized => " :> ",
@@ -1291,39 +1320,27 @@ impl Writer<'_> {
                 Said::Referenced => " ::> ",
                 Said::Crossed => " crosses ",
                 Said::Counted => " ",
+                Said::Conjugated => " ~ ",
+                Said::Related(_) => " ",
             };
-            let _ = write!(line, "{lead}{}", names.join(", "));
-            // `[0..*] ordered nonunique` -- the words go with the count
+            line.push_str(lead);
+            if let Said::Related(word) = part {
+                // what could not be written says so instead
+                if !names[0].starts_with("//*") {
+                    let _ = write!(line, "{word} ");
+                }
+            }
+            // each of these takes one, and no list
+            let between = match part {
+                Said::Referenced | Said::Crossed | Said::Conjugated => lead,
+                _ => ", ",
+            };
+            line.push_str(&names.join(between));
             if part == Said::Counted {
-                line.push_str(&ordering);
+                line.push_str(&ordering.take().unwrap_or_default());
             }
         }
-        if !counted {
-            line.push_str(&ordering);
-        }
-        if let Some(chain) = chains {
-            let _ = match chain.starts_with("//*") {
-                true => write!(line, " {chain}"),
-                false => write!(line, " chains {chain}"),
-            };
-        }
-        for word in [
-            "unions",
-            "intersects",
-            "differences",
-            "disjoint from",
-            "featured by",
-            "inverse of",
-        ] {
-            let named: Vec<&str> = related
-                .iter()
-                .filter(|(said, _)| *said == word)
-                .map(|(_, name)| name.as_str())
-                .collect();
-            if !named.is_empty() {
-                let _ = write!(line, " {word} {}", named.join(", "));
-            }
-        }
+        line.push_str(&ordering.unwrap_or_default());
         if let Some(value) = value {
             let _ = write!(line, " {value}");
         }
@@ -1343,14 +1360,17 @@ impl Writer<'_> {
             // writes its ends: `message m of T from a to b;`
             .filter(|&it| sysml_model::relates_through(model, it) && !model.flag(it, "isImplied"))
             .collect();
-        if ends.is_empty() || model.kind(elem).is_a(K::Definition) {
+        if model.kind(elem).is_a(K::Definition) {
             return false;
         }
         // an end that says more than what it reaches -- `end :>> end1 ::>
         // d1;` -- is declared in the body, and so is every end of one
         // with more than two that names any
         let named = ends.iter().any(|&end| model.name(end).is_some());
-        if (named && ends.len() > 2) || ends.iter().any(|&end| self.declares_more(end)) {
+        if ends.len() < 2
+            || (named && ends.len() > 2)
+            || ends.iter().any(|&end| self.declares_more(end))
+        {
             return false;
         }
         let Some(said) = ends
@@ -1372,30 +1392,22 @@ impl Writer<'_> {
             skip.push(carried);
             payload = self.payload(carried);
         }
-        let message = kind == K::FlowUsage && model.flag(elem, "isAbstract");
+        let message = self.message(elem);
         let mut line = format!("{indent}{}", self.prefix(elem));
-        if model.flag(elem, "isAbstract") && !message {
-            line.push_str("abstract ");
+        // what stands before any usage or feature stands before a
+        // connector: `var connector vc from a to b;`
+        let (words, said_before) = self.before_the_keyword(elem, true);
+        for word in words {
+            line.push_str(&word);
+            line.push(' ');
         }
-        // KerML's `FeaturePrefix` stands before a connector as before any
-        // feature: `var connector vc from a to b;`
-        if kerml_only(kind) {
-            for (flag, word) in [("isDerived", "derived "), ("isPortion", "portion ")] {
-                if model.flag(elem, flag) {
-                    line.push_str(word);
-                }
-            }
-            if model.flag(elem, "isConstant") {
-                line.push_str("const ");
-            } else if model.flag(elem, "isVariable") {
-                line.push_str("var ");
-            }
-        }
+        skip.extend(said_before);
+        // `connector all a to b;` -- KerML's alone
         let mut head = String::new();
-        if let Some(short) = model
-            .maybe(elem, "declaredShortName")
-            .and_then(Value::as_str)
-        {
+        if model.flag(elem, "isSufficient") && kerml_only(kind) {
+            head.push_str(" all");
+        }
+        if let Some(short) = self.short_name(elem) {
             let _ = write!(head, " <{}>", sysml_syntax::quote(short));
         }
         if let Some(name) = model.name(elem) {
@@ -1448,6 +1460,28 @@ impl Writer<'_> {
         }
         self.finish(line, elem, depth, &skip);
         true
+    }
+
+    /// The cross feature an end owns, and how it is written after the
+    /// `end`: `[1]`, or `inCart : Cart [0..1]` -- `OwnedCrossFeature :
+    /// Feature = BasicFeaturePrefix FeatureDeclaration`. One with members
+    /// of its own has nowhere there to write them.
+    fn cross_feature(&mut self, end: ElementId) -> Option<(ElementId, String)> {
+        let model = self.model;
+        let cross = sysml_model::owned_cross_feature(model, end)
+            .filter(|&it| !model.flag(it, "isImplied") && self.chain(it).is_empty())
+            .filter(|&it| self.body_of(it, &[]).is_empty())?;
+        let (words, _) = self.before_the_keyword(cross, true);
+        let mut said = words.join(" ");
+        if let Some(short) = self.short_name(cross) {
+            let _ = write!(said, " <{}>", sysml_syntax::quote(short));
+        }
+        if let Some(name) = model.name(cross) {
+            let _ = write!(said, " {}", sysml_syntax::quote(name));
+        }
+        self.header(cross, &mut said, false);
+        let said = said.trim();
+        (!said.is_empty()).then(|| (cross, said.to_string()))
     }
 
     /// The cross feature an end owns, and how it is written in front of
@@ -1949,6 +1983,14 @@ impl Writer<'_> {
         true
     }
 
+    /// The names a declaration gives, as they are written: `<s> name`.
+    fn called(&self, elem: ElementId) -> Vec<String> {
+        let short = self.short_name(elem);
+        let short = short.map(|it| format!("<{}>", sysml_syntax::quote(it)));
+        let name = self.model.name(elem).map(sysml_syntax::quote);
+        short.into_iter().chain(name).collect()
+    }
+
     /// What a transition or an accept action waits for: `Sig`, `s : Sig`,
     /// `at t`, `after 5 [s]`, `when x > 1`, with `via p` where it names
     /// what it receives through.
@@ -1967,17 +2009,15 @@ impl Writer<'_> {
                     .unwrap_or("when");
                 let argument = self.arguments(value).into_iter().next()?;
                 // `accept sig after 10 [s]` names the payload it waits on
-                if let Some(name) = model.name(payload) {
-                    let _ = write!(said, "{} ", sysml_syntax::quote(name));
+                for name in self.called(payload) {
+                    said.push_str(&name);
+                    said.push(' ');
                 }
                 let _ = write!(said, "{how} {}", self.expr(argument)?);
             }
             Some(_) => return None,
             None => {
-                let mut line = String::new();
-                if let Some(name) = model.name(payload) {
-                    line.push_str(&sysml_syntax::quote(name));
-                }
+                let mut line = self.called(payload).join(" ");
                 self.header(payload, &mut line, false);
                 let line = line.trim();
                 // `accept Sig` types an unnamed payload
@@ -2014,8 +2054,9 @@ impl Writer<'_> {
     }
 
     /// The words an action statement starts with: `action a ` where it is
-    /// named, nothing where it is not.
-    fn action_head(&self, elem: ElementId) -> String {
+    /// named, nothing where it is not -- and what it owns that they say,
+    /// which is `said`.
+    fn action_head(&mut self, elem: ElementId, said: &mut Vec<ElementId>) -> String {
         let model = self.model;
         let mut head = self.prefix(elem);
         // `entry assign x := 1;` -- the role a state's action plays
@@ -2025,6 +2066,12 @@ impl Writer<'_> {
             Some(Role::Exit) => head.push_str("exit "),
             _ => {}
         }
+        let (words, tags) = self.before_the_keyword(elem, true);
+        for word in words {
+            head.push_str(&word);
+            head.push(' ');
+        }
+        said.extend(tags);
         if let Some(name) = self.declared(elem) {
             let _ = write!(head, "action {} ", sysml_syntax::quote(name));
         }
@@ -2048,10 +2095,11 @@ impl Writer<'_> {
         let Some(said) = self.trigger(elem) else {
             return false;
         };
-        let line = format!("{indent}{}accept {said}", self.action_head(elem));
         // the payload and what it is received through; any other
         // parameter is declared in its body
-        let skip: Vec<ElementId> = self.parameters(elem).into_iter().take(2).collect();
+        let mut skip: Vec<ElementId> = self.parameters(elem).into_iter().take(2).collect();
+        let head = self.action_head(elem, &mut skip);
+        let line = format!("{indent}{head}accept {said}");
         self.finish(line, elem, depth, &skip);
         true
     }
@@ -2083,8 +2131,9 @@ impl Writer<'_> {
         if said.is_empty() && self.body_of(elem, &parameters).is_empty() {
             return false;
         }
-        let line = format!("{indent}{}send {}", self.action_head(elem), said.join(" "));
-        let skip: Vec<ElementId> = parameters.into_iter().take(3).collect();
+        let mut skip: Vec<ElementId> = parameters.into_iter().take(3).collect();
+        let head = self.action_head(elem, &mut skip);
+        let line = format!("{indent}{head}send {}", said.join(" "));
         self.finish(line, elem, depth, &skip);
         true
     }
@@ -2125,12 +2174,10 @@ impl Writer<'_> {
         else {
             return false;
         };
-        let line = format!(
-            "{indent}{}assign {target} := {value}",
-            self.action_head(elem)
-        );
         let mut skip: Vec<ElementId> = parameters.into_iter().take(2).collect();
         skip.push(assigned);
+        let head = self.action_head(elem, &mut skip);
+        let line = format!("{indent}{head}assign {target} := {value}");
         self.finish(line, elem, depth, &skip);
         true
     }
@@ -2163,7 +2210,7 @@ impl Writer<'_> {
         };
         let head = match chained {
             true => String::new(),
-            false => format!("{indent}{}", self.action_head(elem)),
+            false => format!("{indent}{}", self.action_head(elem, &mut Vec::new())),
         };
         let named = self.clause_head(*then);
         let _ = writeln!(self.out, "{head}if {condition} {named}{{");
@@ -2212,7 +2259,7 @@ impl Writer<'_> {
         let Some(body) = body else {
             return false;
         };
-        let head = format!("{indent}{}", self.action_head(elem));
+        let head = format!("{indent}{}", self.action_head(elem, &mut Vec::new()));
         let named = self.clause_head(body);
         let opening = match condition.map(|it| self.expr(it)) {
             Some(Some(said)) => format!("{head}while {said} {named}{{"),
@@ -2262,10 +2309,10 @@ impl Writer<'_> {
             .unwrap_or_default();
         self.header(variable, &mut declared, false);
         let named = self.clause_head(*body);
+        let head = self.action_head(elem, &mut Vec::new());
         let _ = writeln!(
             self.out,
-            "{indent}{}for {} in {sequence} {named}{{",
-            self.action_head(elem),
+            "{indent}{head}for {} in {sequence} {named}{{",
             declared.trim()
         );
         self.members(*body, depth + 1, &[]);
@@ -2284,8 +2331,9 @@ impl Writer<'_> {
             },
             None => String::new(),
         };
-        let line = format!("{indent}{}terminate{what}", self.action_head(elem));
-        let skip: Vec<ElementId> = parameters.into_iter().take(1).collect();
+        let mut skip: Vec<ElementId> = parameters.into_iter().take(1).collect();
+        let head = self.action_head(elem, &mut skip);
+        let line = format!("{indent}{head}terminate{what}");
         self.finish(line, elem, depth, &skip);
         true
     }
@@ -2299,6 +2347,11 @@ impl Writer<'_> {
             _ => None,
         };
         let mut line = format!("{indent}{}", self.prefix(elem));
+        let (words, tags) = self.before_the_keyword(elem, true);
+        for word in words {
+            line.push_str(&word);
+            line.push(' ');
+        }
         if model.flag(elem, "isNegated") {
             line.push_str("not ");
         }
@@ -2341,6 +2394,7 @@ impl Writer<'_> {
             .iter()
             .copied()
             .filter(|&child| model.member_role(child) == Some(Role::Subject))
+            .chain(tags)
             .collect();
         if let Some(by) = target("satisfyingFeature").and_then(|it| self.feature_ref(it)) {
             let _ = write!(line, " by {by}");
@@ -2358,7 +2412,7 @@ impl Writer<'_> {
             .iter()
             .filter(|&&rel| model.kind(rel) == K::FeatureTyping && !model.flag(rel, "isImplied"))
             .filter_map(|&rel| match model.maybe(rel, "type") {
-                Some(Value::Ref(ty)) => self.name_of(*ty),
+                Some(Value::Ref(ty)) => self.typed_by(*ty),
                 _ => None,
             })
             .collect();
@@ -2380,14 +2434,21 @@ impl Writer<'_> {
         for word in tagged {
             let _ = write!(line, "{word} ");
         }
-        match model.name(elem) {
-            Some(name) => {
-                let _ = write!(line, "metadata {} : {ty}", sysml_syntax::quote(name));
+        let short = self
+            .short_name(elem)
+            .map(|it| format!("<{}>", sysml_syntax::quote(it)));
+        let called: Vec<String> = short
+            .into_iter()
+            .chain(model.name(elem).map(sysml_syntax::quote))
+            .collect();
+        match called.is_empty() {
+            false => {
+                let _ = write!(line, "metadata {} : {ty}", called.join(" "));
             }
-            None if about.is_empty() => {
+            true if about.is_empty() => {
                 let _ = write!(line, "@{ty}");
             }
-            None => {
+            true => {
                 let _ = write!(line, "metadata {ty}");
             }
         }
@@ -2413,8 +2474,14 @@ impl Writer<'_> {
             return;
         };
         let mut line = format!("{indent}{}dependency", self.prefix(elem));
+        if let Some(short) = self.short_name(elem) {
+            let _ = write!(line, " <{}>", sysml_syntax::quote(short));
+        }
         if let Some(name) = model.name(elem) {
-            let _ = write!(line, " {} from", sysml_syntax::quote(name));
+            let _ = write!(line, " {}", sysml_syntax::quote(name));
+        }
+        if !line.ends_with("dependency") {
+            line.push_str(" from");
         }
         let line = format!("{line} {} to {}", clients.join(", "), suppliers.join(", "));
         self.finish(line, elem, indent.len() / 4, &[]);

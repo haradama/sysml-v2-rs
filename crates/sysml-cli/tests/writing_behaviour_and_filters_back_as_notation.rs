@@ -646,6 +646,13 @@ fn a_statement_missing_what_it_is_said_with_is_not_written() {
                 .unwrap()
                 .remove("satisfiedRequirement");
             doc[it].as_object_mut().unwrap().remove("satisfyingFeature");
+            // and neither does what it references, which says it as well
+            for r in owned(doc, it, "ReferenceSubsetting") {
+                let said = doc[r].as_object_mut().unwrap();
+                for key in ["referencedFeature", "subsettedFeature", "general", "target"] {
+                    said.remove(key);
+                }
+            }
         }
         // what the metadata is about is nothing that has a name
         for it in all(doc, "MetadataUsage") {

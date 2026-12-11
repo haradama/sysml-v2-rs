@@ -915,7 +915,8 @@ const MUTATED: &[(&str, Break, &[&str])] = &[
     ),
     (
         "Classifiers.kerml",
-        Swap("specializes ", "conjugates "),
+        // where `subclassifier C` says what it specializes as well
+        Swap("\tclassifier C specializes ", "\tclassifier C conjugates "),
         &["validateSpecificationSpecificNotConjugated"],
     ),
     (

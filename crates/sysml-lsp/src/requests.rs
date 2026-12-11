@@ -282,6 +282,7 @@ impl Server {
         }
         let formatted = indented(
             &sysml_syntax::fmt::format_with(text, dialect, self.layout),
+            dialect,
             options,
         );
         if formatted == *text {
@@ -581,9 +582,12 @@ fn written_inside_a_token(ws: &Workspace, file: usize, offset: TextSize) -> bool
 /// or to two spaces would have every line it formatted put back the other
 /// way.
 /// Each line's leading spaces are taken four at a time and written as the
-/// editor's own unit; what is left over, in a comment that is indented
-/// inside itself, stays as spaces.
-fn indented(text: &str, options: &FormattingOptions) -> String {
+/// editor's own unit -- save what a comment is indented inside itself,
+/// which is its text: of a line of one only the column the comment stands
+/// in is the formatter's, and the rest put into the editor's unit would
+/// grow or shrink at every formatting. The lines of a note or a string
+/// are none of the formatter's at all.
+fn indented(text: &str, dialect: sysml_syntax::Dialect, options: &FormattingOptions) -> String {
     let unit = match options.insert_spaces {
         true => " ".repeat(options.tab_size.max(1) as usize),
         false => "\t".to_string(),
@@ -591,10 +595,33 @@ fn indented(text: &str, options: &FormattingOptions) -> String {
     if unit == "    " {
         return text.to_string();
     }
+    // where each line that begins inside a token starts, and how many
+    // spaces of it are the formatter's
+    let mut inside = std::collections::HashMap::new();
+    for token in sysml_syntax::parse_dialect(text, dialect)
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|it| it.into_token())
+    {
+        let start = usize::from(token.text_range().start());
+        let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+        let column = text[line..].len() - text[line..].trim_start_matches(' ').len();
+        let own = match token.kind() {
+            sysml_syntax::SyntaxKind::COMMENT_BODY => column,
+            sysml_syntax::SyntaxKind::WHITESPACE | sysml_syntax::SyntaxKind::LINE_NOTE => continue,
+            _ => 0,
+        };
+        for (at, _) in token.text().match_indices('\n') {
+            inside.insert(start + at + 1, own);
+        }
+    }
     let mut out = String::with_capacity(text.len());
+    let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let rest = line.trim_start_matches(' ');
-        let spaces = line.len() - rest.len();
+        let lead = line.len() - line.trim_start_matches(' ').len();
+        let spaces = inside.get(&at).map_or(lead, |own| lead.min(*own));
+        at += line.len();
+        let rest = &line[spaces..];
         out.push_str(&unit.repeat(spaces / 4));
         out.push_str(&" ".repeat(spaces % 4));
         out.push_str(rest);

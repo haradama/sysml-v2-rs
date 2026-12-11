@@ -665,7 +665,9 @@ impl Server {
     fn source(&self, arguments: &Value) -> Result<Option<(String, String)>, String> {
         let name = optional_str(arguments, "name")?;
         if let Some(text) = optional_str(arguments, "text")? {
-            let name = name.unwrap_or("model.sysml");
+            // a `path` beside the text says which file it is the text of
+            let path = optional_str(arguments, "path")?;
+            let name = name.or(path).unwrap_or("model.sysml");
             return Ok(Some((name.to_string(), text.to_string())));
         }
         let Some(path) = optional_str(arguments, "path")? else {
@@ -3842,7 +3844,7 @@ fn tools() -> Value {
         .unwrap_or(json!({}));
     let source_properties = json!({
         "text": { "type": "string", "description": "The model source itself, where it is not on disk yet. Where the server holds a project and this names one of its files, this stands in for what is on disk, so an edit can be asked about before it is written." },
-        "path": { "type": "string", "description": "A file to read instead of `text`. Give neither, and the call is about the whole project the server was started with." },
+        "path": { "type": "string", "description": "A file to read. With `text`, the file that text is to be taken for, as `name` says it. Give neither, and the call is about the whole project the server was started with." },
         "name": { "type": "string", "description": "The name `text` should be read under; the extension picks the dialect (default `model.sysml`)" },
         "alongside": {
             "type": "array",

@@ -101,9 +101,24 @@ fn continues_a_declaration(
     if word == ALL_KW
         && matches!(
             before,
-            FEATURE_KW | STEP_KW | EXPR_KW | BOOL_KW | INV_KW | CONNECTOR_KW | BINDING_KW | FLOW_KW
+            FEATURE_KW
+                | STEP_KW
+                | EXPR_KW
+                | BOOL_KW
+                | INV_KW
+                | TRUE_KW
+                | FALSE_KW
+                | CONNECTOR_KW
+                | BINDING_KW
+                | FLOW_KW
         )
     {
+        return true;
+    }
+    // `binding of [1] a = b;`: `BindingConnectorDeclaration = ... | (
+    // isSufficient ?= 'all' )? ( 'of' ConnectorEndMember '='
+    // ConnectorEndMember )?`, an end opening with its multiplicity
+    if word == OF_KW && matches!(before, BINDING_KW | ALL_KW) {
         return true;
     }
     // `inv true { ... }`, `inv false { ... }`: KerML's `'inv' ( 'true' |

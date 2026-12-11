@@ -1,0 +1,201 @@
+//! What a declaration says of itself comes back from the interchange
+//! document it went out as: every word before its keyword, every name it
+//! has, and everything of its header, in the notation it was written in.
+//!
+//! Each line here was once lost, or came back as a line no parser reads.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+use sysml_cli::textual::write_with;
+
+fn document(file: &str, text: &str) -> Vec<Value> {
+    let mut ws = sysml_semantics::Workspace::new();
+    ws.add_file(file, text);
+    ws.resolve_all();
+    let extras = sysml_cli::exchange::extras(&mut ws, |_| false);
+    serde_json::from_value(sysml_interchange::to_json_with(ws.model(), &extras)).unwrap()
+}
+
+fn written(doc: &[Value]) -> sysml_cli::textual::Written {
+    let bytes = serde_json::to_vec(doc).unwrap();
+    let (model, roots, _) = sysml_interchange::read_json(&bytes).unwrap();
+    write_with(&model, &roots, &HashMap::new(), false)
+}
+
+/// The lines of `file` come back as they are, under what they need.
+fn kept(file: &str, needs: &str, lines: &[&str]) {
+    let text = format!("package P {{\n{needs}\n{}\n}}\n", lines.join("\n"));
+    let dialect = sysml_syntax::Dialect::from_path(file);
+    let parsed = sysml_syntax::parse_dialect(&text, dialect);
+    assert!(parsed.ok(), "{text}\n{:?}", parsed.errors());
+    let of = written(&document(file, &text));
+    let again = sysml_syntax::parse_dialect(&of.sysml, dialect);
+    assert!(again.ok(), "{}\n{:?}", of.sysml, again.errors());
+    for line in lines {
+        assert!(
+            of.sysml.lines().any(|it| it.trim() == *line),
+            "no line `{line}` in\n{}",
+            of.sysml
+        );
+    }
+}
+
+#[test]
+fn every_word_before_the_keyword() {
+    kept(
+        "m.sysml",
+        "metadata def M; part def A; item def I; part def H { part a; part b; }",
+        &[
+            "part def G {",
+            "in derived abstract constant part p1 : A;",
+            "ref individual part p2 : A;",
+            "individual snapshot part p3 : A;",
+            "timeslice action p4;",
+            "abstract ref part p7;",
+            "constant attribute p9 = 1;",
+            "end part p8 : A;",
+            "}",
+            "variation part p6;",
+            "part h : H;",
+            "abstract connection c1 connect h.a to h.b;",
+            "message p10 of I;",
+        ],
+    );
+}
+
+#[test]
+fn both_names_of_what_has_two() {
+    kept(
+        "m.sysml",
+        "metadata def M; part def A; part a; part b;",
+        &["dependency <d1> D from a to b;", "metadata <s1> m1 : M;"],
+    );
+    kept(
+        "m.kerml",
+        "class A; class B;",
+        &["specialization <s> G subclassifier A specializes B;"],
+    );
+}
+
+#[test]
+fn everything_of_a_header_in_its_order() {
+    kept(
+        "m.kerml",
+        "class A; class B; class C; feature f : A; feature g; feature h { feature k; }",
+        &[
+            "class all <x> y;",
+            "feature e1 chains h.k;",
+            "feature e2 ~ f;",
+            "type T1 unions A, B;",
+            "type T2 differences A, B;",
+            "type T3 intersects A, B;",
+            "type T4 disjoint from A;",
+            "feature e3 inverse of f;",
+            "feature e4 featured by A;",
+        ],
+    );
+}
+
+#[test]
+fn the_cross_feature_of_an_end() {
+    kept(
+        "m.sysml",
+        "part def A; metadata def M;",
+        &[
+            "connection def D {",
+            "end [0..*] nonunique item x : A [1];",
+            "end c1 : A [0..1] item y : A;",
+            "}",
+        ],
+    );
+    kept(
+        "m.kerml",
+        "class A;",
+        &[
+            "assoc D {",
+            "end c1 : A [0..1] feature x : A [1];",
+            "end feature y : A;",
+            "}",
+        ],
+    );
+}
+
+#[test]
+fn a_trigger_that_gives_its_payload_both_names() {
+    kept(
+        "m.sysml",
+        "item def S;",
+        &[
+            "state def T {",
+            "state a;",
+            "state b;",
+            "transition first a accept <s> sig : S then b;",
+            "}",
+        ],
+    );
+}
+
+#[test]
+fn a_step_of_a_path_is_no_member_of_what_writes_it() {
+    kept(
+        "m.sysml",
+        "",
+        &[
+            "state def S {",
+            "state a {",
+            "state b;",
+            "}",
+            "state c;",
+            "transition first a.b then c;",
+            "}",
+        ],
+    );
+}
+
+/// Without any property the standard calls derived, which is how a tool
+/// may write it (KerML 10.3), a model comes back the same.
+#[test]
+fn what_can_be_worked_out_need_not_be_stated() {
+    let text = "package P {\n\
+        part x;\n\
+        requirement r;\n\
+        satisfy r by x;\n\
+        item def Sig;\n\
+        port p;\n\
+        state def S {\n\
+        state a;\n\
+        state b;\n\
+        transition first a accept s : Sig if true do send new Sig() via p then b;\n\
+        }\n\
+        part y { part z; }\n\
+        connect y.z to x;\n\
+        attribute v = y.z;\n\
+        attribute w = x;\n\
+        }\n";
+    let doc = document("m.sysml", text);
+    let whole = written(&doc);
+    let mut bare = doc.clone();
+    for object in &mut bare {
+        let object = object.as_object_mut().unwrap();
+        for derived in [
+            "triggerAction",
+            "guardExpression",
+            "effectAction",
+            "chainingFeature",
+            "referent",
+            "relatedFeature",
+            "satisfiedRequirement",
+            "satisfyingFeature",
+        ] {
+            // the step of one `FeatureChaining` is no derived property
+            if derived != "chainingFeature" || object["@type"] != "FeatureChaining" {
+                object.remove(derived);
+            }
+        }
+    }
+    let bare = written(&bare);
+    assert_eq!(bare.sysml, whole.sysml);
+    assert!(bare.sysml.contains("satisfy r by x;"), "{}", bare.sysml);
+    assert!(bare.unwritten.is_empty(), "{:?}", bare.unwritten);
+}

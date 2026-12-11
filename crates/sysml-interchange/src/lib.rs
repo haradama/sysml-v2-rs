@@ -68,6 +68,7 @@ use sysml_model::{ElementId, ElementKind, FeatureType, Model, PrimitiveType, Rol
 use uuid::Uuid;
 
 mod derive;
+mod stored;
 pub use derive::UNDERIVED;
 
 /// Errors produced when reading interchange JSON.
@@ -3275,7 +3276,10 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
     // what a membership reference brings in: the elements on its far
     // side, each keeping what the membership said about it
     let memberships: std::cell::RefCell<HashMap<ElementId, Uuid>> = Default::default();
-    let through = |model: &mut Model, value: &Json| -> Result<Vec<ElementId>, ImportError> {
+    // what each feature of a transition is to it, which only the
+    // membership that folded says
+    let mut features: HashMap<ElementId, String> = HashMap::new();
+    let mut through = |model: &mut Model, value: &Json| -> Result<Vec<ElementId>, ImportError> {
         let uuid = value["@id"].as_str().unwrap_or_default();
         let Some(source) = bridges.get(uuid) else {
             return Ok(vec![resolve(value)?]);
@@ -3303,6 +3307,10 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
                 Some("private") => model.set_member_visibility(member, Vis::Private),
                 Some("protected") => model.set_member_visibility(member, Vis::Protected),
                 _ => {}
+            }
+            if bridge["@type"] == "TransitionFeatureMembership" {
+                let kind = bridge["kind"].as_str().unwrap_or_default();
+                features.insert(member, kind.to_string());
             }
             if let Some(role) = folded_role(bridge) {
                 model.set_member_role(member, role);
@@ -3480,6 +3488,7 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
     for (owner, child) in edges {
         model.add_owned(owner, child);
     }
+    stored::complete(&mut model, &ids, &features);
 
     let roots = ids
         .iter()

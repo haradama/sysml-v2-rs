@@ -1405,3 +1405,76 @@ fn what_a_flow_or_a_message_runs_from_is_not_its_name() {
         "`a-b` is an expression",
     );
 }
+
+/// Productions of the grammar that are seldom written, each read whole.
+#[test]
+fn the_seldom_written_forms_are_read() {
+    for text in [
+        "part p { #M <x> = 1; }",
+        "part p { variant message <y>; }",
+        "part p { variant assert not constraint c { true } }",
+        "part p { ref assert not constraint c { true } }",
+        "part p { constant assert not satisfy r; }",
+        "state def parallel { state a; }",
+        "attribute a = x[1, 2,];",
+        "part p { @ : M; #K @ : M; }",
+        "connection def C { end a #M connect x to y; }",
+        "action def A { accept <s> sig : S; }",
+        "state def S { transition first a accept <s> sig : S then b; }",
+    ] {
+        reads(text);
+    }
+    for text in [
+        "type T { end a step all <x> s { } }",
+        "type T { end a succession all { } }",
+        "type T { end a binding all of x = y; }",
+        "type T { end a feature all default = 1; }",
+        "type T { end a succession flow all from x to y; }",
+        "inv true all i { true }",
+        "inv true all { true }",
+        "binding of [1] x = y;",
+        "binding all of [1] x = y;",
+        "type T { member const end feature x; }",
+    ] {
+        reads_kerml(text);
+    }
+}
+
+/// And what neither grammar has, each once read without a word.
+#[test]
+fn what_no_production_writes_is_reported() {
+    for (text, wanted) in [
+        ("alias x for A until;", "expected `;`"),
+        ("alias x for A = 1;", "nothing is said after"),
+        ("private import A::b [1] : c;", "nothing is said after"),
+        ("part def ~ P;", "no definition is conjugated"),
+        ("binding def B;", "no definition of this kind"),
+        ("message port def C;", "no definition of this kind"),
+        (
+            "part def A { end protected part b; }",
+            "visibility stands before",
+        ),
+        ("package { x }", "an expression is the result of"),
+        ("part p { @M ordered; }", "a metadata usage says"),
+        ("part x[];", "expected the bound"),
+        ("part p { send x to y; }", "done by an action"),
+        ("item i { loop { } }", "done by an action"),
+    ] {
+        says(text, Dialect::SysML, wanted);
+    }
+    for (text, wanted) in [
+        ("feature x inverse a;", "expected OF_KW"),
+        ("feature x featured a;", "expected BY_KW"),
+        ("class x disjoint a;", "expected FROM_KW"),
+        ("subset a;", "expected `subsets`"),
+        ("subtype a;", "expected `specializes`"),
+        ("redefinition a;", "expected `redefines`"),
+        ("typing a;", "expected `typed by`"),
+        ("conjugate a;", "expected `conjugates`"),
+        ("inverse a;", "expected `of`"),
+        ("disjoint a;", "expected `from`"),
+        ("featuring a;", "expected `by`"),
+    ] {
+        says(text, Dialect::KerML, wanted);
+    }
+}
