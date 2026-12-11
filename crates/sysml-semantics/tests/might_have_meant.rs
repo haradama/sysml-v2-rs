@@ -337,3 +337,34 @@ fn a_chain_is_reported_and_mended_as_a_chain() {
     let ws = resolved("package P { part def C; }\npart x : P::Cc;\n");
     assert_eq!(ws.unresolved()[0].name, "P::Cc");
 }
+
+/// A chain goes on to what its first part has, of its own or from what it
+/// is typed by: a feature of the same spelling somewhere else is no
+/// answer, nor is anything where the first part is what is missing.
+#[test]
+fn a_chain_is_offered_the_features_it_reaches() {
+    let ws = resolved(
+        "package P {
+            part car : Car { attribute own; }
+            attribute massive;
+            part def Vehicle { attribute mass; private attribute masses; part def Mass; }
+            part def Car :> Vehicle;
+            ref a = car.masss;
+            ref b = car.owns;
+            ref c = cars.mass;
+            ref d = car.masss.value;
+        }",
+    );
+    let missed: Vec<String> = ws.unresolved().iter().map(|u| u.name.clone()).collect();
+    assert_eq!(
+        missed,
+        ["car.masss", "car.owns", "cars.mass", "car.masss.value"]
+    );
+    let near: Vec<Vec<String>> = ws
+        .suggestions(&missed)
+        .into_iter()
+        .map(|it| it.near)
+        .collect();
+    let expected: [&[&str]; 4] = [&["car.mass"], &["car.own"], &[], &[]];
+    assert_eq!(near, expected);
+}

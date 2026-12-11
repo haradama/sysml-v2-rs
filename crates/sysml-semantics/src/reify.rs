@@ -332,7 +332,13 @@ impl Workspace {
             ElementKind::Subclassification | ElementKind::TypeFeaturing
         );
         let file = self.file_of(id);
-        if let Some(operand) = operand_after(node, keyword) {
+        // `featuring f by T;` names the feature first, where `featuring fn
+        // of f by T;` names the featuring
+        let named = operand_after(node, keyword).or_else(|| match self.model.kind(id) {
+            ElementKind::TypeFeaturing => operand_after(node, SyntaxKind::FEATURING_KW),
+            _ => None,
+        });
+        if let Some(operand) = named {
             self.resolve_operand_into(id, &operand, source, stats, chains);
         }
         for (part, targets) in relationship_parts(node) {
@@ -1470,15 +1476,24 @@ impl Workspace {
         stats: &mut ResolveStats,
     ) {
         let file = self.file_of(written);
-        let typings = parts
-            .into_iter()
-            .filter(|(part, _)| *part == SyntaxKind::TYPING);
-        for (_, targets) in typings {
+        for (part, targets) in parts {
+            let typing = part == SyntaxKind::TYPING;
+            let expected = match typing {
+                true => ElementKind::Type,
+                false => ElementKind::Feature,
+            };
             for t in targets {
-                match self.resolve_written(written, &t.segments, false, Some(ElementKind::Type)) {
+                match self.resolve_written(written, &t.segments, false, Some(expected)) {
                     Some(target) => {
                         stats.resolved += 1;
                         self.record(written, file, t.range, t.name_range, &t.at, target);
+                        // `accept x :> sent` says as much of the payload
+                        // as `accept x : Sent` does
+                        if !typing {
+                            let through = (&t.segments[..], &t.chain[..]);
+                            self.reify_through(typed, false, part, through, target);
+                            continue;
+                        }
                         self.reified(
                             typed,
                             ElementKind::FeatureTyping,

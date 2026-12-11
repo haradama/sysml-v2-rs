@@ -143,3 +143,151 @@ fn a_then_after_a_state_is_a_transition() {
     );
     assert_eq!(successions, ["- a", "b c", "begin one", "x y"]);
 }
+
+/// `TransitionUsage = 'transition' ( UsageDeclaration 'first' )? ...`
+/// and `ForkNode = ControlNodePrefix 'fork' UsageDeclaration? ...`: what
+/// a statement declares is declared as anything is, a type, what it
+/// subsets and what it redefines with it.
+#[test]
+fn a_statement_declares_what_it_names() {
+    let ws = resolved(
+        "t.sysml",
+        "action def T; item def Go; item sent : Go;
+         state def B { state a; state b;
+            transition t1 first a accept Go then b;
+            transition t2 first a then b; }
+         state def D :> B {
+            transition n1 :>> t1 first a accept got : Go then b;
+            transition :>> t2 first a then b;
+            transition n3 : T :> t2 first a then b;
+            state c;
+                accept :> sent then a;
+         }
+         action def A {
+            action x; first x; then fork f : T; then merge m :> f; }",
+    );
+    assert!(ws.unresolved().is_empty(), "{:?}", missing(&ws));
+    let model = ws.model();
+    let name = |it: ElementId| model.effective_name(it).unwrap_or("-");
+    let mut said = Vec::new();
+    for (kind, from, to) in [
+        (ElementKind::FeatureTyping, "typedFeature", "type"),
+        (
+            ElementKind::Subsetting,
+            "subsettingFeature",
+            "subsettedFeature",
+        ),
+        (
+            ElementKind::Redefinition,
+            "redefiningFeature",
+            "redefinedFeature",
+        ),
+    ] {
+        for it in all(&ws, kind) {
+            let end = |prop| {
+                name(
+                    model
+                        .maybe(it, prop)
+                        .and_then(|it| it.as_id())
+                        .expect("set"),
+                )
+            };
+            if !model.flag(it, "isImplied") {
+                said.push(format!("{} {kind:?} {}", end(from), end(to)));
+            }
+        }
+    }
+    assert_eq!(
+        said,
+        [
+            "sent FeatureTyping Go",
+            "- FeatureTyping Go",
+            "got FeatureTyping Go",
+            "n3 FeatureTyping T",
+            "f FeatureTyping T",
+            "n3 Subsetting t2",
+            "- Subsetting sent",
+            "m Subsetting f",
+            "n1 Redefinition t1",
+            "t2 Redefinition t2",
+        ]
+    );
+    for (text, name) in [
+        (
+            "state s { state a; transition t : Nope first a then a; }",
+            "Nope",
+        ),
+        (
+            "state s { state a; transition t :> nope first a then a; }",
+            "nope",
+        ),
+        (
+            "state s { state a; transition :>> nope first a then a; }",
+            "nope",
+        ),
+        ("state s { state a; accept :> nope then a; }", "nope"),
+        ("state s { state a; accept x :>> nope then a; }", "nope"),
+        ("action a { merge m : Nope; }", "Nope"),
+        ("action a { accept :> nope; }", "nope"),
+        ("action a { for n :> nope in (1, 2) { } }", "nope"),
+    ] {
+        assert_eq!(missing(&resolved("m.sysml", text)), [name], "{text}");
+    }
+}
+
+/// `TypeFeaturing = 'featuring' ( Identification 'of' )? featureOfType =
+/// [QualifiedName] 'by' ...`: without an `of` the name is the feature
+/// that is featured, and `multiplicity m [n];` counts by what it names.
+#[test]
+fn a_kerml_statement_names_what_it_relates() {
+    let ws = resolved(
+        "f.kerml",
+        "class D; feature f; feature n; featuring f by D; featuring fn of n by D;
+         multiplicity m [n];",
+    );
+    assert!(ws.unresolved().is_empty(), "{:?}", missing(&ws));
+    let model = ws.model();
+    let featured: Vec<(Option<&str>, Option<&str>)> = all(&ws, ElementKind::TypeFeaturing)
+        .into_iter()
+        .filter(|&it| !model.flag(it, "isImplied"))
+        .map(|it| {
+            let of = model.maybe(it, "featureOfType").and_then(|it| it.as_id());
+            (model.name(it), of.and_then(|it| model.name(it)))
+        })
+        .collect();
+    assert_eq!(featured, [(None, Some("f")), (Some("fn"), Some("n"))]);
+    for text in [
+        "class D; featuring nope by D;",
+        "feature f; featuring f by nope;",
+        "multiplicity m [nope];",
+        "multiplicity m [1..nope];",
+    ] {
+        assert_eq!(missing(&resolved("f.kerml", text)), ["nope"], "{text}");
+    }
+}
+
+/// Every part of an alias's name is a reference to what it names, the
+/// alias used above its declaration or below it: a rename of `Parts`
+/// otherwise leaves the alias naming nothing.
+#[test]
+fn an_alias_used_before_it_is_declared_names_all_it_is_written_with() {
+    let alias = "package Parts { alias Tire for Parts::Wheel; part def Wheel; }";
+    let used = "package Car { part t : Parts::Tire; }";
+    for text in [format!("{used} {alias}"), format!("{alias} {used}")] {
+        let ws = resolved("a.sysml", &text);
+        assert!(ws.unresolved().is_empty(), "{:?}", missing(&ws));
+        let parts = ws
+            .file_roots(0)
+            .iter()
+            .copied()
+            .find(|&it| ws.model().name(it) == Some("Parts"))
+            .expect("declared");
+        let mut said: Vec<usize> = ws
+            .references_to(parts)
+            .map(|it| usize::from(it.name_range.start()))
+            .collect();
+        said.sort_unstable();
+        let written: Vec<usize> = text.match_indices("Parts::").map(|(at, _)| at).collect();
+        assert_eq!(said, written, "{text}");
+    }
+}

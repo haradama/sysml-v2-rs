@@ -1057,11 +1057,15 @@ impl Workspace {
         &self,
         elem: ElementId,
     ) -> Vec<(ElementId, SyntaxNode)> {
-        let Some(range) = self
-            .model
-            .maybe(elem, "multiplicity")
-            .and_then(Value::as_id)
-        else {
+        // `multiplicity m [f];` is the range itself
+        let range = match self.model.kind(elem) {
+            ElementKind::MultiplicityRange => Some(elem),
+            _ => self
+                .model
+                .maybe(elem, "multiplicity")
+                .and_then(Value::as_id),
+        };
+        let Some(range) = range else {
             return Vec::new();
         };
         self.model
@@ -1107,6 +1111,7 @@ impl Workspace {
         // walked to reach what they name.
         self.chain.clear();
         self.wrong_kind = None;
+        self.stopped = None;
         // ... unless the model declares one of its own where it is
         // written: `part def A { attribute that = 1; attribute b = that; }`
         // means the attribute, and was read as `A`, while at a package's

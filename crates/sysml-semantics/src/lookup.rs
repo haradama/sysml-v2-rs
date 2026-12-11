@@ -299,6 +299,11 @@ impl Workspace {
                 Some(target) => {
                     stats.resolved += 1;
                     self.try_set(alias, "memberElement", Value::Ref(target));
+                    // An alias used before it is reached here was worked
+                    // out then, and what its name goes through was walked
+                    // then; walked again, for the parts of the name are
+                    // written here and mean what they mean.
+                    self.resolve_from(alias, &name_segments(&qname));
                     self.record(alias, file, range, last_name_range(&qname), &at, target);
                 }
                 None => self.record_miss(file, range, &name_segments(&qname), stats),
@@ -315,6 +320,7 @@ impl Workspace {
     ) {
         stats.unresolved += 1;
         let wrong_kind = self.wrong_kind.take();
+        let within = self.stopped.take();
         // Read from the smallest node holding the name rather than the
         // whole file: rendering the file per miss made a file of many
         // unresolved names cost the square of its length.
@@ -344,6 +350,7 @@ impl Workspace {
             range,
             name,
             wrong_kind,
+            within,
         });
     }
     /// Record a resolved reference, and with it every earlier segment of
@@ -398,6 +405,7 @@ impl Workspace {
             (self.root, &segments[1..])
         } else {
             let first = self.resolve_first_segment(elem, &segments[0], exclude);
+            self.stopped = None;
             (first?, &segments[1..])
         };
         // Kept per segment, and only handed over once the whole name has
@@ -405,12 +413,13 @@ impl Workspace {
         // started from inside this one (an import resolving its own
         // path) must not be mistaken for it.
         let mut walked = vec![current];
-        for seg in rest {
-            current = self.lookup(
-                current,
-                seg,
-                Reach::all(Access::External).excluding(exclude),
-            )?;
+        for (at, seg) in rest.iter().enumerate() {
+            let reach = Reach::all(Access::External).excluding(exclude);
+            let Some(next) = self.lookup(current, seg, reach) else {
+                self.stopped = (at + 1 == rest.len()).then_some(current);
+                return None;
+            };
+            current = next;
             walked.push(current);
         }
         self.chain = walked;
@@ -869,7 +878,7 @@ impl Workspace {
         let Some(node) = self.source.get(&feature).cloned() else {
             return Vec::new();
         };
-        if node.kind() != SyntaxKind::USAGE {
+        if !matches!(node.kind(), SyntaxKind::USAGE | SyntaxKind::CONTROL_STMT) {
             return Vec::new();
         }
         relationship_parts(&node)
@@ -1089,9 +1098,10 @@ impl Workspace {
         // `do senseTemperature { out temp; }` is a statement rather than a
         // usage, and answers to what it performs all the same
         if node.kind() == SyntaxKind::CONTROL_STMT {
-            return adapter_target_segments(node).and_then(|segments| segments.last().cloned());
-        }
-        if node.kind() != SyntaxKind::USAGE {
+            if let Some(segments) = adapter_target_segments(node) {
+                return segments.last().cloned();
+            }
+        } else if node.kind() != SyntaxKind::USAGE {
             return None;
         }
         for (part, targets) in relationship_parts(node) {
