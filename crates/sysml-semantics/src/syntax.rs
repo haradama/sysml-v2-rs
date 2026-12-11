@@ -439,19 +439,12 @@ fn parts_written(
         .find(|it| it.kind() == SyntaxKind::ACCEPT_KW)
         .map(|it| it.text_range().end());
     let payload = |part: &SyntaxNode| accepts.is_some_and(|at| part.text_range().start() >= at);
-    // `connector a ::> a.x to b;` writes no `from`, so `a ::> a.x` is
-    // the end it runs from -- `ConnectorEnd : Feature = ...
-    // ( declaredName = NAME REFERENCES )? OwnedReferenceSubsetting` --
-    // and what the end refers to is not something the connector itself
-    // refers to.
-    let end_refers = names_an_end(node);
     node.children()
         .filter(|part| match of_payload {
             Some(within) => payload(part) && within.contains_range(part.text_range()),
             None => !payload(part),
         })
         .filter_map(|part| match part.kind() {
-            SyntaxKind::REFERENCES if end_refers => None,
             SyntaxKind::TYPING
             | SyntaxKind::SUBSETTING
             | SyntaxKind::REDEFINITION

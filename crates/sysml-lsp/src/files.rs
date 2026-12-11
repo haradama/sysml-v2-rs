@@ -93,11 +93,11 @@ impl Files {
         let Some(mut url) = url else {
             return dir.join(entry);
         };
-        if let Ok(mut segments) = url.path_segments_mut() {
+        let _ = url.path_segments_mut().map(|mut segments| {
             segments
                 .pop_if_empty()
                 .extend(entry.split('/').filter(|it| !it.is_empty()));
-        }
+        });
         PathBuf::from(url.as_str())
     }
 

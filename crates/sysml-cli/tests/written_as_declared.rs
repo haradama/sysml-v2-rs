@@ -145,6 +145,8 @@ fn a_step_of_a_path_is_no_member_of_what_writes_it() {
             "state def S {",
             "state a {",
             "state b;",
+            "then c;",
+            "state c;",
             "}",
             "state c;",
             "transition first a.b then c;",
@@ -194,10 +196,22 @@ fn a_relationship_of_one_side() {
 fn a_chain_in_several_clauses() {
     let doc = document(
         "m.kerml",
-        "feature g; feature a { feature b; } feature f chains g chains a.b;",
+        "feature a { feature b; } feature g { feature a { feature b; } } feature f chains g chains a.b;",
     );
     let sysml = written(&doc).sysml;
     assert!(sysml.contains("feature f chains g.a.b;"), "{sysml}");
+    // `a` is the one `g` has, and what is written back is the same chain
+    let steps = |doc: &[Value]| -> Vec<Value> {
+        doc.iter()
+            .filter(|it| it["@type"] == "FeatureChaining")
+            .map(|it| it["chainingFeature"]["@id"].clone())
+            .collect()
+    };
+    let g_s = doc
+        .iter()
+        .find(|it| it["declaredName"] == "a" && it["qualifiedName"] == "g::a")
+        .unwrap();
+    assert_eq!(steps(&doc)[1], g_s["@id"]);
 }
 
 /// What a transition declares, and what a `then` after a state is.
@@ -213,9 +227,11 @@ fn what_a_state_s_successions_are() {
             "state a;",
             "transition <t> u : T first a then b;",
             "state b;",
+            "then c;",
+            "state c;",
             "}",
             "ref part x;",
-        ][..7],
+        ][..9],
     );
 }
 
@@ -264,4 +280,57 @@ fn what_can_be_worked_out_need_not_be_stated() {
     assert_eq!(bare.sysml, whole.sysml);
     assert!(bare.sysml.contains("satisfy r by x;"), "{}", bare.sysml);
     assert!(bare.unwritten.is_empty(), "{:?}", bare.unwritten);
+}
+
+/// What an action, and a satisfaction, says before its keyword.
+#[test]
+fn the_words_before_a_statement() {
+    kept(
+        "m.sysml",
+        "requirement r; part x; port q;",
+        &[
+            "abstract satisfy r by x;",
+            "abstract action a send 1 via q;",
+        ],
+    );
+}
+
+/// What the notation has no way to say is said not to be written.
+#[test]
+fn a_usage_that_is_no_feature_and_a_requirement_of_no_name() {
+    let mut doc = document("m.sysml", "part def A { part b; }");
+    for it in &mut doc {
+        if it["@type"] == "FeatureMembership" {
+            it["@type"] = "OwningMembership".into();
+        }
+    }
+    let of = written(&doc);
+    assert!(
+        of.sysml.contains("// not written: PartUsage"),
+        "{}",
+        of.sysml
+    );
+
+    let mut doc = document("m.sysml", "requirement r; part x { satisfy r; }");
+    for it in &mut doc {
+        if it["declaredName"] == "r" {
+            it.as_object_mut().unwrap().remove("declaredName");
+            it.as_object_mut().unwrap().remove("name");
+        }
+    }
+    let of = written(&doc);
+    assert!(!of.sysml.contains("satisfy r"), "{}", of.sysml);
+    assert!(of.sysml.contains("not written"), "{}", of.sysml);
+}
+
+/// The steps of a chain are owned in the order they are taken, however
+/// the first of them is qualified.
+#[test]
+fn the_steps_of_a_chain_are_in_order() {
+    let doc = document(
+        "m.kerml",
+        "namespace N { feature f { feature a; } } feature x chains N::f.a;",
+    );
+    let of = |name: &str| doc.iter().find(|it| it["qualifiedName"] == name).unwrap();
+    assert_eq!(of("x")["featureTarget"]["@id"], of("N::f::a")["@id"]);
 }

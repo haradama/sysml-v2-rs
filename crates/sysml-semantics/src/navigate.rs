@@ -109,10 +109,13 @@ impl Workspace {
     /// `l.component` where `l` holds a `:>> component`. What references
     /// reports and what a rename rewrites, so the two cannot disagree.
     pub fn mentions(&self, target: ElementId) -> Vec<(usize, TextRange)> {
+        let mut seen = std::collections::HashSet::new();
         std::iter::once(target)
             .chain(self.named_after(target))
             .flat_map(|named| self.references_to(named))
             .map(|r| (r.file, r.name_range))
+            // `chains a chains b.c` goes through `a` twice, and names it once
+            .filter(|&it| seen.insert(it))
             .collect()
     }
 

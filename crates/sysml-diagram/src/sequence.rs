@@ -12,8 +12,7 @@ use std::fmt::Write;
 use sysml_model::{ElementId, ElementKind, Model};
 
 use crate::graph::{
-    assembled_from, connector_label, connector_relation, end_reaches, keyword, nesting_owners,
-    Relation,
+    assembled_from, connector_label, connector_relation, keyword, nesting_owners, Relation,
 };
 use crate::svg::{document, escape, markers};
 use crate::Style;
@@ -201,7 +200,7 @@ fn ordered_by(model: &Model, succession: ElementId, within: &[ElementId]) -> Opt
     let reached: Vec<Step> = model
         .owned(succession)
         .iter()
-        .map(|&end| end_reaches(model, end))
+        .map(|&end| sysml_model::end_reaches(model, end))
         .filter(|chain| !chain.is_empty())
         .map(|chain| step(model, within, &chain))
         .collect();
@@ -290,7 +289,7 @@ impl Reach {
 /// An end naming only the event -- a chain of one -- belongs to that
 /// event's own lifeline, since there is no participant above it.
 fn reach_of(model: &Model, end: ElementId) -> Option<Reach> {
-    let chain = end_reaches(model, end);
+    let chain = sysml_model::end_reaches(model, end);
     let (&event, before) = chain.split_last()?;
     // and one naming a part or an item names a participant, not something
     // that happens to whatever holds it: `message m from car.engine to b;`
@@ -331,7 +330,7 @@ fn ends_named_by_events(model: &Model, members: &[ElementId], message: ElementId
 /// Where `event` refers to the `wanted` end of `message`, the participant
 /// it belongs to.
 fn named_end(model: &Model, event: ElementId, message: ElementId, wanted: &str) -> Option<Reach> {
-    let [named, end] = end_reaches(model, event)[..] else {
+    let [named, end] = sysml_model::end_reaches(model, event)[..] else {
         return None;
     };
     if named != message || model.name(end) != Some(wanted) {

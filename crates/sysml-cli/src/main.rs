@@ -2054,9 +2054,6 @@ fn redrawn(
     outside: &std::collections::HashMap<sysml_model::ElementId, String>,
     bare: bool,
 ) -> Result<Option<sysml_diagram::Diagram>, Unreadable> {
-    if model.ids().any(|id| model.flag(id, "isStandard")) {
-        return Ok(None);
-    }
     let written = sysml_cli::textual::write(model, roots, outside);
     let mut ws = sysml_semantics::Workspace::new();
     let name = if written.kerml {
@@ -2065,11 +2062,11 @@ fn redrawn(
         "document.sysml"
     };
     let file = ws.add_file(name, &written.sysml);
-    ensure_library(&mut ws, bare)?;
-    let stats = ws.resolve_reached(&[file]);
-    if !ws.file_parse(file).ok() {
+    if !ws.file_parse(file).ok() || model.ids().any(|id| model.flag(id, "isStandard")) {
         return Ok(None);
     }
+    ensure_library(&mut ws, bare)?;
+    let stats = ws.resolve_reached(&[file]);
     if stats.unresolved > 0 {
         eprintln!(
             "warning: {} name(s) in this document resolve to nothing once it is written as \

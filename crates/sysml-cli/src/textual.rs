@@ -1361,9 +1361,6 @@ impl Writer<'_> {
             // writes its ends: `message m of T from a to b;`
             .filter(|&it| sysml_model::relates_through(model, it) && !model.flag(it, "isImplied"))
             .collect();
-        if model.kind(elem).is_a(K::Definition) {
-            return false;
-        }
         // an end that says more than what it reaches -- `end :>> end1 ::>
         // d1;` -- is declared in the body, and so is every end of one
         // with more than two that names any
@@ -1661,10 +1658,7 @@ impl Writer<'_> {
                 continue;
             }
             if kind.is_a(K::ConnectorAsUsage) {
-                if let Some(Value::RefList(related)) = model.maybe(member, "relatedFeature") {
-                    return related.last().copied();
-                }
-                continue;
+                return model.related_feature(member).last().copied();
             }
             if kind.is_a(K::Membership) {
                 if let Some(Value::Ref(named)) = model.maybe(member, "memberElement") {
@@ -1797,10 +1791,8 @@ impl Writer<'_> {
         }
         // a `then b;` after a state is a transition, and what it follows
         // the `entry` with is the one succession there
-        if self.in_a_state(elem) && model.member_role(source) != Some(Role::Entry) {
-            return false;
-        }
-        let Some(named) = self.feature_ref(target) else {
+        let one = !self.in_a_state(elem) || model.member_role(source) == Some(Role::Entry);
+        let Some(named) = self.feature_ref(target).filter(|_| one) else {
             return false;
         };
         // `[2] then b;`: before it, as `TargetSuccession` has it, where
@@ -1828,7 +1820,9 @@ impl Writer<'_> {
         let Some((source, target)) = self.ends_of(succession) else {
             return false;
         };
-        if self.step_before(elem) != Some(source) {
+        // one that says what it runs from is not one that leaves it unsaid
+        let stated = owned.iter().any(|&it| model.kind(it) == K::Membership);
+        if stated || self.step_before(elem) != Some(source) {
             return false;
         }
         let refs = |prop: &str| -> Vec<ElementId> {
@@ -1854,11 +1848,9 @@ impl Writer<'_> {
                     || model.direction(it).is_some()
             })
             .collect();
-        if !self.says_nothing(elem, &skip) {
-            return false;
-        }
         let in_state = self.in_a_state(elem);
-        let Some(target) = self.feature_ref(target) else {
+        let bare = self.says_nothing(elem, &skip);
+        let Some(target) = self.feature_ref(target).filter(|_| bare) else {
             return false;
         };
         let mut said = Vec::new();
@@ -1882,21 +1874,15 @@ impl Writer<'_> {
         }
         let indent = "    ".repeat(depth);
         let prefix = self.prefix(elem);
-        match (said.is_empty(), in_state) {
-            // in an action a transition with no guard is the `else` of a
-            // decision; in a state, one with nothing to say is a succession
-            (true, false) => {
-                let _ = writeln!(self.out, "{indent}{prefix}else {target};");
-            }
-            (true, true) => return false,
-            (false, _) => {
-                let _ = writeln!(
-                    self.out,
-                    "{indent}{prefix}{} then {target};",
-                    said.join(" ")
-                );
-            }
+        // in an action a transition with no guard is the `else` of a
+        // decision; in a state, one with nothing to say is a `then`
+        if !in_state && said.is_empty() {
+            said.push("else".to_string());
+        } else {
+            said.push("then".to_string());
         }
+        let said = said.join(" ");
+        let _ = writeln!(self.out, "{indent}{prefix}{said} {target};");
         true
     }
 
@@ -3095,19 +3081,7 @@ impl Writer<'_> {
 
     /// The features a feature is the chain of, where it is one.
     fn chain(&self, feature: ElementId) -> Vec<ElementId> {
-        let model = self.model;
-        match model.maybe(feature, "chainingFeature") {
-            Some(Value::RefList(all)) if !all.is_empty() => all.clone(),
-            _ => model
-                .owned(feature)
-                .iter()
-                .filter(|&&it| model.kind(it) == K::FeatureChaining)
-                .filter_map(|&it| match model.maybe(it, "chainingFeature") {
-                    Some(Value::Ref(link)) => Some(*link),
-                    _ => None,
-                })
-                .collect(),
-        }
+        self.model.chaining_feature(feature).to_vec()
     }
 
     /// `a.b.c` for a feature that is the chain of `a`, `b` and `c`.

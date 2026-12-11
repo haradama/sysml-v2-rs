@@ -38,6 +38,9 @@ Written back from JSON:
 
 - Prefixes, short names, cross features and the order of a header are
   kept, and a document without derived properties is read.
+- The steps of a chain that starts at a qualified name, `N::f.a`, are
+  exported in the order they are taken; they came out the other way
+  about, and its `featureTarget` was `N::f`.
 - A relationship of which one side resolves to nothing is said not to be
   written. It came back as a relationship of the other side to itself.
 

@@ -2923,7 +2923,10 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
             let (target, role) = chained_end(model, end).or_else(|| typed_end(model, end))?;
             Some(End {
                 target,
-                beyond: end_reaches(model, end).into_iter().skip(1).collect(),
+                beyond: sysml_model::end_reaches(model, end)
+                    .into_iter()
+                    .skip(1)
+                    .collect(),
                 role,
                 name: model.name(end).map(str::to_string),
                 adornment: end_adornment(model, end),
@@ -3005,33 +3008,9 @@ fn end_adornment(model: &Model, end: ElementId) -> String {
     out
 }
 
-/// [`sysml_model::end_reaches`], of a model read from a document as well:
-/// one writes `chainingFeature` out, empty, on an end that is no chain, and
-/// what the end refers to is then still to be read.
-pub(crate) fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
-    let mut reached = sysml_model::end_reaches(model, end);
-    let chain_of = |it| match model.maybe(it, "chainingFeature") {
-        Some(Value::RefList(chain)) => Some(chain.clone()),
-        _ => None,
-    };
-    if chain_of(end).is_some_and(|chain| chain.is_empty()) {
-        // what a flow's end is said to redefine by being one is nothing
-        // the flow reaches
-        reached.retain(|&it| model.owner(it).is_some() && !library_feature(model, it));
-        let named = model.owned(end).iter().find_map(|&rel| {
-            (model.kind(rel) == ElementKind::ReferenceSubsetting)
-                .then(|| model.get(rel, "referencedFeature")?.as_id())
-                .flatten()
-        });
-        let chain = named.and_then(chain_of).filter(|chain| !chain.is_empty());
-        reached.splice(0..0, chain.unwrap_or_else(|| named.into_iter().collect()));
-    }
-    reached
-}
-
 /// An end written inline, as `connect w.hub to a.mount`.
 fn chained_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
-    let chain = end_reaches(model, end);
+    let chain = sysml_model::end_reaches(model, end);
     let (part, reached) = chain.split_first()?;
     // `connect w.hub.pin to ...` reaches past the box's own features, and
     // the standard stands a proxy in for what it reached: `proxy-label =

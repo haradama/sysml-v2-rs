@@ -471,8 +471,22 @@ impl Workspace {
         // the steps of every `chains` the declaration writes: `feature f
         // chains a chains b.c;` goes through all three
         let mut chain = Vec::new();
+        let mut through = Vec::new();
+        let mut stood = Vec::new();
         for (part_kind, targets) in relationship_parts(node) {
-            for t in targets {
+            for mut t in targets {
+                // a step is a feature of the one before it, whichever
+                // clause that stands in
+                if part_kind == SyntaxKind::CHAINS_KW {
+                    let before = through.len();
+                    through.append(&mut t.segments);
+                    t.segments = through.clone();
+                    stood.append(&mut t.at);
+                    t.at = stood.clone();
+                    for step in &mut t.chain {
+                        *step += before;
+                    }
+                }
                 // `member step merge ... featured by
                 // TakePicture_snapshots { member feature
                 // TakePicture_snapshots ... }` -- what features a

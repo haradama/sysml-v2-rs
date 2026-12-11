@@ -242,7 +242,10 @@ fn a_document_from_an_excluded_directory_is_read_with_the_files_beside_it() {
         json!({
             "capabilities": {},
             "workspaceFolders": [{ "uri": root_uri, "name": "project" }],
-            "initializationOptions": { "noLibrary": true, "excludePaths": ["vendor"] }
+            "initializationOptions": { "noLibrary": true, "excludePaths": [
+                "vendor",
+                lsp_types::Url::from_file_path(root.join("elsewhere")).unwrap(),
+            ] }
         }),
     );
     client.notify(lsp_types::notification::Initialized::METHOD, json!({}));

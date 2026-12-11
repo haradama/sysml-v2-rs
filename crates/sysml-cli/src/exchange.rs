@@ -104,6 +104,8 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         let (mut last, mut last_said) = (0u32, 0u32);
         let mut keyed: Vec<(Place, ElementId)> = Vec::with_capacity(children.len());
         let mut values: Vec<usize> = Vec::new();
+        // where the step of a chain before this one was written
+        let mut step = 0u32;
         for (index, &child) in children.iter().enumerate() {
             let kind = model.kind(child);
             let implied = model.flag(child, "isImplied");
@@ -135,6 +137,16 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                     // and a relationship that owns what it relates is
                     // written where that is: the `= 1` of a feature value
                     .or_else(|| first_written(ws, child)),
+            };
+            // The last name of `N::f.a` is recorded as the whole of it,
+            // which starts before `f` does; the model has the steps of a
+            // chain in order
+            let place = match kind {
+                ElementKind::FeatureChaining => {
+                    step = step.max(place.unwrap_or(0));
+                    Some(step)
+                }
+                _ => place,
             };
             // What a declaration says of itself before its body opens. One
             // of these with no place of its own -- a chain it redefines,

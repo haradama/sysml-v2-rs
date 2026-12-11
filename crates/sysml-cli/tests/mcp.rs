@@ -1845,6 +1845,21 @@ fn links(answer: &Value, side: &str) -> Vec<String> {
         .collect()
 }
 
+/// `verify requirement r : R;` declares what it verifies, and what is
+/// verified by it is `R`.
+#[test]
+fn a_requirement_verified_where_it_is_declared_is_the_one_it_is_of() {
+    let text = "package P { requirement def R; \
+                verification t { objective { verify requirement r : R; } } }";
+    let mut server = sysml_cli::mcp::Server::new(None);
+    let asked = call("relations", json!({ "text": text, "element": "P::R" }));
+    let answer = answered(&server.handle(&asked).expect("a request is answered"));
+    assert!(
+        links(&answer, "incoming").contains(&"verifies P::t".to_string()),
+        "{answer}"
+    );
+}
+
 #[test]
 fn relations_says_what_an_element_is_linked_to_both_ways() {
     let mut server = sysml_cli::mcp::Server::new(None);
