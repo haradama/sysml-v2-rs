@@ -240,6 +240,12 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
         Shape::Bar => return (3.0 * style.line_height, 0.3 * style.line_height),
         Shape::Diamond => return (1.6 * style.line_height, 1.6 * style.line_height),
         Shape::Cross => return (style.line_height, style.line_height),
+        Shape::Package => {
+            return (
+                style.name_width(&node.name) + 3.0 * style.padding + style.package_slant(),
+                style.package_tab() + 2.0 * style.line_height,
+            )
+        }
         // a note is sized by the text it holds, like a box with one line
         Shape::Note | Shape::Box => {}
     }

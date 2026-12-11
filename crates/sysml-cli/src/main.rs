@@ -1465,12 +1465,15 @@ fn named(
         .map(|(id, _)| id)
         .collect();
     // a qualified name where a declared one finds nothing: `Vehicles::Car`
-    // is how a modeller says which `Car` when the plain name will not
+    // is how a modeller says which `Car` when the plain name will not,
+    // `Vehicles::'Sports Car'` with the quotes the notation writes
     if found.is_empty() {
         found = ws
             .named_elements()
             .map(|(id, _)| id)
-            .filter(|id| ws.qualified_name_of(*id) == name)
+            .filter(|id| {
+                ws.qualified_name_of(*id) == name || ws.qualified_name_written(*id) == name
+            })
             .collect();
     }
     // the modeller's own files come first: a name they declared is the
@@ -1539,6 +1542,41 @@ fn read_skin(asked: &str) -> Result<sysml_diagram::Skin, String> {
         serde_json::from_str(&text).map_err(|why| format!("{asked} is not JSON: {why}"))?;
     sysml_diagram::skin::read(&said).map_err(|why| format!("{asked}: {why}"))
 }
+
+/// The definition diagram of `roots`.
+fn definitions(
+    ws: &mut sysml_semantics::Workspace,
+    roots: &[sysml_model::ElementId],
+) -> sysml_diagram::Diagram {
+    // what each import and each `expose` under the roots reaches is the
+    // resolver's to say, and the drawing's to draw
+    let imports: std::collections::HashMap<_, _> = roots
+        .iter()
+        .flat_map(|&root| ws.model().descendants(root))
+        .filter(|&id| ws.model().kind(id).is_a(sysml_model::ElementKind::Import))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|id| Some((id, ws.import_of(id)?)))
+        .collect();
+    sysml_diagram::definition_diagram_with_imports(ws.model(), roots, &imports)
+}
+
+/// Say what a drawing leaves out: a line with an end that is not on the
+/// canvas is nowhere in it.
+fn say_what_is_not_drawn(drawing: &sysml_diagram::Diagram) {
+    let mut missing: Vec<&String> = drawing.not_drawn.iter().collect();
+    missing.sort();
+    missing.dedup();
+    for what in missing.iter().take(NAMED) {
+        eprintln!("note: not drawn, since an end of it is not in this view: {what}");
+    }
+    if let Some(more @ 1..) = missing.len().checked_sub(NAMED) {
+        eprintln!("note: and {more} more not drawn");
+    }
+}
+
+/// How many of the things a drawing leaves out are named.
+const NAMED: usize = 10;
 
 fn diagram(
     paths: &[PathBuf],
@@ -1665,23 +1703,12 @@ fn diagram(
             };
             sysml_diagram::interconnection_diagram(ws.model(), target)
         }
-        _ => {
-            // what each import and each `expose` under the roots reaches
-            // is the resolver's to say, and the drawing's to draw
-            let imports: std::collections::HashMap<_, _> = roots
-                .iter()
-                .flat_map(|&root| ws.model().descendants(root))
-                .filter(|&id| ws.model().kind(id).is_a(sysml_model::ElementKind::Import))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .filter_map(|id| Some((id, ws.import_of(id)?)))
-                .collect();
-            sysml_diagram::definition_diagram_with_imports(ws.model(), &roots, &imports)
-        }
+        _ => definitions(&mut ws, &roots),
     };
     if diagram.nodes.is_empty() {
         return refuse("diagram", format, "nothing to draw");
     }
+    say_what_is_not_drawn(&diagram);
     let style = sysml_diagram::Style {
         skin,
         ..Default::default()
@@ -1927,11 +1954,23 @@ fn import(
         return import_as_notation(path, output, &model, &roots, &outside, format);
     }
     if let Some(output) = diagram {
-        let drawing = sysml_diagram::definition_diagram(&model, &roots);
+        let drawing = match redrawn(&model, &roots, &outside, bare) {
+            Ok(Some(drawing)) => drawing,
+            Ok(None) => {
+                eprintln!(
+                    "warning: this document does not read as SysML written out would, so it \
+                     is drawn from its elements as they are stored, and some lines and \
+                     labels may be missing"
+                );
+                sysml_diagram::definition_diagram(&model, &roots)
+            }
+            Err(unreadable) => return unreadable.stop("import", format),
+        };
         if drawing.nodes.is_empty() {
             eprintln!("error: nothing to draw");
             return ExitCode::FAILURE;
         }
+        say_what_is_not_drawn(&drawing);
         let style = sysml_diagram::Style {
             skin,
             ..Default::default()
@@ -1988,6 +2027,44 @@ fn import(
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The drawing of a model read from a document: what its notation would be
+/// drawn as. A document keeps a model some other way than the notation is
+/// read into -- the text of an expression, the end a succession leaves
+/// unsaid, what the language implies -- and the drawing is made for the
+/// notation.
+///
+/// `None` where the notation does not say what the document does: one
+/// that carries the standard library, which would be declared twice over,
+/// or whose notation does not read back.
+fn redrawn(
+    model: &sysml_model::Model,
+    roots: &[sysml_model::ElementId],
+    outside: &std::collections::HashMap<sysml_model::ElementId, String>,
+    bare: bool,
+) -> Result<Option<sysml_diagram::Diagram>, Unreadable> {
+    if model.ids().any(|id| model.flag(id, "isStandard")) {
+        return Ok(None);
+    }
+    let written = sysml_cli::textual::write(model, roots, outside);
+    let mut ws = sysml_semantics::Workspace::new();
+    let name = if written.kerml {
+        "document.kerml"
+    } else {
+        "document.sysml"
+    };
+    let file = ws.add_file(name, &written.sysml);
+    ensure_library(&mut ws, bare)?;
+    let stats = ws.resolve_reached(&[file]);
+    if !ws.file_parse(file).ok() || stats.unresolved > 0 {
+        return Ok(None);
+    }
+    for (kind, within) in &written.unwritten {
+        eprintln!("note: a {kind} in {within} is not drawn: the notation has no way to say it");
+    }
+    let roots = ws.file_roots(file).to_vec();
+    Ok(Some(definitions(&mut ws, &roots)))
 }
 
 /// The document as the textual notation, which is the other format KerML

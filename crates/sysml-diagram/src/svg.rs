@@ -215,56 +215,8 @@ impl<'a> Canvas<'a> {
     fn frames(&mut self) {
         // the package frames first, so every box and line sits on top of them
         for frame in &self.layout.packages {
-            let tab = self.style.package_tab();
-            // The tab widens as it descends, and is closed along the bottom,
-            // so it reads as a tab of its own rather than as a step in the
-            // outline -- the folder as PlantUML and the UML tools before it
-            // have always drawn it.
-            let slant = self.style.package_slant();
-            let notch = (self.style.name_width(&frame.name) + 2.0 * self.style.padding)
-                .min(frame.width - slant)
-                .max(0.0);
-            // a package writes no keyword, so a skin paints it under the
-            // word a reader would use for it
-            let wrapped = self.style.skin.tints("package");
-            if wrapped {
-                writeln!(
-                    self.out,
-                    "<g class=\"{}\">",
-                    crate::skin::class_of("package")
-                )
-                .unwrap();
-            }
-            writeln!(
-                self.out,
-                "<path class=\"box\" d=\"M {:.1} {:.1} H {:.1} L {:.1} {:.1} H {:.1} V {:.1} \
-                 H {:.1} z\"/>\n\
-                 <line class=\"rule\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
-                frame.x,
-                frame.y,
-                frame.x + notch,
-                frame.x + notch + slant,
-                frame.y + tab,
-                frame.x + frame.width,
-                frame.y + frame.height,
-                frame.x,
-                frame.x,
-                frame.y + tab,
-                frame.x + notch + slant,
-                frame.y + tab,
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "<text class=\"name\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
-                frame.x + self.style.padding,
-                frame.y + 0.5 * self.style.padding + 0.75 * self.style.line_height,
-                escape(&frame.name)
-            )
-            .unwrap();
-            if wrapped {
-                writeln!(self.out, "</g>").unwrap();
-            }
+            let rect = (frame.x, frame.y, frame.width, frame.height);
+            draw_package(&mut self.out, &frame.name, rect, self.style);
         }
     }
 
@@ -332,8 +284,14 @@ impl<'a> Canvas<'a> {
             // what it holds rather than as a box. The engine routes it
             // where it could be told of it; where a frame holds the other
             // end there is no route to be had, and the line is the
-            // shortest one from border to border.
-            if edge.frames != (None, None) {
+            // shortest one from border to border. A package with nothing in
+            // it is a box to the engine, drawn as the same folder.
+            let folder = |node: usize| {
+                let node = &self.diagram.nodes[node];
+                (node.shape == Shape::Package).then_some(node.name.as_str())
+            };
+            let folders = (folder(edge.from), folder(edge.to));
+            if edge.frames != (None, None) || folders != (None, None) {
                 let rect = |node: usize, frame: Option<usize>| match frame {
                     Some(frame) => self.layout.packages.get(frame).map(|frame| {
                         let tab = self.style.package_tab();
@@ -345,7 +303,14 @@ impl<'a> Canvas<'a> {
                             height: frame.height - tab,
                         }
                     }),
-                    None => Some(self.layout.placed[node]),
+                    None => {
+                        let mut placed = self.layout.placed[node];
+                        if folder(node).is_some() {
+                            placed.y += self.style.package_tab();
+                            placed.height -= self.style.package_tab();
+                        }
+                        Some(placed)
+                    }
                 };
                 let (Some(one), Some(other)) =
                     (rect(edge.from, edge.frames.0), rect(edge.to, edge.frames.1))
@@ -360,32 +325,28 @@ impl<'a> Canvas<'a> {
                 // whose top is the top of the tab and whose border it
                 // reads its own way; the line is drawn to the frame as
                 // this crate draws it.
-                let tabs = |frame: Option<usize>| {
+                let tabs = |frame: Option<usize>, name: Option<&str>| {
                     frame
                         .and_then(|frame| self.layout.packages.get(frame))
-                        .map_or(0.0, |frame| {
-                            self.style.name_width(&frame.name)
+                        .map(|frame| frame.name.as_str())
+                        .or(name)
+                        .map(|name| {
+                            self.style.name_width(name)
                                 + 2.0 * self.style.padding
                                 + self.style.package_slant()
                         })
                 };
-                if edge.frames.0.is_some() {
+                let tabs = (
+                    tabs(edge.frames.0, folders.0),
+                    tabs(edge.frames.1, folders.1),
+                );
+                if let Some(wide) = tabs.0 {
                     walked.reverse();
-                    land(
-                        &mut walked,
-                        &one,
-                        tabs(edge.frames.0),
-                        self.style.package_tab(),
-                    );
+                    land(&mut walked, &one, wide, self.style.package_tab());
                     walked.reverse();
                 }
-                if edge.frames.1.is_some() {
-                    land(
-                        &mut walked,
-                        &other,
-                        tabs(edge.frames.1),
-                        self.style.package_tab(),
-                    );
+                if let Some(wide) = tabs.1 {
+                    land(&mut walked, &other, wide, self.style.package_tab());
                 }
                 hold(
                     &mut self.wires,
@@ -872,8 +833,15 @@ impl<'a> Canvas<'a> {
                             second_toward,
                         ),
                     ] {
-                        let (Some(name), None, Some(place)) = (name.as_deref(), held, place) else {
+                        let (Some(name), None) = (name.as_deref(), held) else {
                             continue;
+                        };
+                        // a port the box does not list gets its square from
+                        // the first line to name it
+                        let square = (point, heading(point, toward));
+                        let (place, bent) = match place {
+                            Some(place) => (place, bent),
+                            None => (square, false),
                         };
                         if bent {
                             self.landings.push(Leaving {
@@ -890,11 +858,7 @@ impl<'a> Canvas<'a> {
                             // itself puts it; a bent one leaves the square
                             // where it left the border
                             point: if bent { point } else { place.0 },
-                            away: if bent {
-                                heading(point, toward)
-                            } else {
-                                place.1
-                            },
+                            away: if bent { square.1 } else { place.1 },
                         });
                     }
                     // A connection meets each box at a port, drawn the SysML
@@ -1127,7 +1091,7 @@ impl<'a> Canvas<'a> {
             Some(at) => inward(&rect, at, door, self.style),
             None => vec![(door.x, rect.y + rect.height), (door.x, door.bottom)],
         };
-        // (two parts of one box are joined where the box is drawn)
+        // (two parts of one box are joined by one of its links)
         let (walked, door) = match (&edge.inside.0, &edge.inside.1) {
             (Some(one), _) => {
                 let one = door(one);
@@ -1148,6 +1112,10 @@ impl<'a> Canvas<'a> {
         if let Some(label) = &edge.label {
             let put = (door.x + 0.5 * self.style.line_height, door.level());
             label_at(&mut self.out, put, "start", label);
+            // nothing made room for it, and the box may be narrower
+            let rect = text_box(put, "start", label, self.style);
+            self.verge = self.verge.max(rect.x + rect.width);
+            self.floor = self.floor.max(rect.y + rect.height);
         }
     }
 
@@ -1337,7 +1305,7 @@ pub(crate) fn label_room(diagram: &Diagram, at: usize, style: &Style) -> f64 {
     // a marker -- the dot a flow starts at, the bar it splits on -- is
     // named above itself rather than beside a border, centred, so half
     // the name hangs off each side of it
-    if !matches!(node.shape, Shape::Box | Shape::Note) && !node.name.is_empty() {
+    if !matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) && !node.name.is_empty() {
         room = room.max(match node.shape {
             Shape::ConnectionDot => named(&node.name) / 2.0 + across_of(style).abs(),
             // or to the right of it, which is where the lines are not
@@ -1423,7 +1391,7 @@ pub(crate) fn with_room_for_labels(
 /// of one and out of the bottom, and a name set over a bar was written
 /// across both the bar and the arrow landing on it.
 fn marker_name(node: &Node, placed: &Placed, style: &Style) -> Option<((f64, f64), &'static str)> {
-    if matches!(node.shape, Shape::Box | Shape::Note) || node.name.is_empty() {
+    if matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) || node.name.is_empty() {
         return None;
     }
     let (cx, cy) = centre_of(placed);
@@ -1448,7 +1416,7 @@ fn glyph_of(shape: Shape, placed: &Placed) -> Option<String> {
     let (w, h) = (placed.width, placed.height);
     Some(match shape {
         // a note and a box are both drawn with their text inside
-        Shape::Note | Shape::Box => return None,
+        Shape::Note | Shape::Box | Shape::Package => return None,
         Shape::Initial | Shape::ConnectionDot => format!(
             "<circle class=\"initial\" cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{:.1}\"/>\n",
             w / 2.0
@@ -2184,8 +2152,61 @@ fn group_of(node: &Node, style: &Style) -> (String, &'static str) {
     }
 }
 
+/// Draw a package: the folder, with its name in the tab.
+fn draw_package(
+    out: &mut String,
+    name: &str,
+    (x, y, width, height): (f64, f64, f64, f64),
+    style: &Style,
+) {
+    let tab = style.package_tab();
+    // The tab widens as it descends, and is closed along the bottom, so it
+    // reads as a tab of its own rather than as a step in the outline --
+    // the folder as PlantUML and the UML tools before it have always drawn
+    // it.
+    let slant = style.package_slant();
+    let notch = (style.name_width(name) + 2.0 * style.padding)
+        .min(width - slant)
+        .max(0.0);
+    // a package writes no keyword, so a skin paints it under the word a
+    // reader would use for it
+    let wrapped = style.skin.tints("package");
+    if wrapped {
+        writeln!(out, "<g class=\"{}\">", crate::skin::class_of("package")).unwrap();
+    }
+    writeln!(
+        out,
+        "<path class=\"box\" d=\"M {x:.1} {y:.1} H {:.1} L {:.1} {:.1} H {:.1} V {:.1} \
+         H {x:.1} z\"/>\n\
+         <line class=\"rule\" x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
+        x + notch,
+        x + notch + slant,
+        y + tab,
+        x + width,
+        y + height,
+        y + tab,
+        x + notch + slant,
+        y + tab,
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "<text class=\"name\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
+        x + style.padding,
+        y + 0.5 * style.padding + 0.75 * style.line_height,
+        escape(name)
+    )
+    .unwrap();
+    if wrapped {
+        writeln!(out, "</g>").unwrap();
+    }
+}
+
 fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &Style) {
     let (x, y, width, height) = rect;
+    if node.shape == Shape::Package {
+        return draw_package(out, &node.name, rect, style);
+    }
     // a control node inside a box is the same bar or diamond it is outside
     // one
     let whole = Placed {

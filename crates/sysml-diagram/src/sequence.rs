@@ -6,12 +6,14 @@
 //! hanging from each, and one arrow per message or succession between
 //! them, in the order the model says they happen.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use sysml_model::{ElementId, ElementKind, Model};
 
 use crate::graph::{
-    assembled_from, connector_label, connector_relation, keyword, nesting_owners, Relation,
+    assembled_from, connector_label, connector_relation, end_reaches, keyword, nesting_owners,
+    Relation,
 };
 use crate::svg::{document, escape, markers};
 use crate::Style;
@@ -73,7 +75,9 @@ pub struct Sequence {
 ///
 /// The order the arrows are drawn in is the order the model says they
 /// happen: `first m1 then m2` puts `m1` above `m2` wherever the two were
-/// written, and so does a succession between the events they reach.
+/// written, and so does a succession between the events they reach, in the
+/// interaction or in a participant (`part user { event occurrence sent;
+/// then event occurrence got; }`) and by way of as many events as it takes.
 /// What no succession orders stays in the order it was declared.
 pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
     let members = assembled_from(model, definition);
@@ -84,7 +88,7 @@ pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
         .flat_map(|owner| model.owned(owner).iter().copied())
         .collect();
     let mut arrows: Vec<Arrow> = Vec::new();
-    let mut orderings: Vec<(ElementId, ElementId)> = Vec::new();
+    let mut orderings: Vec<(Step, Step)> = Vec::new();
     for &child in &general_first {
         // `sq-graphical-relationship = message | sq-succession`, and both
         // reach an event: `first m1 then m2` orders two messages rather
@@ -94,16 +98,7 @@ pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
             continue;
         }
         if relation == Relation::Succession {
-            // what a succession puts first and what it puts after, the
-            // messages or the events it names
-            let reached: Vec<ElementId> = model
-                .owned(child)
-                .iter()
-                .filter_map(|&end| sysml_model::end_reaches(model, end).last().copied())
-                .collect();
-            if let [earlier, later] = reached[..] {
-                orderings.push((earlier, later));
-            }
+            orderings.extend(ordered_by(model, child, &[]));
         }
         let mut ends: Vec<Reach> = model
             .owned(child)
@@ -129,12 +124,39 @@ pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
             continue;
         };
         arrows.push(Arrow {
-            id: child,
+            // A succession arrow is placed where it was written and is
+            // ordered by nothing, or `first a.s then b.r` would be put
+            // after itself
+            steps: match relation {
+                Relation::Message => vec![
+                    step(model, &[], &[child]),
+                    step(model, &[], &from.chain()),
+                    step(model, &[], &to.chain()),
+                ],
+                _ => Vec::new(),
+            },
             from,
             to,
             label: connector_label(model, child, relation),
             dashed: relation == Relation::Succession,
         });
+    }
+    // Whoever takes part, and whoever holds one that does, orders events of
+    // its own, under the name it is drawn by: two parts of one type are
+    // each in the order the type gives.
+    let mut taking_part: BTreeMap<String, &[ElementId]> = BTreeMap::new();
+    for reach in arrows.iter().flat_map(|arrow| [&arrow.from, &arrow.to]) {
+        for last in 1..=reach.taking_part.len() {
+            let chain = &reach.taking_part[..last];
+            taking_part.insert(named(model, chain), chain);
+        }
+    }
+    for chain in taking_part.into_values() {
+        let owners = chain.last().map(|&it| nesting_owners(model, it));
+        for owner in owners.into_iter().flatten() {
+            let successions = model.owned(owner).iter();
+            orderings.extend(successions.filter_map(|&it| ordered_by(model, it, chain)));
+        }
     }
     let mut sequence = Sequence::default();
     for at in in_order(&arrows, &orderings) {
@@ -149,43 +171,77 @@ pub fn sequence_view(model: &Model, definition: ElementId) -> Sequence {
     sequence
 }
 
+/// Something that happens, as a succession and an arrow both name it: the
+/// event or the message, and whose it is.
+type Step = (String, ElementId);
+
+/// The step `chain` ends at, as it is named from inside `within`.
+fn step(model: &Model, within: &[ElementId], chain: &[ElementId]) -> Step {
+    let (last, before) = chain
+        .split_last()
+        .expect("a chain is asked after where there is one");
+    (named(model, &[within, before].concat()), *last)
+}
+
+/// A participant's name: the chain that leads to it, `vehicle.engine`.
+fn named(model: &Model, chain: &[ElementId]) -> String {
+    let names: Vec<&str> = chain
+        .iter()
+        .filter_map(|&step| model.effective_name(step))
+        .collect();
+    names.join(".")
+}
+
+/// What a succession written inside `within` puts first, and what after,
+/// where it is one.
+fn ordered_by(model: &Model, succession: ElementId, within: &[ElementId]) -> Option<(Step, Step)> {
+    if connector_relation(model, succession) != Relation::Succession {
+        return None;
+    }
+    let reached: Vec<Step> = model
+        .owned(succession)
+        .iter()
+        .map(|&end| end_reaches(model, end))
+        .filter(|chain| !chain.is_empty())
+        .map(|chain| step(model, within, &chain))
+        .collect();
+    <[Step; 2]>::try_from(reached).ok().map(Into::into)
+}
+
 /// One arrow before it has a place in the drawing.
 struct Arrow {
-    /// The message or succession it is drawn for.
-    id: ElementId,
+    /// What a succession names it by: the message itself, and the events
+    /// it leaves and reaches.
+    steps: Vec<Step>,
     from: Reach,
     to: Reach,
     label: Option<String>,
     dashed: bool,
 }
 
-impl Arrow {
-    /// Whether a succession naming `named` is about this arrow: it names
-    /// the message itself, or an event the arrow leaves or reaches. A
-    /// succession arrow is placed where it was written and is ordered by
-    /// nothing, or `first a.s then b.r` would be put after itself.
-    fn is_named_by(&self, named: ElementId) -> bool {
-        !self.dashed && (self.id == named || self.from.event == named || self.to.event == named)
-    }
-}
-
-/// The arrows in the order they happen: each after whatever a succession
-/// puts before it, and otherwise in the order they were read.
+/// The arrows in the order they happen: each after whatever the
+/// successions put before it, and otherwise in the order they were read.
 ///
 /// Successions that contradict one another leave no arrow free to go
 /// next, and the earliest-read of those left is drawn then rather than
 /// none of them at all.
-fn in_order(arrows: &[Arrow], orderings: &[(ElementId, ElementId)]) -> Vec<usize> {
+fn in_order(arrows: &[Arrow], orderings: &[(Step, Step)]) -> Vec<usize> {
+    let mut follows: HashMap<&Step, Vec<&Step>> = HashMap::new();
+    for (earlier, later) in orderings {
+        follows.entry(earlier).or_default().push(later);
+    }
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); arrows.len()];
-    for &(earlier, later) in orderings {
-        for (first, arrow) in arrows.iter().enumerate() {
-            if !arrow.is_named_by(earlier) {
-                continue;
-            }
-            for (then, other) in arrows.iter().enumerate() {
-                if then != first && other.is_named_by(later) {
-                    before[then].push(first);
-                }
+    for (first, arrow) in arrows.iter().enumerate() {
+        // everything that comes after it, however many events on
+        let mut after: HashSet<&Step> = HashSet::new();
+        let mut pending: Vec<&Step> = arrow.steps.iter().collect();
+        while let Some(step) = pending.pop() {
+            let next = follows.get(step).into_iter().flatten();
+            pending.extend(next.copied().filter(|&it| after.insert(it)));
+        }
+        for (then, other) in arrows.iter().enumerate() {
+            if then != first && other.steps.iter().any(|step| after.contains(step)) {
+                before[then].push(first);
             }
         }
     }
@@ -218,12 +274,23 @@ struct Reach {
     event: ElementId,
 }
 
+impl Reach {
+    /// The chain as it was written, down to the event.
+    fn chain(&self) -> Vec<ElementId> {
+        let mut chain = self.taking_part.clone();
+        if chain.last() != Some(&self.event) {
+            chain.push(self.event);
+        }
+        chain
+    }
+}
+
 /// What an end reaches, where it names a chain at all.
 ///
 /// An end naming only the event -- a chain of one -- belongs to that
 /// event's own lifeline, since there is no participant above it.
 fn reach_of(model: &Model, end: ElementId) -> Option<Reach> {
-    let chain = sysml_model::end_reaches(model, end);
+    let chain = end_reaches(model, end);
     let (&event, before) = chain.split_last()?;
     // and one naming a part or an item names a participant, not something
     // that happens to whatever holds it: `message m from car.engine to b;`
@@ -264,7 +331,7 @@ fn ends_named_by_events(model: &Model, members: &[ElementId], message: ElementId
 /// Where `event` refers to the `wanted` end of `message`, the participant
 /// it belongs to.
 fn named_end(model: &Model, event: ElementId, message: ElementId, wanted: &str) -> Option<Reach> {
-    let [named, end] = sysml_model::end_reaches(model, event)[..] else {
+    let [named, end] = end_reaches(model, event)[..] else {
         return None;
     };
     if named != message || model.name(end) != Some(wanted) {
@@ -287,12 +354,7 @@ fn named_end(model: &Model, event: ElementId, message: ElementId, wanted: &str) 
 fn lifeline_at(model: &Model, reach: &Reach, lifelines: &mut Vec<Lifeline>) -> usize {
     // `ref part :>> driver;` declares no name of its own and answers to
     // the one it redefines, the way every other view reads it
-    let name = reach
-        .taking_part
-        .iter()
-        .filter_map(|&step| model.effective_name(step))
-        .collect::<Vec<_>>()
-        .join(".");
+    let name = named(model, &reach.taking_part);
     if let Some(at) = lifelines.iter().position(|drawn| drawn.name == name) {
         return at;
     }
