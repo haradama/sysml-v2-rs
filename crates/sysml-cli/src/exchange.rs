@@ -224,19 +224,17 @@ fn as_the_grammar_has_it(model: &sysml_model::Model, owner: ElementId, order: &m
     }
     // `PortDefinition = DefinitionPrefix 'port' 'def' Definition
     // ownedRelationship += ConjugatedPortDefinitionMember`
-    if kind.is_a(ElementKind::PortDefinition) {
-        let conjugated = order
+    let conjugated = order
+        .iter()
+        .copied()
+        .find(|&it| model.kind(it) == ElementKind::ConjugatedPortDefinition);
+    if let Some(it) = conjugated {
+        // what is implied still follows what is written
+        let at = order
             .iter()
-            .copied()
-            .find(|&it| model.kind(it) == ElementKind::ConjugatedPortDefinition);
-        if let Some(it) = conjugated {
-            // what is implied still follows what is written
-            let at = order
-                .iter()
-                .filter(|&&other| other != it && !model.flag(other, "isImplied"))
-                .count();
-            to(order, it, at);
-        }
+            .filter(|&&other| other != it && !model.flag(other, "isImplied"))
+            .count();
+        to(order, it, at);
     }
     // `AssignmentNodeDeclaration = ... 'assign' ownedRelationship +=
     // AssignmentTargetMember ownedRelationship += FeatureChainMember ':='
@@ -273,11 +271,8 @@ fn multiplicity_clause(ws: &Workspace, declared: ElementId) -> Option<u32> {
     let file = ws.element_file(declared)?;
     let (whole, _) = ws.element_ranges(declared)?;
     let covering = ws.file_parse(file).syntax().covering_element(whole);
-    let innermost = match covering.as_node() {
-        Some(node) => node.clone(),
-        None => covering.as_token()?.parent()?,
-    };
-    let declaration = innermost
+    // the smallest node written there, or the ones it is all there is of
+    let declaration = covering
         .ancestors()
         .find(|node| node.text_range() == whole)?;
     declaration
@@ -405,8 +400,8 @@ pub fn read_document(
 ) -> Result<Document, sysml_interchange::ImportError> {
     use serde_json::{json, Value as Json};
     use sysml_interchange::ImportError;
-    match sysml_interchange::read_json(bytes) {
-        Ok((model, roots, objects)) => {
+    let published = match (sysml_interchange::read_json(bytes), published) {
+        (Ok((model, roots, objects)), _) => {
             return Ok(Document {
                 model,
                 roots,
@@ -415,11 +410,8 @@ pub fn read_document(
                 library: Vec::new(),
             })
         }
-        Err(ImportError::UnknownReference(_)) if published.is_some() => {}
-        Err(why) => return Err(why),
-    }
-    let Some(published) = published else {
-        unreachable!("refused above");
+        (Err(ImportError::UnknownReference(_)), Some(published)) => published,
+        (Err(why), _) => return Err(why),
     };
     let mut document: Vec<Json> =
         serde_json::from_slice(bytes).map_err(|why| ImportError::NotJson(why.to_string()))?;

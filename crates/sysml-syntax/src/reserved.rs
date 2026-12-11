@@ -95,9 +95,6 @@ fn continues_a_declaration(
     if matches!(word, ORDERED_KW | NONUNIQUE_KW) {
         return !multiplicity_after;
     }
-    if word == DEFAULT_KW {
-        return next == VALUE;
-    }
     // KerML's sufficiency marker before what a feature declares:
     // `FeatureDeclaration = ( isSufficient ?= 'all' )? ...`, so `feature
     // all = a.b;` is a feature without a name.
@@ -184,29 +181,28 @@ fn continues_a_declaration(
     // The nodes and usages that begin a usage of their own after `then`,
     // `do`, `entry`, `exit` or a prefix: `then merge;`, `entry action a;`,
     // `then event occurrence e;`.
-    node_declared_as_an_action
-        || word.is_control_node_kw()
-        || matches!(
-            word,
-            PERFORM_KW
-                | SUBJECT_KW
-                | ACTOR_KW
-                | STAKEHOLDER_KW
-                | OBJECTIVE_KW
-                | RETURN_KW
-                | EVENT_KW
-                | MESSAGE_KW
-                | EXHIBIT_KW
-                | INCLUDE_KW
-                | ASSERT_KW
-                | ASSUME_KW
-                | REQUIRE_KW
-                | SATISFY_KW
-                | VERIFY_KW
-                | FRAME_KW
-                | ENTRY_KW
-                | EXIT_KW
-                | DO_KW
-                | NOT_KW
-        )
+    let leads = matches!(
+        word,
+        PERFORM_KW
+            | SUBJECT_KW
+            | ACTOR_KW
+            | STAKEHOLDER_KW
+            | OBJECTIVE_KW
+            | RETURN_KW
+            | EVENT_KW
+            | MESSAGE_KW
+            | EXHIBIT_KW
+            | INCLUDE_KW
+            | ASSERT_KW
+            | ASSUME_KW
+            | REQUIRE_KW
+            | SATISFY_KW
+            | VERIFY_KW
+            | FRAME_KW
+            | ENTRY_KW
+            | EXIT_KW
+            | DO_KW
+            | NOT_KW
+    );
+    node_declared_as_an_action || word.is_control_node_kw() || leads
 }

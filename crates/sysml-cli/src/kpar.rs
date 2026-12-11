@@ -267,11 +267,10 @@ fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         {
             if header == 1 {
                 let mut next = field + 4;
-                for value in [&mut size, &mut packed, &mut local] {
-                    if *value == 0xffff_ffff {
-                        *value = u64_at(extras, next).ok_or_else(cut)?;
-                        next += 8;
-                    }
+                let held = [&mut size, &mut packed, &mut local];
+                for value in held.into_iter().filter(|it| **it == 0xffff_ffff) {
+                    *value = u64_at(extras, next).ok_or_else(cut)?;
+                    next += 8;
                 }
             }
             field += 4 + length;
@@ -442,12 +441,14 @@ impl Archive {
                      `sysml check` and `sysml export` read the archive as it is"
                 ));
             }
-            if member.ends_with(".json") {
-                any = true;
-                let objects: Vec<Json> =
-                    serde_json::from_slice(content).map_err(|why| format!("{member}: {why}"))?;
-                document.extend(objects);
+            // the licence and the pictures a project carries say nothing here
+            if !member.ends_with(".json") {
+                continue;
             }
+            any = true;
+            let objects: Vec<Json> =
+                serde_json::from_slice(content).map_err(|why| format!("{member}: {why}"))?;
+            document.extend(objects);
         }
         match any {
             true => Ok(serde_json::to_vec(&document).expect("JSON of JSON")),
@@ -714,15 +715,11 @@ pub fn write(
     let mut index = serde_json::Map::new();
     for (path, document) in documents {
         let objects = document.as_array().map_or(&[][..], Vec::as_slice);
-        let Some(root) = objects.first() else {
-            continue;
-        };
-        for member in root["ownedMember"].as_array().into_iter().flatten() {
-            let Some(element) = objects.iter().find(|it| it["@id"] == member["@id"]) else {
-                continue;
-            };
+        let members = objects.first().and_then(|it| it["ownedMember"].as_array());
+        for member in members.into_iter().flatten() {
+            let element = objects.iter().find(|it| it["@id"] == member["@id"]);
             for said in ["name", "shortName"] {
-                if let Some(said) = element[said].as_str() {
+                if let Some(said) = element.and_then(|it| it[said].as_str()) {
                     index
                         .entry(said.to_string())
                         .or_insert_with(|| Json::from(path.as_str()));
@@ -805,14 +802,12 @@ mod tests {
     /// that is no archive is said to be that.
     #[test]
     fn what_is_not_a_project_archive_is_refused_for_what_it_lacks() {
-        let Err(why) = read(b"package P;") else {
-            panic!("text is no archive");
-        };
+        let why = read(b"package P;").err().expect("text is no archive");
         assert!(why.contains("not a ZIP archive"), "{why}");
         let only = zip(&[("A.sysml".to_string(), b"package A;".to_vec())]);
-        let Err(why) = read(&only) else {
-            panic!("an archive of a model alone is no project");
-        };
+        let why = read(&only)
+            .err()
+            .expect("an archive of a model alone is no project");
         assert!(why.contains(".project.json"), "{why}");
         // a byte of the first file's content, past its header and name:
         // it no longer inflates, or no longer matches its checksum
@@ -889,9 +884,9 @@ mod tests {
             ])
         };
         assert!(read(&with(&meta, content)).is_ok());
-        let Err(why) = read(&with(&meta, b"[]")) else {
-            panic!("another file under the same name");
-        };
+        let why = read(&with(&meta, b"[]"))
+            .err()
+            .expect("another file under the same name");
         assert!(
             why.contains("`A.json` is not the file its checksum was taken of"),
             "{why}"
@@ -913,25 +908,25 @@ mod tests {
             { "value": "00", "algorithm": "SHA256" },
         ]))
         .is_err());
-        let Err(why) = listed(json!({ "value": good, "algorithm": "FOO" })) else {
-            panic!("a checksum by an algorithm there is not");
-        };
+        let why = listed(json!({ "value": good, "algorithm": "FOO" }))
+            .err()
+            .expect("a checksum by an algorithm there is not");
         assert!(why.contains("by `FOO`"), "{why}");
-        let Err(why) = listed(json!({ "value": good })) else {
-            panic!("a checksum by no algorithm");
-        };
+        let why = listed(json!({ "value": good }))
+            .err()
+            .expect("a checksum by no algorithm");
         assert!(why.contains("lacks a `value` or an `algorithm`"), "{why}");
 
         // and a checksum of a file that is not there
         let meta = json!({ "index": {}, "created": "c", "checksum": { "B.json": { "value": good, "algorithm": "SHA256" } } });
-        let Err(why) = read(&with(&serde_json::to_vec(&meta).unwrap(), content)) else {
-            panic!("a checksum of nothing");
-        };
+        let why = read(&with(&serde_json::to_vec(&meta).unwrap(), content))
+            .err()
+            .expect("a checksum of nothing");
         assert!(why.contains("`B.json`, which it does not hold"), "{why}");
         let meta = json!({ "index": {}, "created": "c", "checksum": [] });
-        let Err(why) = read(&with(&serde_json::to_vec(&meta).unwrap(), content)) else {
-            panic!("a checksum that is a list");
-        };
+        let why = read(&with(&serde_json::to_vec(&meta).unwrap(), content))
+            .err()
+            .expect("a checksum that is a list");
         assert!(why.contains("is not an object"), "{why}");
     }
 
@@ -982,6 +977,74 @@ mod tests {
         assert!(why.contains("more than one `A.json`"), "{why}");
     }
 
+    /// The least an archive has to be, with whatever else it holds.
+    fn least(others: &[(&str, &[u8])]) -> Vec<u8> {
+        let least: [(&str, &[u8]); 2] = [
+            (".project.json", br#"{"name":"P","version":"1"}"#),
+            (".meta.json", br#"{"index":{},"created":"c"}"#),
+        ];
+        let files: Vec<(String, Vec<u8>)> = others
+            .iter()
+            .chain(&least)
+            .map(|(name, content)| (name.to_string(), content.to_vec()))
+            .collect();
+        zip(&files)
+    }
+
+    #[test]
+    fn an_archive_is_damaged_encrypted_or_packed_another_way() {
+        let whole = least(&[("A.json", b"[]")]);
+        assert!(read(&whole).is_ok());
+        let directory = (0..whole.len())
+            .find(|&at| whole[at..].starts_with(&DIRECTORY_ENTRY))
+            .unwrap();
+        // each byte of the first entry of its directory, and what it is
+        // that byte's being another says of the archive
+        for (byte, value, says) in [
+            (0, 0, "its directory is damaged"),
+            (8, 1, "`A.json` is encrypted"),
+            (10, 99, "`A.json` is compressed by method 99, not deflate"),
+            (42, 1, "`A.json` is not where the directory says"),
+        ] {
+            let mut damaged = whole.clone();
+            damaged[directory + byte] = value;
+            let why = read(&damaged).err().expect("a damaged archive");
+            assert!(why.contains(says), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_project_states_its_name_in_an_object() {
+        let with = |project: &[u8]| {
+            let meta: &[u8] = br#"{"index":{},"created":"c"}"#;
+            read(&zip(&[
+                (".project.json".to_string(), project.to_vec()),
+                (".meta.json".to_string(), meta.to_vec()),
+            ]))
+            .err()
+            .expect("a project that is none")
+        };
+        assert!(with(b"[]").contains("is not a JSON object"));
+        assert!(with(br#"{"name":"P"}"#).contains("states no `version`"));
+    }
+
+    #[test]
+    fn what_an_archive_holds_beside_its_model_is_passed_over() {
+        let archive = read(&least(&[
+            ("pictures/", b""),
+            ("LICENSE", b"as you like"),
+            ("A.json", b"[]"),
+        ]))
+        .unwrap();
+        assert_eq!(archive.members.len(), 2);
+        assert_eq!(archive.document().unwrap(), b"[]");
+        let why = read(&least(&[("LICENSE", b"as you like")]))
+            .unwrap()
+            .document()
+            .unwrap_err();
+        assert_eq!(why, "it holds no model in JSON");
+    }
+
     /// An archive that inflates to far more than it is stops being read
     /// where it passes what a model could be.
     #[test]
@@ -989,9 +1052,7 @@ mod tests {
         let zeroes = vec![0u8; INFLATED + 1];
         let bytes = zip(&[("A.json".to_string(), zeroes)]);
         assert!(bytes.len() < INFLATED / INFLATED_TIMES);
-        let Err(why) = read(&bytes) else {
-            panic!("sixty-four megabytes of nothing");
-        };
+        let why = read(&bytes).err().expect("sixty-four megabytes of nothing");
         assert!(
             why.contains("`A.json` inflates to more than is read"),
             "{why}"
@@ -1079,9 +1140,16 @@ mod tests {
         let mut lost = out.clone();
         let locator = lost.len() - 22 - 20;
         lost[locator] = 0;
-        let Err(why) = read(&lost) else {
-            panic!("a ZIP64 archive without its locator");
-        };
+        let why = read(&lost)
+            .err()
+            .expect("a ZIP64 archive without its locator");
+        assert!(why.contains("ZIP64 directory is damaged"), "{why}");
+        // and neither is a locator that leads elsewhere
+        let mut lost = out.clone();
+        lost[locator + 8] ^= 1;
+        let why = read(&lost)
+            .err()
+            .expect("a ZIP64 archive whose locator is wrong");
         assert!(why.contains("ZIP64 directory is damaged"), "{why}");
     }
 

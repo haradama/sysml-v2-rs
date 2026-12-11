@@ -897,11 +897,9 @@ fn export_apart(
                 .and_then(|it| it.file_name())
                 .map(|it| it.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if let Some(project) = sysml_cli::kpar::library_project(&directory) {
-                if !usage.contains(&project) {
-                    usage.push(project);
-                }
-            }
+            usage.extend(
+                sysml_cli::kpar::library_project(&directory).filter(|it| !usage.contains(it)),
+            );
         }
         usage.sort();
         let name = path
@@ -1890,8 +1888,7 @@ fn import(
         // one is -- whichever tool wrote the document.
         Err(ImportError::UnknownReference(_)) if !bare => {
             if let Err(unreadable) = ensure_library(&mut library, false) {
-                unreadable.say();
-                return ExitCode::FAILURE;
+                return unreadable.stop("import", format);
             }
             library.resolve_all();
             library.materialize_implied();
@@ -2774,11 +2771,17 @@ fn check(paths: &[PathBuf], show: usize, format: Format, bare: bool) -> ExitCode
     // A constraint some elements could not answer was not checked of
     // them, and saying "checked" of it would claim a check that was not
     // made: it is counted apart.
-    let partly = match (checked.partly.len(), checked.unevaluated.len()) {
-        (0, 0) => String::new(),
-        (n, 0) => format!(" ({n} more only in part)"),
-        (0, m) => format!(" ({m} not evaluated)"),
-        (n, m) => format!(" ({n} more only in part, {m} not evaluated)"),
+    let counted: Vec<String> = [
+        (checked.partly.len(), "more only in part"),
+        (checked.unevaluated.len(), "not evaluated"),
+    ]
+    .into_iter()
+    .filter(|&(n, _)| n > 0)
+    .map(|(n, how)| format!("{n} {how}"))
+    .collect();
+    let partly = match counted.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", counted.join(", ")),
     };
     match askable {
         true => outln!(

@@ -50,11 +50,9 @@ fn unescaped(text: &str) -> String {
             "quot" => out.push('"'),
             "apos" => out.push('\''),
             _ => {
-                let code = match entity.strip_prefix("#x") {
-                    Some(hex) => u32::from_str_radix(hex, 16),
-                    None => entity.trim_start_matches('#').parse(),
-                };
-                out.push(char::from_u32(code.expect("a character reference")).unwrap());
+                let hex = entity.strip_prefix("#x").expect("a character reference");
+                let code = u32::from_str_radix(hex, 16).unwrap();
+                out.push(char::from_u32(code).unwrap());
             }
         }
         rest = &rest[end + 1..];
@@ -117,10 +115,8 @@ fn parse_xml(text: &str) -> Xml {
             open.push(element);
             continue;
         }
-        match open.last_mut() {
-            Some(parent) => parent.children.push(element),
-            None => return element,
-        }
+        let parent = open.last_mut().expect("a document element that holds it");
+        parent.children.push(element);
     }
 }
 
@@ -154,9 +150,6 @@ fn objects_of(xml: &Xml, out: &mut Vec<Json>) -> String {
             FeatureType::Data(PrimitiveType::String) | FeatureType::Enumeration(_) => {
                 Json::from(value.as_str())
             }
-            FeatureType::Class(_) if meta.many => {
-                Json::Array(value.split_whitespace().map(reference).collect())
-            }
             FeatureType::Class(_) => reference(value),
         };
         object.insert(name.clone(), written);
@@ -171,31 +164,25 @@ fn objects_of(xml: &Xml, out: &mut Vec<Json>) -> String {
             list.as_array_mut().unwrap().push(reference(&owned));
             continue;
         }
-        let meta = kind.feature(name).expect("a property");
         let href = child.attribute("href").expect("a reference");
+        // (the release writes no property of many this way)
         let named = reference(href.rsplit('#').next().unwrap());
-        match meta.many {
-            true => {
-                let list = object.entry(name).or_insert_with(|| json!([]));
-                list.as_array_mut().unwrap().push(named);
-            }
-            false => {
-                object.insert(name.into(), named);
-            }
-        }
+        object.insert(name.into(), named);
     }
     out[at] = Json::Object(object);
     id
 }
 
-#[test]
-fn the_ids_of_the_official_library_serialization_are_reproduced() {
+/// Where the release's serialization of its libraries is.
+fn checked_out() -> Option<std::path::PathBuf> {
     let release = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../vendor/sysml-v2-release/sysml.library.xmi.implied");
-    if !release.exists() {
-        eprintln!("skipping: {} not checked out", release.display());
-        return;
-    }
+    release.exists().then_some(release)
+}
+
+#[test]
+fn the_ids_of_the_official_library_serialization_are_reproduced() {
+    let Some(release) = checked_out() else { return };
     let mut files = Vec::new();
     let mut pending = vec![release];
     while let Some(dir) = pending.pop() {

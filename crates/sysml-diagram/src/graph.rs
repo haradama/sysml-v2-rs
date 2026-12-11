@@ -1300,10 +1300,13 @@ fn imports_of(
         };
         let label = match (exposes, model.member_visibility(id)) {
             (true, _) => format!("\u{ab}expose\u{bb}{reach}"),
-            (false, Some(visibility)) => {
-                format!("\u{ab}{} import\u{bb}{reach}", visibility.keyword())
+            (false, visibility) => {
+                let word = visibility.map_or("", |it| it.keyword());
+                format!(
+                    "\u{ab}{}\u{bb}{reach}",
+                    format!("{word} import").trim_start()
+                )
             }
-            (false, None) => format!("\u{ab}import\u{bb}{reach}"),
         };
         let edge = Edge {
             from: from.0,
@@ -4464,13 +4467,13 @@ fn shown_relationship(model: &Model, member: ElementId) -> Option<(&'static str,
     // it was written as, and goes in a compartment named for the question
     if let Some(label) = condition_compartment(model, member) {
         let asked = match model.kind(member) {
-            ElementKind::ReferenceUsage => written_text(
-                model,
-                model
-                    .owned(member)
-                    .iter()
-                    .find_map(|&it| model.maybe(it, "value")?.as_id())?,
-            )?,
+            ElementKind::ReferenceUsage => {
+                let walked = model.owned(member).iter();
+                let walked = walked
+                    .copied()
+                    .find_map(|it| model.maybe(it, "value")?.as_id());
+                written_text(model, walked?)?
+            }
             _ => written_text(model, member)?,
         };
         // A loop keeps the name it binds apart from the sequence it
@@ -10027,14 +10030,142 @@ mod notation_tests {
             model.set(rel, "superclassifier", Value::Ref(part));
             model.set(rel, "isImplied", Value::Bool(implied));
             model.add_owned(b, rel);
-            let drawn = definition_diagram(&model, &[root]);
-            assert_eq!(
-                said(&drawn, "B").is_empty(),
-                implied,
-                "{:?}",
-                said(&drawn, "B")
-            );
+            let words = said(&definition_diagram(&model, &[root]), "B");
+            assert_eq!(words.is_empty(), implied, "{words:?}");
         }
+        // a plain specialization is said the same way, and drawn the same
+        // where what it is of has a box
+        let c = ws
+            .named_elements()
+            .find(|(_, name)| *name == "C")
+            .map(|(id, _)| id)
+            .unwrap();
+        for (of, general) in [(c, part), (c, b)] {
+            let rel = model.create(ElementKind::Specialization);
+            model.set(rel, "general", Value::Ref(general));
+            model.add_owned(of, rel);
+        }
+        let drawn = definition_diagram(&model, &[root]);
+        assert!(!said(&drawn, "C").is_empty());
+        assert!(drawn
+            .edges
+            .iter()
+            .any(|edge| edge.relation == Relation::Specialization));
+    }
+
+    #[test]
+    fn an_import_a_document_stored_is_drawn_where_both_its_ends_are() {
+        let ws = resolved(
+            "package Lib { part def L1; }\n\
+             package User { private import Lib::L1; part def U1; }\n\
+             package Empty { private import Lib::*; }\n\
+             package Own { private import Lib::*; part def O1; }\n",
+        );
+        let mut model = ws.model().clone();
+        let root = ws.root();
+        let named = |name: &str| {
+            ws.named_elements()
+                .find(|(_, declared)| *declared == name)
+                .map(|(id, _)| id)
+                .unwrap()
+        };
+        let imports: Vec<ElementId> = model
+            .descendants(root)
+            .into_iter()
+            .filter(|&id| model.kind(id).is_a(ElementKind::Import))
+            .collect();
+        let membership = model.create(ElementKind::Membership);
+        model.set(membership, "memberElement", Value::Ref(named("L1")));
+        // a membership stands for its member, and what is not written
+        // public or private says only that it is an import
+        model.set(imports[0], "importedMembership", Value::Ref(membership));
+        // a package nothing is drawn in, and one that imports itself
+        model.set(imports[1], "importedNamespace", Value::Ref(named("Lib")));
+        model.set(imports[2], "importedNamespace", Value::Ref(named("Own")));
+        let lines = |model: &Model| -> Vec<Option<String>> {
+            definition_diagram(model, &[root])
+                .edges
+                .into_iter()
+                .map(|edge| edge.label)
+                .collect()
+        };
+        assert_eq!(
+            lines(&model),
+            [Some("\u{ab}private import\u{bb}".to_string())]
+        );
+        // and one of something that has no box is not drawn
+        let unowned = model.create(ElementKind::PartUsage);
+        model.set(imports[0], "importedMembership", Value::Ref(unowned));
+        assert!(lines(&model).is_empty());
+    }
+
+    #[test]
+    fn a_connection_says_its_name_and_other_lines_nothing() {
+        let diagram = internal(
+            "part def S { part a; part b; connection c connect a to b; }\n",
+            "S",
+        );
+        assert_eq!(
+            diagram.edges[0].label.as_deref(),
+            Some("\u{ab}connection\u{bb} c")
+        );
+        let mut model = Model::new();
+        let part = model.create(ElementKind::PartUsage);
+        assert_eq!(connector_label(&model, part, Relation::Satisfy), None);
+    }
+
+    #[test]
+    fn what_a_model_leaves_out_is_not_guessed_at() {
+        let mut model = Model::new();
+        // of something nothing owns there is no telling why it refers
+        let alone = model.create(ElementKind::PartUsage);
+        model.set(alone, "isComposite", Value::Bool(false));
+        assert!(!inferred_ref(&model, alone));
+        // and a chain of features that have no names has none to be said
+        let step = model.create(ElementKind::PartUsage);
+        let chain = model.create(ElementKind::Feature);
+        model.set(chain, "chainingFeature", Value::RefList(vec![step]));
+        let rel = model.create(ElementKind::Subsetting);
+        model.set(rel, "subsettedFeature", Value::Ref(chain));
+        model.add_owned(alone, rel);
+        assert_eq!(declared_specializations(&model, alone), "");
+    }
+
+    #[test]
+    fn a_type_is_looked_for_once_however_many_ways_lead_to_it() {
+        let ws = resolved("part d;\npart b :> d;\npart c :> d;\npart a :> b, c;\n");
+        let a = ws
+            .named_elements()
+            .find(|(_, name)| *name == "a")
+            .map(|(id, _)| id)
+            .unwrap();
+        assert_eq!(resolved_type(ws.model(), a), None);
+    }
+
+    #[test]
+    fn an_objective_lists_what_it_requires_and_assumes() {
+        let diagram = alone(
+            "constraint c1;\nconstraint c2;\n\
+             use case def U { objective { require c1; assume c2; } }\n",
+            "U",
+        );
+        let said: Vec<(String, String)> = diagram.nodes[0]
+            .compartments
+            .iter()
+            .flat_map(|held| &held.lines)
+            .map(|line| (line.keyword.clone(), line.name.clone()))
+            .collect();
+        let line = |word: &str, name: &str| (word.to_string(), name.to_string());
+        assert_eq!(said, [line("require", "c1"), line("assume", "c2")]);
+    }
+
+    #[test]
+    fn a_comment_with_a_name_and_no_words_is_no_note() {
+        let mut model = Model::new();
+        let comment = model.create(ElementKind::Comment);
+        model.set(comment, "declaredName", Value::String("c".into()));
+        model.set(comment, "body", Value::String(String::new()));
+        assert!(note_of(&model, comment).is_none());
     }
 
     #[test]

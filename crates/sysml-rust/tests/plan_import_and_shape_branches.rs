@@ -658,3 +658,106 @@ fn a_machine_starts_where_start_leads() {
     );
     assert_eq!(plan_of(text).definitions[0].initial.as_deref(), Some("b"));
 }
+
+/// A list is no operand of a sum, and has no type to be inferred from
+/// one; a sum of whole numbers written out is a real beside one.
+#[test]
+fn a_list_is_no_number_and_a_written_sum_is_any() {
+    let rust = rust_of(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tcalc def Summed { in xs : Real[*]; xs + 1 }\n\
+         \tcalc def Held { in xs : Real[*]; xs }\n\
+         \tcalc def Counted { in a : Natural; in b : Natural; a + b }\n\
+         \tcalc def Above { in m : Real; m > 1 + 2 }\n\
+         }\n",
+    )
+    .rust;
+    assert!(rust.contains("not generated: calc def `Summed`"), "{rust}");
+    assert!(
+        rust.contains("pub fn held(xs: Vec<f64>) -> Vec<f64>"),
+        "{rust}"
+    );
+    assert!(rust.contains("m > f64::from(1 + 2)"), "{rust}");
+    assert!(
+        rust.contains("pub fn counted(a: u64, b: u64) -> u64"),
+        "{rust}"
+    );
+}
+
+/// What a machine does on the way in, and what it listens through, are
+/// said where nothing runs them -- by the type where there is no name.
+#[test]
+fn what_a_machine_does_is_called_by_its_type_where_it_has_no_name() {
+    let rust = rust_of(
+        "package S {\n\
+         \titem def Ev;\n\
+         \taction def Init;\n\
+         \tport p;\n\
+         \tstate def M {\n\
+         \t\tentry action : Init;\n\
+         \t\tstate a { do action : Init; }\n\
+         \t\tstate b;\n\
+         \t\ttransition first a accept e : Ev via p then b;\n\
+         \t}\n\
+         }\n",
+    )
+    .rust;
+    for said in [
+        "the machine's own `entry`, `Init` --",
+        "the `do` of state `a`, `Init` --",
+        "accepts through, `p` --",
+    ] {
+        assert!(rust.contains(said), "{said}: {rust}");
+    }
+}
+
+/// A succession from what is no step of an action orders none of them.
+#[test]
+fn a_succession_from_what_is_no_step_orders_nothing() {
+    let rust = rust_of(
+        "package S {\n\
+         \taction def Act;\n\
+         \taction def R { action a : Act; part w; first w then a; }\n\
+         }\n",
+    )
+    .rust;
+    assert!(rust.contains("let a = self.act();"), "{rust}");
+}
+
+/// Two ways lead to the one feature that says what a value is.
+#[test]
+fn a_value_redefined_twice_over_is_still_the_one_value() {
+    let rust = rust_of(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tpart def A { attribute x : Real = 1.0; }\n\
+         \tpart def B :> A { attribute bx :>> x; }\n\
+         \tpart def C :> A { attribute cx :>> x; }\n\
+         \tpart def D :> B, C { attribute dx :>> bx, cx; }\n\
+         }\n",
+    )
+    .rust;
+    assert!(rust.contains("dx: 1.0,"), "{rust}");
+}
+
+/// What a part restates of its type: one value where its multiplicity
+/// asks for two, and of something held in a box because it holds it back.
+#[test]
+fn what_is_restated_of_a_list_or_of_something_boxed() {
+    let rust = rust_of(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tpart def L { attribute xs : Real[2..*]; }\n\
+         \tpart def H { part l : L { attribute :>> xs : Real[2..*] = 1.0; } }\n\
+         \tpart def B { part a : A[0..1]; attribute x : Real = 1.0; }\n\
+         \tpart def A { part b : B { attribute :>> x = 2.0; } }\n\
+         }\n",
+    )
+    .rust;
+    assert!(
+        rust.contains("in `l`, `xs` starts at its type's default"),
+        "{rust}"
+    );
+    assert!(rust.contains("b: Box::new(B {"), "{rust}");
+}

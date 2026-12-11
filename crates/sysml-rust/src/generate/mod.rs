@@ -376,7 +376,7 @@ impl Namespace {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum FieldType {
     Scalar(&'static str),
     Generated(ElementId),
@@ -748,14 +748,13 @@ pub(crate) fn lineage_of(model: &Model, feature: ElementId) -> Vec<ElementId> {
     let mut found = vec![feature];
     let mut at = 0;
     while at < found.len() {
-        for &child in model.owned(found[at]) {
-            if model.kind(child) != ElementKind::Redefinition {
-                continue;
-            }
-            if let Some(redefined) = model.redefined_feature(child) {
-                if !found.contains(&redefined) {
-                    found.push(redefined);
-                }
+        let owned = model.owned(found[at]).iter();
+        let redefined = owned
+            .filter(|&&child| model.kind(child) == ElementKind::Redefinition)
+            .filter_map(|&child| model.redefined_feature(child));
+        for feature in redefined {
+            if !found.contains(&feature) {
+                found.push(feature);
             }
         }
         at += 1;

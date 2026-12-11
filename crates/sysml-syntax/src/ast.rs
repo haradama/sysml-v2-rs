@@ -424,13 +424,12 @@ pub fn is_name_chain(node: &SyntaxNode) -> bool {
 pub fn chain_base(node: &SyntaxNode) -> Option<(SyntaxNode, Vec<crate::SyntaxToken>)> {
     let mut base = node.clone();
     let mut names = Vec::new();
-    while base.kind() == SyntaxKind::PATH_EXPR
-        && base.children().all(|it| it.kind() != SyntaxKind::BODY_EXPR)
-    {
-        let mut children = base.children();
-        let (Some(first), None) = (children.next(), children.next()) else {
-            break;
-        };
+    // a step is written on one thing; a body, `xs.{ ... }`, is another
+    let stepped = |path: &SyntaxNode| match path.children().collect::<Vec<_>>()[..] {
+        [ref only] if path.kind() == SyntaxKind::PATH_EXPR => Some(only.clone()),
+        _ => None,
+    };
+    while let Some(first) = stepped(&base) {
         let name = base
             .children_with_tokens()
             .filter_map(|it| it.into_token())

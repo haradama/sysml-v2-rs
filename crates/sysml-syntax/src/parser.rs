@@ -430,11 +430,9 @@ impl Parser<'_> {
         let text = self.text;
         let mut written = text[range.clone()].char_indices();
         while let Some((at, ch)) = written.next() {
-            if ch != '\\' {
+            let escapes = (ch == '\\').then(|| written.next()).flatten();
+            let Some((_, escaped)) = escapes else {
                 continue;
-            }
-            let Some((_, escaped)) = written.next() else {
-                break;
             };
             if !matches!(
                 escaped,
@@ -832,12 +830,6 @@ impl Parser<'_> {
                 | AT_KW
                 | AFTER_KW
         ) || (self.nth(1) == L_BRACKET && self.counted_name_is_declared());
-        // `accept <s> sig : Sig;` -- an `Identification` has both names
-        if self.at(LT) {
-            self.opt_short_name();
-            self.opt_name();
-            return;
-        }
         // `accept [1] S;` counts the payload before it types it:
         // `PayloadFeature = ... | ownedRelationship += OwnedMultiplicity
         // ownedRelationship += OwnedFeatureTyping`
@@ -1725,12 +1717,8 @@ impl Parser<'_> {
                                     // 'constraint' | UsageExtensionKeyword+ ) ConstraintUsageDeclaration
                                     // ...`, and the same of `frame`, `verify` and `render`. Read as
                                     // what the usage refers to, the name it declared was lost.
-        let extended = self.pos != before_keywords
-            && matches!(
-                led,
-                ASSUME_KW | REQUIRE_KW | FRAME_KW | VERIFY_KW | RENDER_KW
-            )
-            && (self.at_name() || self.at(LT));
+        let extends = [ASSUME_KW, REQUIRE_KW, FRAME_KW, VERIFY_KW, RENDER_KW].contains(&led);
+        let extended = self.pos != before_keywords && extends && (self.at_name() || self.at(LT));
         if extended {
             self.opt_short_name();
             let before = self.pos;
@@ -3174,16 +3162,16 @@ impl Parser<'_> {
     /// units and then says what it is. Read as a declaration the comma
     /// belonged to, `henry` was typed by the first alone.
     fn continues_ref_list(&self) -> bool {
+        let declares = matches!(
+            self.nth(2),
+            COLON | COLON_GT | COLON_GT_GT | COLON_COLON_GT | COLON_EQ | DEFAULT_KW
+        );
         self.at(COMMA)
             && (self.nth_is_name(1) || self.nth(1) == TILDE)
             // only the symbols: `subsets step, usage subsets M::items`
             // continues the list and then opens another clause, which a
             // keyword here would have read as a declaration of `usage`
-            && (self.in_params == 0
-                || !matches!(
-                    self.nth(2),
-                    COLON | COLON_GT | COLON_GT_GT | COLON_COLON_GT | COLON_EQ | DEFAULT_KW
-                ))
+            && (self.in_params == 0 || !declares)
     }
 
     /// `: T, U` / `typed by T` / `defined by T`

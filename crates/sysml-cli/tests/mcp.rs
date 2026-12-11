@@ -4327,3 +4327,25 @@ fn several_roots_are_one_project() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains(missing.to_str().unwrap()), "{said}");
 }
+
+/// A client that has nothing to say of a call may say `null`.
+#[test]
+fn a_call_may_be_given_no_arguments_at_all() {
+    let answers = session(&[call("library_search", Value::Null)]);
+    assert_eq!(answers[0]["result"]["isError"], false, "{answers:?}");
+}
+
+/// What one element is said to be to another is said once, and the name
+/// it is written with again says nothing more.
+#[test]
+fn what_one_element_is_to_another_is_listed_once() {
+    let text = "part def S { part a; part b :> a; allocate b to a; }\n";
+    let answers = session(&[call(
+        "relations",
+        json!({ "text": text, "element": "S::b" }),
+    )]);
+    let said = answered(&answers[0]);
+    let outgoing = said["outgoing"].as_array().unwrap();
+    assert_eq!(outgoing.len(), 1, "{said}");
+    assert_eq!(outgoing[0]["relation"], "allocated_to");
+}

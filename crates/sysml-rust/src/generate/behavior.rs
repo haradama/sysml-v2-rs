@@ -550,9 +550,8 @@ impl<'a> Generator<'a> {
                 .copied()
                 .filter(|&child| model.maybe(child, "direction").is_some())
                 .collect();
-            let Some(&waits) = parameters.first() else {
-                continue;
-            };
+            // what it waits for comes first, whatever the statement says
+            let waits = parameters[0];
             match crate::plan::event(model, waits) {
                 Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
                     "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
@@ -571,13 +570,12 @@ impl<'a> Generator<'a> {
                 _ => {}
             }
             for &port in &parameters[1..] {
-                if let Some(via) = sysml_model::declared_value(model, port) {
-                    let via = match via {
-                        sysml_model::Declared::Text(text) => format!(", `{}`", on_one_line(&text)),
-                        sysml_model::Declared::Literal(_) => String::new(),
-                    };
+                if let Some(sysml_model::Declared::Text(via)) =
+                    sysml_model::declared_value(model, port)
+                {
+                    let via = on_one_line(&via);
                     unsaid.push(format!(
-                        "what {shown} accepts through{via} -- the event says nothing of \
+                        "what {shown} accepts through, `{via}` -- the event says nothing of \
                          where it came from"
                     ));
                 }
@@ -597,9 +595,6 @@ impl<'a> Generator<'a> {
         inside: Option<&str>,
     ) -> Option<Transition> {
         let model = self.model;
-        if model.kind(usage) != ElementKind::TransitionUsage {
-            return None;
-        }
         // A transition is not a connector: what it relates it relates
         // through the `Succession` it owns, and that is where its two
         // ends are.

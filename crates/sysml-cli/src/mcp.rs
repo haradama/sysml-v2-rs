@@ -683,11 +683,7 @@ impl Server {
     /// the violations are under `rules`.
     fn check(&mut self, arguments: &Value) -> Result<Value, String> {
         self.refresh();
-        let focused = match arguments.get("focus") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(it)) => *it,
-            Some(_) => return Err("`focus` must be true or false".to_string()),
-        };
+        let focused = flag(arguments, "focus");
         let files = self.composition(arguments)?;
         let kept = self.cache.iter().position(|it| it.files == files);
         if let Some(said) = kept.and_then(|at| self.cache[at].checked[usize::from(focused)].clone())
@@ -1776,11 +1772,7 @@ impl Server {
                 )
             }
         };
-        let image = match arguments.get("image") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(it)) => *it,
-            Some(_) => return Err("`image` must be true or false".to_string()),
-        };
+        let image = flag(arguments, "image");
         let Opened {
             mut ws,
             open,
@@ -2246,11 +2238,7 @@ impl Server {
     /// carry.
     fn export_json(&mut self, arguments: &Value) -> Result<Value, String> {
         self.refresh();
-        let whole = match arguments.get("include_library") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(it)) => *it,
-            Some(_) => return Err("`include_library` must be true or false".to_string()),
-        };
+        let whole = flag(arguments, "include_library");
         let most = whole_number(arguments, "max_bytes")?
             .unwrap_or(EXPORTED)
             .clamp(1, EXPORTED_AT_MOST);
@@ -2340,11 +2328,7 @@ impl Server {
                 stats.unresolved
             )]);
         }
-        let summary = match arguments.get("summary") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(it)) => *it,
-            Some(_) => return Err("`summary` must be true or false".to_string()),
-        };
+        let summary = flag(arguments, "summary");
         // Written out to be measured -- the size said is that of the file
         // `sysml export` writes -- and read back to be answered as data.
         let mut out = Capped {
@@ -2554,11 +2538,7 @@ impl Server {
         if next < all.len() {
             answer["next_offset"] = json!(next);
         }
-        let sysml = match arguments.get("sysml") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(it)) => *it,
-            Some(_) => return Err("`sysml` must be true or false".to_string()),
-        };
+        let sysml = flag(arguments, "sysml");
         // the whole commit, not the page: a page names its neighbours and
         // does not carry them
         if sysml {
@@ -3597,6 +3577,12 @@ fn alongside(arguments: &Value) -> Result<Vec<String>, String> {
     }
 }
 
+/// Whether the argument of that name, true or false where it is given at
+/// all -- [`unfit`] refuses one that is neither -- is given and true.
+fn flag(arguments: &Value, key: &str) -> bool {
+    arguments.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// An argument that is a string where it is given at all. One of another
 /// type is refused rather than read as absent: `text: 42` would answer
 /// about the project instead, as if no text had been sent.
@@ -4282,5 +4268,24 @@ pub fn serve(
             writeln!(output, "{response}")?;
             output.flush()?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_are_written_in_sixty_four_letters() {
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+    }
+
+    #[test]
+    fn an_argument_that_is_no_string_is_not_read_as_absent() {
+        let given = json!({ "text": 42, "name": null });
+        assert!(optional_str(&given, "text").is_err());
+        assert_eq!(optional_str(&given, "name"), Ok(None));
     }
 }

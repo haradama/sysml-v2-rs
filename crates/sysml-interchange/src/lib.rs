@@ -677,12 +677,8 @@ fn effective_name<'m>(
                 .filter(|&it| model.maybe(it, "direction").is_some())
                 .nth(1);
             let payload = || {
-                let trigger = match model.maybe(transition, "triggerAction") {
-                    Some(Value::RefList(triggers)) => triggers.first().copied(),
-                    Some(Value::Ref(trigger)) => Some(*trigger),
-                    _ => None,
-                }?;
-                owned_in_order(model, extras, trigger)
+                let triggers = model.maybe(transition, "triggerAction")?;
+                owned_in_order(model, extras, *triggers.as_ids()?.first()?)
                     .iter()
                     .copied()
                     .find(|&it| model.maybe(it, "direction").is_some())
@@ -1287,10 +1283,6 @@ impl<'a> Closures<'a> {
     fn visibility(&self, membership: ElementId) -> Vis {
         self.model
             .member_visibility(membership)
-            .or_else(|| match self.model.maybe(membership, "visibility") {
-                Some(Value::EnumLit(written)) => Vis::written(written),
-                _ => None,
-            })
             .unwrap_or(Vis::Public)
     }
 
@@ -1429,12 +1421,10 @@ impl<'a> Closures<'a> {
     fn direction_of(&self, ty: ElementId, feature: ElementId) -> Option<&'static str> {
         // every answer is the declared direction or its reverse: a feature
         // declared with none has none relative to anything
-        let declared = match self.model.maybe(feature, "direction")?.as_str()? {
-            "in" => "in",
-            "out" => "out",
-            "inout" => "inout",
-            _ => return None,
-        };
+        let declared = self.model.maybe(feature, "direction")?.as_str()?;
+        let declared = ["in", "out", "inout"]
+            .into_iter()
+            .find(|&it| it == declared)?;
         let owner = self.model.owner(feature)?;
         let mut excluded = std::collections::HashSet::new();
         let reversed = self.conjugations_to(ty, owner, &mut excluded)?;
@@ -2461,12 +2451,9 @@ impl Writing<'_> {
                     .model
                     .owner(id)
                     .filter(|&owner| self.model.kind(owner).is_a(ElementKind::Annotation));
-                let Json::Array(mut all) = self.owned_of_kind(id, ElementKind::Annotation) else {
-                    unreachable!("a list");
-                };
-                if let Some(owning) = owning {
-                    all.insert(0, self.reference(&owning));
-                }
+                let mut all: Vec<Json> = owning.iter().map(|it| self.reference(it)).collect();
+                let owned = self.owned_of_kind(id, ElementKind::Annotation);
+                all.extend(owned.as_array().into_iter().flatten().cloned());
                 Some(Json::Array(all))
             }
             // `isReference = not isComposite`: a `ref part`, a port and a
@@ -2865,12 +2852,8 @@ impl serde::Serialize for Document<'_> {
 }
 
 /// What a property nothing sets or derives reads as: absent, empty or
-/// plainly false -- except a membership's visibility, which the
-/// metamodel defaults to `public`.
+/// plainly false.
 fn default_for(meta: &sysml_model::FeatureMeta) -> Json {
-    if meta.name == "visibility" {
-        return "public".into();
-    }
     if meta.many {
         return Json::Array(Vec::new());
     }
@@ -3747,6 +3730,14 @@ mod official;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A property typed by a value and not a metaclass is of any element.
+    #[test]
+    fn a_property_is_of_the_metaclass_it_is_typed_by() {
+        let typed = |name| Writing::class_of(ElementKind::FeatureTyping.feature(name).unwrap());
+        assert_eq!(typed("type"), ElementKind::Type);
+        assert_eq!(typed("isImplied"), ElementKind::Element);
+    }
     use sysml_model::build_model;
 
     fn example_model() -> Model {

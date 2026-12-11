@@ -1281,15 +1281,10 @@ pub(crate) fn event(
             // the text is the argument's, which a `when` holds behind a
             // reference to it: the outermost thing below that was written
             let written = sysml_model::expression_text(model, invocation).or_else(|| {
-                model.descendants(invocation).into_iter().find_map(|below| {
-                    sysml_model::expression_text(model, below).or_else(|| {
-                        // a literal is held as its value, not its text
-                        if !model.kind(below).name().starts_with("Literal") {
-                            return None;
-                        }
-                        literal_text(model.maybe(below, "value")?)
-                    })
-                })
+                let below = model.descendants(invocation).into_iter();
+                below
+                    .into_iter()
+                    .find_map(|it| sysml_model::expression_text(model, it))
             });
             (kind, written)
         }
@@ -1361,16 +1356,6 @@ fn clause_text(model: &sysml_model::Model, clause: ElementId) -> Option<String> 
         return None;
     }
     sysml_model::expression_text(model, clause)
-}
-
-/// What a literal's value reads as in the text of a condition.
-fn literal_text(value: &Value) -> Option<String> {
-    value
-        .as_real()
-        .map(|it| it.to_string())
-        .or_else(|| value.as_int().map(|it| it.to_string()))
-        .or_else(|| value.as_bool().map(|it| it.to_string()))
-        .or_else(|| value.as_str().map(|it| format!("{it:?}")))
 }
 
 /// The steps a behaviour, or one body inside it, is made of, and the

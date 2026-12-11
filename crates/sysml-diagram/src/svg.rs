@@ -988,16 +988,7 @@ impl<'a> Canvas<'a> {
         // marker's length out from the border so that it is clear of the
         // port or the arrowhead drawn there.
         for ((at, toward), text) in std::mem::take(&mut self.roles) {
-            let (ux, uy) = heading(at, toward);
-            let out = 1.2 * self.style.line_height;
-            let gap = 0.4 * self.style.line_height;
-            let (put, anchor) = if uy.abs() >= ux.abs() {
-                ((at.0 + gap, at.1 + uy.signum() * out), "start")
-            } else if ux > 0.0 {
-                ((at.0 + out, at.1 - 0.7 * self.style.line_height), "start")
-            } else {
-                ((at.0 - out, at.1 - 0.7 * self.style.line_height), "end")
-            };
+            let (put, anchor) = role_spot(at, toward, self.style);
             label_at(&mut self.out, put, anchor, &text);
             let rect = text_box(put, anchor, &text, self.style);
             self.floor = self.floor.max(rect.y + rect.height);
@@ -1136,28 +1127,18 @@ impl<'a> Canvas<'a> {
             Some(at) => inward(&rect, at, door, self.style),
             None => vec![(door.x, rect.y + rect.height), (door.x, door.bottom)],
         };
+        // (two parts of one box are joined where the box is drawn)
         let (walked, door) = match (&edge.inside.0, &edge.inside.1) {
-            (Some(one), Some(other)) => {
-                let (one, other) = (door(one), door(other));
-                let walked = vec![
-                    (one.x, one.bottom),
-                    (one.x, one.band),
-                    (other.x, other.band),
-                    (other.x, other.bottom),
-                ];
-                (walked, other)
-            }
-            (Some(one), None) => {
+            (Some(one), _) => {
                 let one = door(one);
                 let mut walked = from_border(&edge.ends.1, &one);
                 walked.reverse();
                 (walked, one)
             }
-            (None, Some(other)) => {
-                let other = door(other);
+            (None, other) => {
+                let other = door(other.as_ref().expect("an end inside the box"));
                 (from_border(&edge.ends.0, &other), other)
             }
-            (None, None) => return,
         };
         let ends = (
             edge.inside.0.as_ref().and_then(|it| it.port.as_deref()),
@@ -3230,6 +3211,21 @@ struct Aside {
     text: String,
 }
 
+/// Where what an end says of itself is written, and which end of the
+/// words is there: beside an upright stretch, and over a level one.
+fn role_spot(at: (f64, f64), toward: (f64, f64), style: &Style) -> ((f64, f64), &'static str) {
+    let (ux, uy) = heading(at, toward);
+    let out = 1.2 * style.line_height;
+    let gap = 0.4 * style.line_height;
+    if uy.abs() >= ux.abs() {
+        ((at.0 + gap, at.1 + uy.signum() * out), "start")
+    } else if ux > 0.0 {
+        ((at.0 + out, at.1 - 0.7 * style.line_height), "start")
+    } else {
+        ((at.0 - out, at.1 - 0.7 * style.line_height), "end")
+    }
+}
+
 /// Remember where a line went, leg by leg.
 fn note(drawn: &mut Vec<Leg>, walked: &[(f64, f64)]) {
     drawn.extend(walked.windows(2).map(|leg| (leg[0], leg[1])));
@@ -3690,6 +3686,13 @@ mod tests {
             ),
             [(50.0, 50.0), (50.0, 225.0), (300.0, 225.0)]
         );
+        assert_eq!(
+            between(
+                &rect(300.0, 0.0, 100.0, 50.0),
+                &rect(0.0, 10.0, 100.0, 50.0)
+            ),
+            [(300.0, 30.0), (100.0, 30.0)]
+        );
         // one inside the other: from the nearest side in
         assert_eq!(
             between(
@@ -3713,6 +3716,23 @@ mod tests {
         let mut over_the_tab = vec![(120.0, 0.0), (120.0, 60.0)];
         land(&mut over_the_tab, &frame, 50.0, 20.0);
         assert_eq!(over_the_tab[1], (120.0, 80.0));
+        // from a side, to that side
+        let mut from_the_left = vec![(0.0, 150.0), (60.0, 150.0)];
+        land(&mut from_the_left, &frame, 50.0, 20.0);
+        assert_eq!(from_the_left[1], (100.0, 150.0));
+        let mut from_the_right = vec![(400.0, 150.0), (360.0, 150.0)];
+        land(&mut from_the_right, &frame, 50.0, 20.0);
+        assert_eq!(from_the_right[1], (300.0, 150.0));
+        // out of it, or of no length, it stays where it is
+        let mut within = vec![(150.0, 150.0), (200.0, 150.0)];
+        land(&mut within, &frame, 50.0, 20.0);
+        assert_eq!(within[1], (200.0, 150.0));
+        let mut slanted = vec![(0.0, 0.0), (60.0, 50.0)];
+        land(&mut slanted, &frame, 50.0, 20.0);
+        assert_eq!(slanted[1], (60.0, 50.0));
+        let mut nowhere = vec![(60.0, 50.0)];
+        land(&mut nowhere, &frame, 50.0, 20.0);
+        assert_eq!(nowhere, [(60.0, 50.0)]);
     }
 
     #[test]
@@ -3736,6 +3756,78 @@ mod tests {
     }
 
     #[test]
+    fn what_an_end_says_goes_beside_an_upright_stretch_and_over_a_level_one() {
+        let style = Style::default();
+        let (out, up) = (1.2 * style.line_height, 0.7 * style.line_height);
+        let toward = |x, y| role_spot((100.0, 100.0), (x, y), &style);
+        assert_eq!(
+            toward(100.0, 200.0),
+            ((100.0 + 0.4 * style.line_height, 100.0 + out), "start")
+        );
+        assert_eq!(toward(200.0, 100.0), ((100.0 + out, 100.0 - up), "start"));
+        assert_eq!(toward(0.0, 100.0), ((100.0 - out, 100.0 - up), "end"));
+    }
+
+    #[test]
+    fn what_a_usage_references_is_drawn_with_a_head_of_its_own() {
+        let svg = svg_of("package Q { part def B; part b1 : B; part b2 references b1; }\n");
+        assert!(
+            svg.contains("marker-end=\"url(#reference-subsetting)\""),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn an_import_the_engine_routed_nowhere_still_reaches_the_frame() {
+        let mut ws = resolved(
+            "package Lib { part def L1; }\n\
+             package User { part def U1 { private import Lib::*; } }\n",
+        );
+        let import = ws
+            .model()
+            .descendants(ws.root())
+            .into_iter()
+            .find(|&id| ws.model().kind(id).is_a(ElementKind::Import))
+            .unwrap();
+        let imports = HashMap::from([(import, ws.import_of(import).unwrap())]);
+        let diagram = crate::definition_diagram_with_imports(ws.model(), &[ws.root()], &imports);
+        let style = Style::default();
+        let drawn = |layout: &Layout| {
+            to_svg(&diagram, layout, &style)
+                .matches("class=\"dependency\"")
+                .count()
+        };
+        // from a box to a frame
+        let mut placed = crate::tests::routed_here(&diagram, &style);
+        assert_eq!(drawn(&placed), 1);
+        // and with no frame to reach there is no line
+        placed.packages.clear();
+        assert_eq!(drawn(&placed), 0);
+    }
+
+    #[test]
+    fn a_line_inside_a_box_to_nothing_on_its_border_leaves_by_the_bottom() {
+        let source = "port def P;\n\
+             part def V { part a { port o : P; part x { port p : P; } bind o = x.p; } }\n";
+        let ws = resolved(source);
+        let v = ws
+            .named_elements()
+            .find(|(_, name)| *name == "V")
+            .map(|(id, _)| id)
+            .unwrap();
+        let mut diagram = interconnection_diagram(ws.model(), v);
+        assert_eq!(diagram.edges.len(), 1);
+        let style = Style::default();
+        let place = layout(&diagram, &style).placed[0];
+        let bottom = format!(" {:.1} V", place.y + place.height);
+        let named = render(&diagram, &style);
+        diagram.edges[0].ends.0 = None;
+        let unnamed = render(&diagram, &style);
+        assert!(!named.contains(&bottom), "{named}");
+        assert!(unnamed.contains(&bottom), "{unnamed}");
+    }
+
+    #[test]
     fn a_note_about_a_line_of_a_box_stops_at_that_line() {
         // `annotation-link` to an `element-inside-textual-compartment`
         let ws = resolved(
@@ -3754,6 +3846,7 @@ mod tests {
             y > line_height_of(&diagram.nodes[0], b, "u", &style).unwrap(),
             "{y}"
         );
+        assert_eq!(line_height_of(&diagram.nodes[0], b, "cost", &style), None);
         let link = svg
             .lines()
             .find(|line| line.contains("class=\"dependency\""))
@@ -5697,6 +5790,18 @@ mod tests {
             clear_spot(&aside, &[], &[], &style),
             (300.0, 100.0 + across)
         );
+    }
+
+    #[test]
+    fn a_name_with_nowhere_clear_to_go_stays_hard_by_its_run() {
+        let style = Style::default();
+        let aside = Aside {
+            run: ((0.0, 100.0), (600.0, 100.0)),
+            text: "hidden".to_string(),
+        };
+        let everywhere = place(0, -1000.0, -1000.0, 3000.0, 3000.0);
+        let put = clear_spot(&aside, &[], &[everywhere], &style);
+        assert_eq!(put, (300.0, 100.0 + across_of(&style)));
     }
 
     #[test]

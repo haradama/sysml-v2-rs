@@ -1454,11 +1454,47 @@ mod tests {
             }
         }
         // not vacuous: the names, the flags, the directions, the values
+        let elements = model.len();
         assert!(
-            model.len() > 20 && held > 30,
-            "{} elements, {held} held",
-            model.len()
+            elements > 20 && held > 30,
+            "{elements} elements, {held} held"
         );
+    }
+
+    /// A value answers as what it is and as nothing else.
+    #[test]
+    fn a_value_reads_as_the_kind_it_is() {
+        let (yes, two, half) = (Value::Bool(true), Value::Int(2), Value::Real(0.5));
+        assert_eq!(yes.as_bool(), Some(true));
+        assert_eq!(two.as_int(), Some(2));
+        assert_eq!(half.as_real(), Some(0.5));
+        assert_eq!(
+            (two.as_bool(), half.as_int(), yes.as_real()),
+            (None, None, None)
+        );
+    }
+
+    /// The text a string literal is written back as is one the parser
+    /// reads as the string it was.
+    #[test]
+    fn a_string_is_written_back_with_its_escapes() {
+        let mut model = Model::new();
+        let literal = model.create(ElementKind::LiteralString);
+        model.set(literal, "value", Value::String("a\\b\n\t\r\"c".to_string()));
+        assert_eq!(
+            expression_text(&model, literal).as_deref(),
+            Some(r#""a\\b\n\t\r\"c""#)
+        );
+    }
+
+    /// An end that holds the steps it goes through reaches the last.
+    #[test]
+    fn an_end_that_is_a_chain_reaches_through_its_steps() {
+        let mut model = Model::new();
+        let steps: Vec<ElementId> = (0..2).map(|_| model.create(ElementKind::Feature)).collect();
+        let end = model.create(ElementKind::Feature);
+        model.set(end, "chainingFeature", Value::RefList(steps.clone()));
+        assert_eq!(end_reaches(&model, end), steps);
     }
 
     #[test]

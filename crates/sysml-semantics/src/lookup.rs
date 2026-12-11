@@ -883,22 +883,11 @@ impl Workspace {
     /// been reified yet: asked of the model alone, the answer changed with
     /// the order the declarations, and the files, came in.
     fn most_refined(&mut self, hits: &[ElementId]) -> Option<ElementId> {
-        if let [] | [_] = hits {
-            return hits.first().copied();
-        }
-        for &hit in hits {
-            let mut refined = false;
-            for &other in hits {
-                if other != hit && (reaches(&self.model, other, hit) || self.reaches(other, hit)) {
-                    refined = true;
-                    break;
-                }
-            }
-            if !refined {
-                return Some(hit);
-            }
-        }
-        hits.first().copied()
+        let mut refines = |other: ElementId, hit: ElementId| {
+            other != hit && (reaches(&self.model, other, hit) || self.reaches(other, hit))
+        };
+        let refined = |hit: &&ElementId| !hits.iter().any(|&other| refines(other, **hit));
+        hits.iter().find(refined).or(hits.first()).copied()
     }
     /// The members of `ns` that answer to `name`, in the order a walk
     /// of the namespace would have met them.

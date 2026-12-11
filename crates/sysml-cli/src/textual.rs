@@ -243,10 +243,6 @@ impl Writer<'_> {
                     .is_some_and(|owner| model.kind(owner).is_a(K::Type)),
             };
         }
-        // the chain of features a name with dots in it stands for
-        if kind == K::Feature && model.name(child).is_none() && !self.chain(child).is_empty() {
-            return true;
-        }
         // what a transition leaves is said by its `first`
         if kind == K::Membership
             && model
@@ -855,22 +851,19 @@ impl Writer<'_> {
         } else if kind == K::ReferenceUsage && self.declared(elem).is_none() && self.redefines(elem)
         {
             // `:>> m = 2;` is a reference of no keyword
-        } else if (!parameter || kind.is_a(K::Definition) || kind != K::ReferenceUsage)
-            && !keyword.is_empty()
-        {
+        } else {
             // a role written alone stands for a reference: `subject v :
             // V;`, but `return attribute r : R;` says what it is
             // `ActorUsage : PartUsage = 'actor' UsageExtensionKeyword*
             // Usage`, the same of a stakeholder, and an objective is a
             // requirement with no more said: the role is the keyword
+            // (a usage of no kind of its own has none to say)
             let role_says = matches!(
                 (role, kind),
                 (Some(Role::Actor | Role::Stakeholder), K::PartUsage)
                     | (Some(Role::Objective), K::RequirementUsage)
             );
-            if !role_says {
-                words.push(keyword.to_string());
-            }
+            words.extend((!role_says && !keyword.is_empty()).then(|| keyword.to_string()));
         }
         if let Some(short) = model
             .maybe(elem, "declaredShortName")
@@ -1187,10 +1180,6 @@ impl Writer<'_> {
                         K::TypeFeaturing => ("featured by", "featuringType"),
                         _ => ("disjoint from", "disjoiningType"),
                     };
-                    // a disjoining in a namespace is a statement of its own
-                    if model.kind(rel) == K::Disjoining && target("typeDisjoined") != Some(elem) {
-                        continue;
-                    }
                     if let Some(name) = target(prop).and_then(|t| self.feature_ref(t)) {
                         related.push((word, name));
                     }
@@ -1537,16 +1526,13 @@ impl Writer<'_> {
                 // KerML's `flow a.y to b.x1;` holds it as a plain feature
                 // of the end, which redefines what flows
                 K::Feature if !model.owning_member(child) && self.redefines(child) => {
-                    nested = model.owned(child).iter().find_map(|&rel| {
-                        match (model.kind(rel), model.maybe(rel, "redefinedFeature")) {
-                            (K::Redefinition, Some(Value::Ref(feature)))
-                                if !model.flag(rel, "isImplied") =>
-                            {
-                                Some(*feature)
-                            }
-                            _ => None,
-                        }
-                    });
+                    nested = model
+                        .owned(child)
+                        .iter()
+                        .filter(|&&rel| {
+                            model.kind(rel) == K::Redefinition && !model.flag(rel, "isImplied")
+                        })
+                        .find_map(|&rel| model.maybe(rel, "redefinedFeature")?.as_id());
                     nested?;
                 }
                 K::Feature
@@ -2552,7 +2538,6 @@ impl Writer<'_> {
         if bounds.is_empty() {
             bounds = match model.maybe(range, "bound") {
                 Some(Value::RefList(bounds)) if !bounds.is_empty() => bounds.clone(),
-                Some(Value::Ref(bound)) => vec![*bound],
                 _ => model
                     .owned(range)
                     .iter()
@@ -2997,13 +2982,6 @@ impl Writer<'_> {
                     })
                     .collect();
                 let came_to = self.expr(result)?;
-                // `BodyExpression`, as against what a result says alone
-                let braced = model
-                    .owner(expr)
-                    .is_some_and(|it| model.kind(it) == K::FeatureReferenceExpression);
-                if declared.is_empty() && !braced {
-                    return Some(came_to);
-                }
                 let mut said = String::from("{ ");
                 for parameter in declared {
                     let _ = write!(said, "in {}; ", sysml_syntax::quote(model.name(parameter)?));

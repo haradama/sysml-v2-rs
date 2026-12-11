@@ -70,10 +70,6 @@ impl Workspace {
                 self.chains_to(elem, &node, stats);
                 continue;
             }
-            if self.model.kind(elem) == ElementKind::Membership {
-                self.chains_to(elem, &node, stats);
-                continue;
-            }
             // `x istype T` hands over a feature typed by `T`, and what `x
             // as T` comes to is one; `xs->reduce '+'` is handed an
             // expression typed by the function
@@ -234,12 +230,12 @@ impl Workspace {
             return Some(node.clone());
         }
         let mut written = node.children().next()?;
-        while written.kind() == SyntaxKind::PAREN_EXPR {
-            let mut inside = written.children();
-            match (inside.next(), inside.next()) {
-                (Some(only), None) => written = only,
-                _ => break,
-            }
+        let inside = |node: &SyntaxNode| match node.children().collect::<Vec<_>>()[..] {
+            [ref only] if node.kind() == SyntaxKind::PAREN_EXPR => Some(only.clone()),
+            _ => None,
+        };
+        while let Some(only) = inside(&written) {
+            written = only;
         }
         Some(written)
     }
@@ -1154,10 +1150,7 @@ impl Workspace {
 /// element whose metadata is read.
 fn names_a_value(name: &SyntaxNode) -> bool {
     use SyntaxKind::*;
-    let Some(parent) = name.parent() else {
-        return false;
-    };
-    match parent.kind() {
+    let value_in = |parent: SyntaxNode| match parent.kind() {
         VALUE | ARG_LIST | PAREN_EXPR => true,
         BINARY_EXPR => parent
             .children_with_tokens()
@@ -1182,7 +1175,8 @@ fn names_a_value(name: &SyntaxNode) -> bool {
                 )
             }),
         _ => false,
-    }
+    };
+    name.parent().is_some_and(value_in)
 }
 
 /// The names those tokens write.

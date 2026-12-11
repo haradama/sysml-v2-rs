@@ -285,13 +285,12 @@ impl Workspace {
     /// 0; } }` writes neither, and without them `red` is no `Color` and has no
     /// `val` to redefine.
     pub(crate) fn imply_variant_specializations(&mut self, ids: &[ElementId]) {
-        for &elem in ids {
-            if self.model.member_role(elem) != Some(sysml_model::Role::Variant) {
-                continue;
-            }
-            let Some(variation) = self.model.owner(elem) else {
-                continue;
-            };
+        let variants: Vec<(ElementId, ElementId)> = ids
+            .iter()
+            .filter(|&&it| self.model.member_role(it) == Some(sysml_model::Role::Variant))
+            .filter_map(|&it| Some((it, self.model.owner(it)?)))
+            .collect();
+        for (elem, variation) in variants {
             let (kind, ends) = match self.model.kind(variation) {
                 it if it.is_a(ElementKind::Definition) => {
                     (ElementKind::FeatureTyping, ("typedFeature", "type"))
@@ -325,14 +324,12 @@ impl Workspace {
     /// subperformance of the requirement.
     pub(crate) fn imply_requirement_constraints(&mut self, ids: &[ElementId]) {
         for &elem in ids {
-            let base = match self.model.member_role(elem) {
+            let constrains = self.model.kind(elem).is_a(ElementKind::ConstraintUsage);
+            let base = match self.model.member_role(elem).filter(|_| constrains) {
                 Some(sysml_model::Role::Require) => "Requirements::RequirementCheck::constraints",
                 Some(sysml_model::Role::Assume) => "Requirements::RequirementCheck::assumptions",
                 _ => continue,
             };
-            if !self.model.kind(elem).is_a(ElementKind::ConstraintUsage) {
-                continue;
-            }
             let Some(base) = self.named_globally(base) else {
                 continue;
             };
@@ -818,9 +815,8 @@ impl Workspace {
                 _ => None,
             }
         });
-        let Some(target) = target else {
-            return;
-        };
+        // the builder gives every assignment the parameter it writes to
+        let target = target.expect("an assignment has a target");
         let held = |of: ElementId| model.owned(of).iter().copied().find(|&it| a_feature(it));
         let starting = held(target);
         let accessed = starting.and_then(held);
@@ -883,16 +879,14 @@ impl Workspace {
                 _ => None,
             }
         });
+        // Only an end redefines an end -- `validateRedefinitionEnd
+        // Conformance` -- which the feature of a parameter is not.
+        let target = target.filter(|&it| !self.model.flag(it, "isEnd"));
         let (Some(source), Some(target), Some(result)) =
             (handed, target, self.result_parameter(elem))
         else {
             return;
         };
-        // Only an end redefines an end -- `validateRedefinitionEnd
-        // Conformance` -- which the feature of a parameter is not.
-        if self.model.flag(target, "isEnd") {
-            return;
-        }
         let Some(library) = self.library_type(elem, "ControlFunctions::.::source::target") else {
             return;
         };
@@ -994,7 +988,8 @@ impl Workspace {
             .iter()
             .any(|&it| self.model.flag(it, "isImplied"))
         {
-            for featuring in self.implied_featuring(elem, done) {
+            let implied = self.implied_featuring(elem, done).unwrap_or_default();
+            for featuring in implied {
                 if matches!(featuring, Featuring::By(by) if types.contains(&by)) {
                     continue;
                 }
@@ -1019,11 +1014,9 @@ impl Workspace {
         &mut self,
         elem: ElementId,
         done: &mut HashMap<ElementId, Vec<ElementId>>,
-    ) -> Vec<Featuring> {
+    ) -> Option<Vec<Featuring>> {
         let model = &self.model;
-        let Some(owner) = model.owner(elem) else {
-            return Vec::new();
-        };
+        let owner = model.owner(elem)?;
         let kind = model.kind(elem);
         if model.kind(owner).is_a(ElementKind::Type)
             && sysml_model::membership_kind(model, elem).is_a(ElementKind::FeatureMembership)
@@ -1033,18 +1026,15 @@ impl Workspace {
             let variable = model.flag(elem, "isVariable")
                 || kind.is_a(ElementKind::Usage) && self.time_varies(elem);
             if !variable {
-                return vec![Featuring::By(owner)];
+                return Some(vec![Featuring::By(owner)]);
             }
             // `Occurrence`'s own variable features are features of its
             // own `snapshots`
-            let snapshots = self.library_type(elem, "Occurrences::Occurrence::snapshots");
-            return match snapshots {
-                Some(snapshots) if self.model.owner(snapshots) == Some(owner) => {
-                    vec![Featuring::By(snapshots)]
-                }
-                Some(_) => vec![Featuring::BySnapshotsOf(owner)],
-                None => Vec::new(),
-            };
+            let snapshots = self.library_type(elem, "Occurrences::Occurrence::snapshots")?;
+            return Some(match self.model.owner(snapshots) == Some(owner) {
+                true => vec![Featuring::By(snapshots)],
+                false => vec![Featuring::BySnapshotsOf(owner)],
+            });
         }
         // `checkFeatureOwnedCrossFeatureTypeFeaturing` -- "let otherEnds
         // = owner.owningType.endFeature->excluding(self) in if
@@ -1055,18 +1045,14 @@ impl Workspace {
         // ends than two it is featured by their product, which is not
         // stood up here.
         if sysml_model::owned_cross_feature(model, owner) == Some(elem) {
-            let Some(relationship) = model.owner(owner) else {
-                return Vec::new();
-            };
+            let relationship = model.owner(owner)?;
             return match self.own_ends(relationship)[..] {
                 [first, second] if first == owner || second == owner => {
                     let other = if first == owner { second } else { first };
-                    self.types_of(other)
-                        .into_iter()
-                        .map(Featuring::By)
-                        .collect()
+                    let types = self.types_of(other).into_iter();
+                    Some(types.map(Featuring::By).collect())
                 }
-                _ => Vec::new(),
+                _ => None,
             };
         }
         // a value is held by the `FeatureValue` its feature owns
@@ -1075,9 +1061,7 @@ impl Workspace {
             true => model.owner(owner),
             false => Some(owner),
         };
-        let Some(holder) = holder.filter(|&it| model.kind(it).is_a(ElementKind::Feature)) else {
-            return Vec::new();
-        };
+        let holder = holder.filter(|&it| model.kind(it).is_a(ElementKind::Feature))?;
         let a_bound = model.kind(holder).is_a(ElementKind::MultiplicityRange)
             && kind.is_a(ElementKind::Expression);
         let a_variant = model.member_role(elem) == Some(Role::Variant);
@@ -1092,13 +1076,10 @@ impl Workspace {
             // MultiplicityDomain` -- "the featuringTypes of the
             // multiplicity must be the same as those of the Feature
             // itself" -- says otherwise, and is what is kept.
-            return self
-                .featured(holder, done)
-                .into_iter()
-                .map(Featuring::By)
-                .collect();
+            let types = self.featured(holder, done).into_iter();
+            return Some(types.map(Featuring::By).collect());
         }
-        Vec::new()
+        None
     }
     /// The feature of `owner` that redefines `Occurrences::Occurrence::
     /// snapshots`, stood up under the featuring that names it.
@@ -1202,10 +1183,8 @@ impl Workspace {
         let valuation = self.model.owned(elem).iter().copied().find(|&it| {
             self.model.kind(it) == ElementKind::FeatureValue && !self.model.flag(it, "isDefault")
         });
-        let Some(valuation) = valuation else {
-            return;
-        };
-        let Some(value) = self.model.maybe(valuation, "value").and_then(Value::as_id) else {
+        let valued = valuation.and_then(|it| Some((it, self.model.maybe(it, "value")?.as_id()?)));
+        let Some((valuation, value)) = valued else {
             return;
         };
         let result = match self.result_parameter(value) {
@@ -1219,10 +1198,11 @@ impl Workspace {
             true => {
                 let that = self.library_type(elem, "Base::things::that");
                 let start = self.library_type(elem, "Occurrences::Occurrence::startShot");
-                match (that, start) {
-                    (Some(that), Some(start)) => vec![Featuring::ByChain(vec![that, start])],
-                    _ => Vec::new(),
-                }
+                let chain = that.zip(start);
+                chain
+                    .map(|(that, start)| Featuring::ByChain(vec![that, start]))
+                    .into_iter()
+                    .collect()
             }
             false => self
                 .featured(elem, done)
@@ -1266,12 +1246,10 @@ impl Workspace {
                 _ => None,
             }
         });
+        let referent = referent.filter(|&it| self.model.kind(it).is_a(ElementKind::Feature));
         let (Some(referent), Some(result)) = (referent, self.result_parameter(elem)) else {
             return;
         };
-        if !self.model.kind(referent).is_a(ElementKind::Feature) {
-            return;
-        }
         let context = self.context_of(referent, result, done);
         let (featuring, member) = match context {
             Some(context) if context == elem => (vec![Featuring::By(elem)], false),
@@ -1332,7 +1310,8 @@ impl Workspace {
     /// its result parameter" -- `B(1)`, of a behavior, comes to the
     /// performance it is.
     fn imply_instance_binding(&mut self, elem: ElementId) {
-        let Some(invoked) = self.invoked(elem) else {
+        let invoked = self.invoked(elem);
+        let (Some(invoked), Some(result)) = (invoked, self.result_parameter(elem)) else {
             return;
         };
         let a_function = |ws: &Self, it: ElementId| ws.model.kind(it).is_a(ElementKind::Function);
@@ -1346,9 +1325,6 @@ impl Workspace {
         {
             return;
         }
-        let Some(result) = self.result_parameter(elem) else {
-            return;
-        };
         self.bind(
             elem,
             Bound::To(elem),
@@ -1405,22 +1381,15 @@ impl Workspace {
             self.model.kind(it) == ElementKind::BindingConnector && self.model.flag(it, "isImplied")
         })
     }
-    /// The innermost type two features are both features within: one of
-    /// them where it features the other, and otherwise the first of what
-    /// features the one -- nearest first -- that the other is featured
-    /// by too, or by something that specializes it.
+    /// The innermost type two features are both features within: the
+    /// first of what features the one -- nearest first -- that the other
+    /// is featured by too, or by something that specializes it.
     fn context_of(
         &mut self,
         one: ElementId,
         other: ElementId,
         done: &mut HashMap<ElementId, Vec<ElementId>>,
     ) -> Option<ElementId> {
-        if self.featured(other, done).contains(&one) {
-            return Some(one);
-        }
-        if self.featured(one, done).contains(&other) {
-            return Some(other);
-        }
         let around_one = self.all_featuring(one, done);
         let around_other = self.all_featuring(other, done);
         let compatible = |model: &sysml_model::Model, sub: ElementId, sup: ElementId| {
@@ -1711,7 +1680,7 @@ impl Workspace {
                     .map(|path| (path, Held::Specialized)),
             );
         } else {
-            found.extend(self.placed(elem));
+            found.extend(self.placed(elem).into_iter().flatten());
             named.extend(self.situated(elem));
             named.extend(
                 self.implied_features_of(elem)
@@ -2135,22 +2104,21 @@ impl Workspace {
                 .iter()
                 .filter(|&&it| model.flag(it, "isEnd"))
                 .position(|&it| it == owner);
-            match at {
-                Some(0) => out.push(("Transfers::Transfer::source::sourceOutput", Held::Redefined)),
-                Some(1) => out.push(("Transfers::Transfer::target::targetInput", Held::Redefined)),
-                _ => {}
-            }
+            let moved = [
+                "Transfers::Transfer::source::sourceOutput",
+                "Transfers::Transfer::target::targetInput",
+            ];
+            let moved = at.and_then(|at| moved.get(at));
+            out.extend(moved.map(|&named| (named, Held::Redefined)));
         }
         out
     }
     /// What a feature specializes that is in the model rather than in the
     /// library: the variation it is a variant of, and the parameter,
     /// subject or objective it stands in the place of.
-    fn placed(&mut self, elem: ElementId) -> Vec<(ElementId, Held)> {
+    fn placed(&mut self, elem: ElementId) -> Option<Vec<(ElementId, Held)>> {
         let mut out = Vec::new();
-        let Some(owner) = self.model.owner(elem) else {
-            return out;
-        };
+        let owner = self.model.owner(elem)?;
         let role = self.model.member_role(elem);
         // `checkUsageVariationDefinitionSpecialization` and `...Usage
         // Specialization`: "owningVariationDefinition <> null implies
@@ -2222,7 +2190,7 @@ impl Workspace {
                 }
             }
         }
-        out
+        Some(out)
     }
     /// What an invocation instantiates -- `InstantiationExpression::
     /// instantiatedType`, the member of the first membership that is no
@@ -2349,15 +2317,13 @@ impl Workspace {
                     features
                 }
             };
-            for path in named {
-                if let Some(target) = self.library_type(elem, path) {
-                    if target != elem && !bases.contains(&target) {
-                        bases.push(target);
-                    }
-                }
-            }
+            let mut implied: Vec<ElementId> = named
+                .into_iter()
+                .filter_map(|path| self.library_type(elem, path))
+                .collect();
             // `#cause 'battery old' { ... }` implies the keyword's baseType
-            for base in self.semantic_bases_of(elem) {
+            implied.extend(self.semantic_bases_of(elem));
+            for base in implied {
                 if base != elem && !bases.contains(&base) {
                     bases.push(base);
                 }

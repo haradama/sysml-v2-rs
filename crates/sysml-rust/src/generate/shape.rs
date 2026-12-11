@@ -263,12 +263,7 @@ impl<'a> Generator<'a> {
             };
             let same = self.field(built, built, usage).is_some_and(|it| {
                 contained(String::new(), it.container) == contained(String::new(), at.container)
-                    && match (&it.ty, &at.ty) {
-                        (FieldType::Scalar(mine), FieldType::Scalar(its)) => mine == its,
-                        (FieldType::Generated(mine), FieldType::Generated(its)) => mine == its,
-                        (FieldType::External(mine), FieldType::External(its)) => mine == its,
-                        _ => false,
-                    }
+                    && it.ty == at.ty
             });
             if !same {
                 notes.push(unsaid(usage, "of another type than its type's"));

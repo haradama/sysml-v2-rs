@@ -713,6 +713,9 @@ mod tests {
         for (part, end) in [("d", source), ("e", target)] {
             let holder = named(&mut model, ElementKind::PartUsage, part);
             model.add_owned(interaction, holder);
+            // an event that names no message is none of its ends
+            let other = model.create(ElementKind::EventOccurrenceUsage);
+            model.add_owned(holder, other);
             let event = model.create(ElementKind::EventOccurrenceUsage);
             model.add_owned(holder, event);
             let chain = model.create(ElementKind::Feature);

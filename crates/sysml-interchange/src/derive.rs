@@ -123,10 +123,7 @@ impl Writing<'_> {
     /// `ids` as a property shaped as `meta` says holds them: those of the
     /// metaclass it is typed by, all of them or the first.
     fn fit(&self, meta: &sysml_model::FeatureMeta, ids: &[ElementId]) -> Json {
-        let wanted = match meta.ty {
-            FeatureType::Class(kind) => kind,
-            _ => ElementKind::Element,
-        };
+        let wanted = Self::class_of(meta);
         let mut fitting = ids.iter().copied().filter(|&id| self.kind(id).is_a(wanted));
         match meta.many {
             true => self.references(&fitting.collect::<Vec<_>>()),
@@ -431,26 +428,23 @@ impl Writing<'_> {
     /// `referencedConstraint`, "which must be a RequirementUsage": the
     /// requirement its owned one refers to, or that one itself.
     fn verified_requirements(&self, case: ElementId) -> Vec<ElementId> {
-        let mut verified = Vec::new();
         let objective = self
             .through(case, ElementKind::ObjectiveMembership, true)
             .into_iter()
             .next();
-        for owned in objective.into_iter().flat_map(|objective| {
+        let verifications = objective.into_iter().flat_map(|objective| {
             self.through(
                 objective,
                 ElementKind::RequirementVerificationMembership,
                 true,
             )
-        }) {
-            if let Some(requirement) = self.referenced_or_self(owned, ElementKind::RequirementUsage)
-            {
-                if !verified.contains(&requirement) {
-                    verified.push(requirement);
-                }
-            }
-        }
-        verified
+        });
+        // a set, in the order they are verified
+        let mut seen = std::collections::HashSet::new();
+        verifications
+            .filter_map(|owned| self.referenced_or_self(owned, ElementKind::RequirementUsage))
+            .filter(|&requirement| seen.insert(requirement))
+            .collect()
     }
 
     /// `connectorEnd`, which redefines `endFeature`.
@@ -853,7 +847,12 @@ impl Writing<'_> {
         let written = self
             .members_not_features(transition)
             .into_iter()
-            .find(|&it| self.kind(it).is_a(ElementKind::Feature));
+            // the succession it owns is no feature of it either, and is
+            // not what it leaves
+            .find(|&it| {
+                let kind = self.kind(it);
+                kind.is_a(ElementKind::Feature) && !kind.is_a(ElementKind::Succession)
+            });
         let source = written.or_else(|| {
             let succession = self.transition_succession(transition)?;
             self.related_features(succession).first().copied()
@@ -945,7 +944,11 @@ impl Writing<'_> {
         if is(ElementKind::Usage) {
             // `definition` is the usage's types, and each `...Definition`
             // those of them its own metaclass asks for
-            if name == "definition" || name.ends_with("Definition") && name != "owningDefinition" {
+            // (the individual one is those of them that are individuals)
+            if name == "definition"
+                || name.ends_with("Definition")
+                    && !matches!(name, "owningDefinition" | "individualDefinition")
+            {
                 return Some(self.fit(meta, &self.types(id)));
             }
             match name {
@@ -1074,12 +1077,6 @@ impl Writing<'_> {
                     meta,
                     &self.through(id, ElementKind::ResultExpressionMembership, true),
                 ))
-            }
-            "verifiedRequirement"
-                if is(ElementKind::VerificationCaseUsage)
-                    || is(ElementKind::VerificationCaseDefinition) =>
-            {
-                return Some(self.fit(meta, &self.verified_requirements(id)));
             }
             // ownedUseCase->selectByKind(IncludeUseCaseUsage).useCaseIncluded
             "includedUseCase" => {

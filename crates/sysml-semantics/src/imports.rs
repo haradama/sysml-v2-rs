@@ -89,11 +89,9 @@ impl Workspace {
             [_] | [] => self.model.owner(import),
             [path @ .., _] => self.resolve_from(import, path),
         };
-        let Some(ns) = ns else {
-            return Vec::new();
-        };
-        self.members_named(ns, leaf)
+        ns.map(|ns| self.members_named(ns, leaf))
             .into_iter()
+            .flatten()
             .find(|&it| self.model.kind(it) == ElementKind::Membership)
             .map(|alias| self.member_names(alias))
             .unwrap_or_default()

@@ -1931,6 +1931,11 @@ mod tests {
         let dangling = model.create(ElementKind::Subclassification);
         model.add_owned(sub, dangling);
         assert!(!reaches(&model, sub, sup));
+        // one that says it reaches it, be it of no particular kind
+        let plain = model.create(ElementKind::Specialization);
+        model.set(plain, "general", Value::Ref(sup));
+        model.add_owned(sub, plain);
+        assert!(reaches(&model, sub, sup));
     }
 
     fn resolved_workspace(files: &[(&str, &str)]) -> (Workspace, ResolveStats) {

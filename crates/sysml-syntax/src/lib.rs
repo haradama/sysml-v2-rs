@@ -123,12 +123,11 @@ pub fn comment_text(raw: &str) -> String {
     let blank = is_blank;
     let mut lines = every_line_of(text).into_iter();
     let mut said: Vec<&str> = Vec::new();
-    match lines.next().map(|first| first.trim_start_matches(blank)) {
+    let first = lines.next().unwrap_or_default().trim_start_matches(blank);
+    if !first.is_empty() {
         // nothing but white space up to the first line terminator, which
         // goes with it -- unless the body ends there, with no terminator
-        Some("") => {}
-        Some(first) => said.push(first),
-        None => {}
+        said.push(first);
     }
     for line in lines {
         let rest = line.trim_start_matches(blank);

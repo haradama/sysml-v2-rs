@@ -88,10 +88,7 @@ fn build_node(
     // back through `with_wrapper` and `usage_kind`.
     if is_prefix_wrapper(node) {
         for child in node.children() {
-            if matches!(
-                child.kind(),
-                DEFINITION | USAGE | CONNECTOR_STMT | CONTROL_STMT
-            ) {
+            if [DEFINITION, USAGE, CONNECTOR_STMT, CONTROL_STMT].contains(&child.kind()) {
                 build_node(model, &child, owner, built);
             }
         }
@@ -1717,15 +1714,6 @@ fn invoked(written: &SyntaxNode) -> Option<(ElementKind, Option<String>)> {
 /// names the feature it reaches the same way, and `all T` names a type and
 /// hands over nothing.
 fn hands_over_only(written: &SyntaxNode) -> usize {
-    // a chain hands over what it chains from; a collect or a select
-    // written with a dot hands over its body as well
-    if written.kind() == SyntaxKind::PATH_EXPR
-        && !written
-            .children()
-            .any(|it| it.kind() == SyntaxKind::BODY_EXPR)
-    {
-        return 1;
-    }
     let symbols: Vec<String> = written
         .children_with_tokens()
         .filter_map(sysml_syntax::SyntaxElement::into_token)
@@ -2017,15 +2005,11 @@ fn reify_accept_payload(
     // OwnedFeatureTyping`. Read as the action's own, the `[1]` said how
     // many times it waits.
     for clause in payload_clauses(node, window) {
-        match clause.kind() {
-            SyntaxKind::MULTIPLICITY => reify_range(
-                model,
-                clause.children_with_tokens().collect(),
-                payload,
-                built,
-            ),
-            SyntaxKind::VALUE => reify_value_clause(model, &clause, payload, built),
-            _ => {}
+        if clause.kind() == SyntaxKind::MULTIPLICITY {
+            let written = clause.children_with_tokens().collect();
+            reify_range(model, written, payload, built);
+        } else {
+            reify_value_clause(model, &clause, payload, built);
         }
     }
     Some(payload)
@@ -2318,13 +2302,9 @@ fn reify_condition(model: &mut Model, node: &SyntaxNode, id: ElementId, built: &
             kind if kind.is_trivia() => continue,
             _ => {}
         }
-        let written = match part {
-            sysml_syntax::SyntaxElement::Node(node) => {
-                first = first.or_else(|| Some(node.clone()).filter(|it| it.kind().is_expression()));
-                node.text().to_string()
-            }
-            sysml_syntax::SyntaxElement::Token(token) => token.text().to_string(),
-        };
+        let written = part.to_string();
+        let expression = part.into_node().filter(|it| it.kind().is_expression());
+        first = first.or(expression);
         if !asked.is_empty() {
             asked.push(' ');
         }

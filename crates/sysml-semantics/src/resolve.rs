@@ -457,12 +457,7 @@ impl Workspace {
                                 // `chains K::f.g` goes through `K::f`
                                 // and never through the package
                                 let mut chain = Vec::new();
-                                let whole = [t.segments.len()];
-                                let depths = match t.chain.is_empty() {
-                                    true => &whole[..],
-                                    false => &t.chain[..],
-                                };
-                                for &depth in depths {
+                                for &depth in &t.chain {
                                     if let Some(step) = self.resolve_from(id, &t.segments[..depth])
                                     {
                                         self.reify(id, is_definition, part_kind, step);

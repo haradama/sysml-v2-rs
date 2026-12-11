@@ -597,6 +597,52 @@ mod tests {
         elk_layout(diagram, &sizes, style)
     }
 
+    #[test]
+    fn a_strip_opened_down_the_canvas_moves_what_is_right_of_it() {
+        let diagram = diagram();
+        let mut frames = [];
+        let box_at = |node, x| Placed {
+            node,
+            x,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let mut placed: Vec<Placed> = (0..diagram.nodes.len())
+            .map(|node| box_at(node, 100.0 * node as f64))
+            .collect();
+        let mut routes: Vec<Vec<(f64, f64)>> = diagram
+            .edges
+            .iter()
+            .map(|edge| {
+                let end = |node: usize| (100.0 * node as f64 + 5.0, 0.0);
+                vec![end(edge.from), end(edge.to)]
+            })
+            .collect();
+        widen(&mut frames, &mut placed, &mut routes, &diagram, 50.0, 30.0);
+        for (route, edge) in routes.iter().zip(&diagram.edges) {
+            assert_eq!(route[0].0, placed[edge.from].x + 5.0);
+            assert_eq!(route[1].0, placed[edge.to].x + 5.0);
+        }
+        assert_eq!((placed[0].x, placed[1].x), (0.0, 130.0));
+        // and an end on a frame goes where the frame does, whatever the
+        // box it stands for
+        let mut diagram = diagram;
+        diagram.edges.truncate(1);
+        diagram.edges[0].frames = (Some(0), Some(0));
+        let mut frames = [Frame {
+            name: String::new(),
+            x: 60.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        }];
+        let mut routes = [vec![(10.0, 0.0), (10.0, 9.0)]];
+        widen(&mut frames, &mut placed, &mut routes, &diagram, 50.0, 30.0);
+        assert_eq!(frames[0].x, 90.0);
+        assert_eq!(routes[0], [(40.0, 0.0), (40.0, 9.0)]);
+    }
+
     /// Where the box named `name` was placed.
     fn at<'a>(diagram: &Diagram, layout: &'a Layout, name: &str) -> &'a Placed {
         let node = diagram

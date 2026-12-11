@@ -1893,10 +1893,11 @@ impl Scope<'_> {
             });
         if let Some(other) = other_end {
             if let Val::Set(types) = self.property(other, "type") {
-                into.extend(types.into_iter().filter_map(|it| match it {
-                    Val::Elem(it) => Some(it),
-                    _ => None,
-                }));
+                for it in types {
+                    if let Val::Elem(it) = it {
+                        into.push(it);
+                    }
+                }
             }
             return;
         }
@@ -1984,17 +1985,18 @@ impl Scope<'_> {
         // is false of every function there is, and every constraint
         // asking whether an expression can be evaluated says no. The
         // specification's own operator table has the column.
-        if name == "isModelLevelEvaluable" && model.kind(elem).is_a(ElementKind::Function) {
-            if let Some(evaluable) =
-                crate::evaluable_at_model_level(&self.ws.qualified_name_of(elem))
-            {
-                return Val::Bool(evaluable);
+        let evaluable = || {
+            if name != "isModelLevelEvaluable" || !model.kind(elem).is_a(ElementKind::Function) {
+                return None;
             }
+            let stated = crate::evaluable_at_model_level(&self.ws.qualified_name_of(elem));
             // The functions that are so are the Kernel Function Library's:
             // one a model declares is not, whatever it comes to.
-            if !self.ws.in_library(elem) {
-                return Val::Bool(false);
-            }
+            let own = (!self.ws.in_library(elem)).then_some(false);
+            stated.or(own)
+        };
+        if let Some(evaluable) = evaluable() {
+            return Val::Bool(evaluable);
         }
         // A connector's ends are what its operands resolved to, and an
         // operand that resolved to nothing is no end at all: counted, it
@@ -2475,12 +2477,14 @@ impl Scope<'_> {
             depth: self.depth + 1,
             present: self.present,
         };
-        match scope.eval(varies) {
-            Val::Bool(true) if composite => match scope.eval(acts) {
-                Val::Bool(acts) => Val::Bool(!acts),
-                other => other,
-            },
-            other => other,
+        let varies = scope.eval(varies);
+        let acts = match varies {
+            Val::Bool(true) if composite => scope.eval(acts),
+            _ => Val::Bool(false),
+        };
+        match (varies, acts) {
+            (Val::Bool(true), Val::Bool(acts)) => Val::Bool(!acts),
+            (Val::Bool(true), unknown) | (unknown, _) => unknown,
         }
     }
 
@@ -3083,15 +3087,7 @@ impl Scope<'_> {
             return Some(self.specializes(typed, of));
         }
         if kind.is_a(ElementKind::FeatureReferenceExpression) {
-            let referent = match model.maybe(expr, "referent") {
-                Some(Value::Ref(it)) => Some(*it),
-                _ => model.owned(expr).iter().find_map(|&child| {
-                    match (model.kind(child), model.maybe(child, "memberElement")) {
-                        (ElementKind::Membership, Some(Value::Ref(it))) => Some(*it),
-                        _ => None,
-                    }
-                }),
-            }?;
+            let referent = sysml_model::referent_of(model, expr)?;
             // a reference to an expression comes to what that one
             // evaluates to, which is not what it specializes
             if model.kind(referent).is_a(ElementKind::Expression) {
@@ -3166,12 +3162,6 @@ impl Scope<'_> {
             }
             return None;
         }
-        if kind == ElementKind::Expression {
-            let inner: Vec<ElementId> = self.operands(expr);
-            if let [inner] = inner[..] {
-                return self.result_specializes(inner, of);
-            }
-        }
         None
     }
 
@@ -3198,18 +3188,13 @@ impl Scope<'_> {
             if is_bare_relationship(model.kind(child)) {
                 continue;
             }
-            if is_expression(child) {
-                found.push(child);
-            } else if model.kind(child).is_a(ElementKind::Feature)
+            if model.kind(child).is_a(ElementKind::Feature)
                 && sysml_model::membership_kind(model, child)
                     != ElementKind::ReturnParameterMembership
             {
                 // the parameter's value, held by the `FeatureValue` the
                 // parameter owns
                 for &held in model.owned(child) {
-                    if is_expression(held) {
-                        found.push(held);
-                    }
                     found.extend(model.owned(held).iter().copied().filter(|&it| {
                         model.kind(held) == ElementKind::FeatureValue && is_expression(it)
                     }));
@@ -5346,13 +5331,8 @@ mod tests {
             .violations
             .iter()
             .filter(|it| it.rule == "validateSubsettingFeaturingTypes")
-            .map(|it| {
-                let subsetting = ws.model().get(it.element, "subsettingFeature");
-                match subsetting {
-                    Some(Value::Ref(feature)) => ws.qualified_name_of(*feature),
-                    other => format!("{other:?}"),
-                }
-            })
+            .filter_map(|it| ws.model().get(it.element, "subsettingFeature")?.as_id())
+            .map(|feature| ws.qualified_name_of(feature))
             .collect();
         // `G` is no `A`, so its `e` cannot reach the `b` of one either
         assert_eq!(reported, ["P::D::e", "P::G::e"], "{checked:?}");
@@ -5379,6 +5359,28 @@ mod tests {
                 .all(|it| it.rule != "validateSubsettingFeaturingTypes"),
             "{checked:?}"
         );
+    }
+
+    /// A derivation that leads to itself is given up on.
+    #[test]
+    fn what_is_derived_too_deep_is_not_said() {
+        let mut ws = Workspace::new();
+        ws.add_file("test.sysml", "part def A { part x; }\n");
+        ws.resolve_all();
+        let x = ws
+            .named_elements()
+            .find(|(_, name)| *name == "x")
+            .map(|(id, _)| id)
+            .unwrap();
+        let mut scope = Scope {
+            ws: &mut ws,
+            bound: HashMap::new(),
+            self_: Val::Elem(x),
+            implicit: None,
+            depth: DEPTH,
+            present: &HashSet::new(),
+        };
+        assert!(matches!(scope.may_time_vary(x), Val::Unknown(_)));
     }
 
     /// A flow end written `from x.pub` reference-subsets `x`, which only the
@@ -5413,14 +5415,8 @@ mod tests {
                 .all(|it| it.rule != "validateSubsettingFeaturingTypes"),
             "{checked:?}"
         );
-        assert!(
-            checked.held.contains(&"validateSubsettingFeaturingTypes"),
-            "{:?}",
-            checked
-                .partly
-                .iter()
-                .find(|it| it.0 == "validateSubsettingFeaturingTypes")
-        );
+        let held = checked.held.contains(&"validateSubsettingFeaturingTypes");
+        assert!(held, "{:?}", checked.partly);
     }
 
     fn at(ws: &Workspace, qualified: &str) -> ElementId {

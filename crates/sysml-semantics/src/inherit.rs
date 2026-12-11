@@ -355,13 +355,11 @@ impl Workspace {
         // one it writes stands for the one its type declares -- which is
         // what `objective { verify x :>> massRequirement; }` redefines a
         // member of. Nothing says so in the text; the roles do.
-        if let Some(role) = self.model.member_role(elem) {
-            if matches!(role, Role::Subject | Role::Objective) {
-                if let Some(owner) = self.model.owner(elem) {
-                    for above in self.members_of_role_above(owner, role) {
-                        push_supertype(&mut supers, elem, above);
-                    }
-                }
+        let role = self.model.member_role(elem);
+        let role = role.filter(|it| matches!(it, Role::Subject | Role::Objective));
+        if let Some((role, owner)) = role.zip(self.model.owner(elem)) {
+            for above in self.members_of_role_above(owner, role) {
+                push_supertype(&mut supers, elem, above);
             }
         }
         for target in self.ends_stood_for(elem) {
@@ -454,12 +452,10 @@ impl Workspace {
                 .filter_map(|end| self.owned_cross_feature(end))
                 .collect();
         }
-        let Some(at) = self.own_ends(owner).iter().position(|&it| it == elem) else {
-            return Vec::new();
-        };
+        let at = self.own_ends(owner).iter().position(|&it| it == elem);
         above
             .into_iter()
-            .filter_map(|up| self.ends_of(up).get(at).copied())
+            .filter_map(|up| self.ends_of(up).get(at?).copied())
             .collect()
     }
     /// What a parameter of `owner` redefines by where it stands.
