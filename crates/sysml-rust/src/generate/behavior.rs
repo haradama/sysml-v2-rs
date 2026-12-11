@@ -544,40 +544,42 @@ impl<'a> Generator<'a> {
         };
         let shown = transition.shown();
         for &accept in triggers {
-            let parameters: Vec<ElementId> = model
-                .owned(accept)
-                .iter()
-                .copied()
-                .filter(|&child| model.maybe(child, "direction").is_some())
-                .collect();
-            // what it waits for comes first, whatever the statement says
-            let waits = parameters[0];
-            match crate::plan::event(model, waits) {
-                Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
-                    "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
-                     says when",
-                    on_one_line(&expression.unwrap_or_default())
-                )),
-                // what `accept Msg` waits for the model calls nothing, so
-                // nothing reads it, and the event says so where it is
-                _ if transition.payload.is_none() && model.name(waits).is_some() => {
-                    if let Some(ty) = model.type_of(waits).and_then(|ty| model.name(ty)) {
+            // what it waits for comes first, and what it listens through
+            // after it
+            let parameters = model.owned(accept).iter().copied();
+            let parameters = parameters.filter(|&it| model.maybe(it, "direction").is_some());
+            for (at, waits) in parameters.enumerate() {
+                if at > 0 {
+                    if let Some(via) = sysml_model::declared_value(model, waits) {
+                        let via = match via {
+                            sysml_model::Declared::Text(text) => {
+                                format!(", `{}`", on_one_line(&text))
+                            }
+                            sysml_model::Declared::Literal(_) => String::new(),
+                        };
                         unsaid.push(format!(
-                            "what {shown} accepts, a `{ty}` -- no Rust type for its SysML type"
+                            "what {shown} accepts through{via} -- the event says nothing of \
+                             where it came from"
                         ));
                     }
+                    continue;
                 }
-                _ => {}
-            }
-            for &port in &parameters[1..] {
-                if let Some(sysml_model::Declared::Text(via)) =
-                    sysml_model::declared_value(model, port)
-                {
-                    let via = on_one_line(&via);
-                    unsaid.push(format!(
-                        "what {shown} accepts through, `{via}` -- the event says nothing of \
-                         where it came from"
-                    ));
+                match crate::plan::event(model, waits) {
+                    Some((kind, expression)) if kind != "signal" => unsaid.push(format!(
+                        "what {shown} waits for, `accept {kind} {}` -- whoever steps the machine \
+                     says when",
+                        on_one_line(&expression.unwrap_or_default())
+                    )),
+                    // what `accept Msg` waits for the model calls nothing, so
+                    // nothing reads it, and the event says so where it is
+                    _ if transition.payload.is_none() && model.name(waits).is_some() => {
+                        if let Some(ty) = model.type_of(waits).and_then(|ty| model.name(ty)) {
+                            unsaid.push(format!(
+                                "what {shown} accepts, a `{ty}` -- no Rust type for its SysML type"
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

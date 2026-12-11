@@ -1281,10 +1281,8 @@ pub(crate) fn event(
             // the text is the argument's, which a `when` holds behind a
             // reference to it: the outermost thing below that was written
             let written = sysml_model::expression_text(model, invocation).or_else(|| {
-                let below = model.descendants(invocation).into_iter();
-                below
-                    .into_iter()
-                    .find_map(|it| sysml_model::expression_text(model, it))
+                let mut below = model.descendants(invocation).into_iter();
+                below.find_map(|it| sysml_model::expression_text(model, it))
             });
             (kind, written)
         }
