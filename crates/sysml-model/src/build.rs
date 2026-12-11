@@ -178,7 +178,10 @@ fn build_node(
     // A leading `first` writes none: it names which step comes first and
     // nothing flows into it.
     if let Some(owner) = owner {
-        if kind != ElementKind::SuccessionAsUsage && matches!(tokens(node).next(), Some(THEN_KW)) {
+        if kind != ElementKind::SuccessionAsUsage
+            && matches!(tokens(node).next(), Some(THEN_KW))
+            && !leaves_a_state(node)
+        {
             let flow = model.create(ElementKind::SuccessionAsUsage);
             model.add_owned(owner, flow);
             built.source.push((flow, node.clone()));
@@ -2249,19 +2252,11 @@ fn reify_guard(model: &mut Model, node: &SyntaxNode, transition: ElementId, buil
         .children()
         .find(|child| child.kind() == SyntaxKind::COND_EXPR)
     {
-        Some(condition) => (condition.text().to_string(), first_expression(&condition)),
-        None if tokens(node).next() == Some(SyntaxKind::IF_KW) => (
-            node.children_with_tokens()
-                .skip(1)
-                .take_while(|part| part.kind() != SyntaxKind::THEN_KW)
-                .map(|part| part.to_string())
-                .collect(),
-            first_expression(node),
-        ),
+        Some(condition) => asked_after_if(&condition),
+        None if tokens(node).next() == Some(SyntaxKind::IF_KW) => asked_after_if(node),
         None => return,
     };
-    let text = text.strip_prefix("if").unwrap_or(&text).trim();
-    let guard = written_or_kept(model, transition, text, asked, built);
+    let guard = written_or_kept(model, transition, &text, asked, built);
     model.set(transition, "guardExpression", Value::RefList(vec![guard]));
 }
 
@@ -2283,9 +2278,8 @@ fn reify_condition(model: &mut Model, node: &SyntaxNode, id: ElementId, built: &
     // `then if c { ... }` writes what it asks as the conditional
     // expression a guard is written as, all of it in one node.
     if let Some(written) = node.children().find(|it| it.kind() == COND_EXPR) {
-        let text = written.text().to_string();
-        let asked = text.strip_prefix("if").unwrap_or(&text).trim();
-        return keep_condition(model, id, asked, first_expression(&written), built);
+        let (asked, expression) = asked_after_if(&written);
+        return keep_condition(model, id, &asked, expression, built);
     }
     let mut started = false;
     let mut first = None;
@@ -2327,9 +2321,21 @@ fn reify_condition(model: &mut Model, node: &SyntaxNode, id: ElementId, built: &
     keep_condition(model, id, asked, first, built);
 }
 
-/// The expression a condition is written as, inside the node that holds it.
-fn first_expression(node: &SyntaxNode) -> Option<SyntaxNode> {
-    node.children().find(|it| it.kind().is_expression())
+/// What stands between an `if` and the `then` after it: the words of it,
+/// and the expression they begin with. A comment among them is no part
+/// of what is asked.
+fn asked_after_if(node: &SyntaxNode) -> (String, Option<SyntaxNode>) {
+    let parts: Vec<_> = node
+        .children_with_tokens()
+        .skip_while(|part| part.kind() != SyntaxKind::IF_KW)
+        .skip(1)
+        .take_while(|part| part.kind() != SyntaxKind::THEN_KW)
+        .filter(|part| !part.kind().is_trivia())
+        .collect();
+    let words: Vec<String> = parts.iter().map(|it| it.to_string()).collect();
+    let expression = parts.into_iter().filter_map(|it| it.into_node()).next();
+    let expression = expression.filter(|it| it.kind().is_expression());
+    (words.join(" ").trim().to_string(), expression)
 }
 
 /// Keep what a structured control node asks: the expression it is
@@ -2557,7 +2563,7 @@ fn control_kind(node: &SyntaxNode) -> Option<ElementKind> {
     // `if x then a;` after a decision node is the same shape. An `IfNode`
     // writes its branches in braces and no `then` at all, so the keyword is
     // what tells a branch of the flow from a structured node.
-    if is_target_transition(node) {
+    if is_target_transition(node) || leaves_a_state(node) {
         return Some(ElementKind::TransitionUsage);
     }
     // `then if monitor.charge < 100 { ... }` declares the branch as much
@@ -2678,12 +2684,37 @@ fn control_kind(node: &SyntaxNode) -> Option<ElementKind> {
     })
 }
 
+/// Whether a bare `then b;` is the transition out of the state, or of
+/// whatever else that behaves, written before it: `StateBodyItem = ...
+/// BehaviorUsageMember TargetTransitionUsageMember*`. After an `entry` it
+/// is the succession of an `EntryTransitionMember`, and in the body of an
+/// action a succession as well.
+fn leaves_a_state(node: &SyntaxNode) -> bool {
+    use SyntaxKind::*;
+    let goes_on = |it: &SyntaxNode| tokens(it).next() == Some(THEN_KW);
+    let declares = |it: &SyntaxNode| it.children().any(|child| child.kind() == USAGE);
+    let bare = goes_on(node)
+        && tokens(node).all(|it| it == THEN_KW || it.is_trivia())
+        && node
+            .children()
+            .all(|it| matches!(it.kind(), NAME_REF | PATH_EXPR | BODY));
+    let in_a_state = node
+        .parent()
+        .and_then(|body| body.parent())
+        .is_some_and(|it| has_token(&it, STATE_KW) || has_token(&it, EXHIBIT_KW));
+    // past the transitions out of the same one
+    let before = std::iter::successors(node.prev_sibling(), |it| it.prev_sibling())
+        .find(|it| !(is_target_transition(it) || goes_on(it) && !declares(it)));
+    bare && in_a_state && before.is_some_and(|it| it.kind() == USAGE || goes_on(&it))
+}
+
 /// Whether a control statement is a transition rather than the succession
 /// its `then` reads as.
 ///
 /// `TargetTransitionUsage` puts a trigger, a guard or both before the
-/// `then`; a bare `then b` and a `first a then b` are successions. A guard
-/// alone is a transition too, and what tells `if hot then cool;` from the
+/// `then`; a bare `then b` outside a state and a `first a then b` are
+/// successions. A guard alone is a transition too, and what tells `if hot
+/// then cool;` from the
 /// `if` node of a structured body is the `then`, which a node writing its
 /// branches in braces does not have.
 fn is_target_transition(node: &SyntaxNode) -> bool {
@@ -3335,9 +3366,9 @@ fn member_role(node: &SyntaxNode) -> Option<Role> {
 ///
 /// The rules are the standard's own. `ref` says reference outright, and
 /// KerML makes a reference of anything with a direction, anything that is
-/// a connector end, and anything with no featuring type. SysML adds that a
-/// port owns nothing composite but its nested ports. Everything else a
-/// type owns is composite.
+/// a connector end, and anything with no featuring type. Everything else a
+/// type owns is composite: `port def P { part x; }` too, which is how
+/// `validatePortDefinitionOwnedUsagesNotComposite` has something to refuse.
 fn is_composite(node: &SyntaxNode, kind: ElementKind, owning: ElementKind) -> bool {
     if scope_has(node, SyntaxKind::REF_KW)
         || kind == ElementKind::ReferenceUsage
@@ -3371,16 +3402,20 @@ fn is_composite(node: &SyntaxNode, kind: ElementKind, owning: ElementKind) -> bo
     if owning.is_a(ElementKind::DataType) || owning.is_a(ElementKind::AttributeUsage) {
         return false;
     }
-    if owning.is_a(ElementKind::PortDefinition) || owning.is_a(ElementKind::PortUsage) {
-        return kind.is_a(ElementKind::PortUsage);
-    }
     // `validatePortUsageIsReference` -- a port owned by anything that is
     // not itself a port is referential. `part def P { port p; }` says
     // where a P connects, not what one is made of.
-    if kind.is_a(ElementKind::PortUsage) {
-        return false;
-    }
-    true
+    // In a port it is what a succession and a binding are: the standard's
+    // own files have neither composite, and Annex A writes one there.
+    let in_a_port = owning.is_a(ElementKind::PortDefinition) || owning.is_a(ElementKind::PortUsage);
+    let refers = match in_a_port {
+        true => &[
+            ElementKind::SuccessionAsUsage,
+            ElementKind::BindingConnectorAsUsage,
+        ][..],
+        false => &[ElementKind::PortUsage],
+    };
+    !refers.iter().any(|&it| kind.is_a(it))
 }
 
 /// Stand the declaration after a cross feature up as the end, and give

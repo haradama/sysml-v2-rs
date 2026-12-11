@@ -835,14 +835,14 @@ impl Parser<'_> {
         // ownedRelationship += OwnedFeatureTyping`
         if self.at(L_BRACKET) {
             self.multiplicity();
-            if self.at_name() && !self.nth(1).specializes_a_feature() {
+            if self.nth_starts_qualified(0) && !self.nth(1).specializes_a_feature() {
                 self.start_node(TYPING);
                 self.type_ref();
                 self.finish_node();
             }
             return;
         }
-        if self.at_name() && !names_the_payload {
+        if self.nth_starts_qualified(0) && !names_the_payload {
             self.start_node(TYPING);
             self.type_ref();
             self.finish_node();
@@ -2767,7 +2767,7 @@ impl Parser<'_> {
                 // `inverting i inverse a of b;` and `featuring f of g by T;`
                 // relate the feature after `of`, and carry no payload
                 OF_KW
-                    if (self.nth_is_name(1)
+                    if (self.nth_starts_qualified(1)
                         || (self.carries_payload
                             && (matches!(self.nth(1), L_BRACKET | LT)
                                 || self.nth(1).specializes_a_feature())))
@@ -3236,7 +3236,7 @@ impl Parser<'_> {
             // it types it: `PayloadFeature = ... | ownedRelationship +=
             // OwnedMultiplicity ownedRelationship += OwnedFeatureTyping`
             self.multiplicity();
-            if self.at_name() {
+            if self.nth_starts_qualified(0) {
                 self.start_node(TYPING);
                 self.type_ref();
                 self.finish_node();
