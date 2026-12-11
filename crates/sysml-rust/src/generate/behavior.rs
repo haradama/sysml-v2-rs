@@ -922,6 +922,11 @@ impl<'a> Generator<'a> {
 
         let owner = model.owner(usage).unwrap_or(usage);
         let units = crate::quantity::units_under(model, usage);
+        let handed = model.owned(usage).iter().copied();
+        let handed = handed.filter(|&it| passed_in(model, it));
+        let beside: Vec<String> = handed
+            .filter_map(|it| model.effective_name(it).map(ident))
+            .collect();
         let mut params: Vec<(String, String)> = Vec::new();
         let mut parameters: Vec<Parameter> = Vec::new();
         // what the usage says one of them is, Rust is told first
@@ -945,7 +950,7 @@ impl<'a> Generator<'a> {
                         Some(&ty),
                         &units,
                         &|chain| self.through_fields(fields, self.unqualified(owner, chain)?),
-                        &|name| self.callable(usage, name, &[ident(name)]),
+                        &|name| self.callable(usage, name, &beside),
                     )
                     .ok_or_else(|| {
                         format!(
@@ -963,10 +968,6 @@ impl<'a> Generator<'a> {
             });
         }
 
-        let beside: Vec<String> = parameters
-            .iter()
-            .filter_map(|it| it.name(model).map(ident))
-            .collect();
         let resolve = |chain: &str| {
             self.through_parameters(usage, &parameters, chain)
                 .or_else(|| self.through_fields(fields, self.unqualified(owner, chain)?))
@@ -1070,7 +1071,9 @@ impl<'a> Generator<'a> {
         // of the one it names
         let steps: Vec<ElementId> = wiring.steps.iter().map(|&(usage, _)| usage).collect();
         let standing = |id: ElementId| stand_in(model, &steps, id);
-        wiring.into = std::mem::take(&mut wiring.into)
+        let mut flows: Vec<_> = std::mem::take(&mut wiring.into).into_iter().collect();
+        flows.sort_unstable();
+        wiring.into = flows
             .into_iter()
             .map(|((to, parameter), (from, out))| {
                 ((to.map(standing), parameter), (standing(from), out))

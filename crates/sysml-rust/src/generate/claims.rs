@@ -99,12 +99,9 @@ impl<'a> Generator<'a> {
                     ElementKind::RequirementUsage if model.type_of(id).is_none() => "requirement",
                     _ => continue,
                 };
-                let Some(name) = model.name(id) else {
+                let Some(name) = model.name(id).filter(|_| seen.insert(id)) else {
                     continue;
                 };
-                if !seen.insert(id) {
-                    continue;
-                }
                 // two packages may each have an `R1`, and a reader of both
                 // is told which is which
                 let shown = match named.insert(name) {

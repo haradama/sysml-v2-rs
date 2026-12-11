@@ -666,3 +666,47 @@ fn what_a_calculation_comes_to_is_read_off_the_ones_it_calls() {
          assert_eq!(keep(1), 2u64); assert_eq!(same(\"x\".into()), \"x\");",
     );
 }
+
+#[test]
+fn a_calculation_is_called_wherever_a_value_is_wanted() {
+    runs(
+        "calc def Sq { in x : Real; return : Real = x * x; }\n\
+         constraint def Big { in x : Real; x > 10 }\n\
+         action def Put { in y : Real; }\n\
+         action def Run { in 'my n' : Real;\n\
+         if Big('my n') { action a : Put { in y = Sq('my n'); } } }\n\
+         part def P { attribute w : Real = 3; calc s : Sq { in x = Sq(w); }\n\
+         calc t { in sq : Real = Sq(w); return : Real = sq + Sq(2); } }",
+        "#[derive(Default)] struct Log(Vec<f64>);\n\
+         impl Put for Log { fn put(&mut self, y: f64) { self.0.push(y); } }\n\
+         impl Run for Log {}",
+        "let mut log = Log::default(); log.run(5.0); log.run(11.0); assert_eq!(log.0, [121.0]);\n\
+         let p = P::default(); assert_eq!(p.s(), 81.0); assert_eq!(p.t(), 13.0);",
+    );
+}
+
+#[test]
+fn several_numbers_are_not_one() {
+    let rust = generated(
+        "calc def Sq { in x : Real; return : Real = x * x; }\n\
+         calc def Wrapped { in xs : Real[*]; return : Real = Sq((xs)); }\n\
+         calc def Far { in xs : Real[*]; return : Real = xs [km]; }",
+    )
+    .rust;
+    for text in ["Sq((xs))", "xs [km]"] {
+        assert!(
+            rust.contains(&format!("todo!(\"{{}}\", \"{text}\")")),
+            "{rust}"
+        );
+    }
+}
+
+#[test]
+fn a_parameter_inherited_by_two_ways_is_one() {
+    let rust = generated(
+        "action def Top { in x : Real; }\n\
+         action def L :> Top; action def R :> Top; action def Both :> L, R;",
+    )
+    .rust;
+    assert!(rust.contains("fn both(&mut self, x: f64);"), "{rust}");
+}

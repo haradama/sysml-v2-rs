@@ -494,15 +494,17 @@ pub(crate) fn initial_state(model: &Model, owned: &[ElementId]) -> Option<Elemen
 /// transition that waits for something, or may not be taken, says no
 /// such thing.
 pub(crate) fn entered_by(model: &Model, member: ElementId) -> Option<ElementId> {
-    let conditional = ["triggerAction", "guardExpression", "effectAction"]
-        .iter()
-        .any(|it| matches!(model.get(member, it), Some(Value::RefList(list)) if !list.is_empty()));
+    let says =
+        |it: &str| matches!(model.get(member, it), Some(Value::RefList(list)) if !list.is_empty());
     let relates = match model.kind(member) {
-        ElementKind::TransitionUsage if !conditional => model
-            .owned(member)
-            .iter()
-            .copied()
-            .find(|&it| model.kind(it).is_a(ElementKind::SuccessionAsUsage))?,
+        ElementKind::TransitionUsage => {
+            let conditions = ["triggerAction", "guardExpression", "effectAction"];
+            if conditions.iter().any(|it| says(it)) {
+                return None;
+            }
+            let mut owned = model.owned(member).iter().copied();
+            owned.find(|&it| model.kind(it).is_a(ElementKind::SuccessionAsUsage))?
+        }
         kind if kind.is_a(ElementKind::SuccessionAsUsage) => member,
         _ => return None,
     };
