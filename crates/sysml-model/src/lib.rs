@@ -768,7 +768,7 @@ pub fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
 }
 
 pub use build::BUILT_FLAGS;
-pub use build::{build_into, build_model, Built};
+pub use build::{build_into, build_model, structured_node, Built};
 pub use generated::{
     ElementKind, EnumType, FeatureMeta, FeatureType, Operation, PrimitiveType, Rule, DERIVATIONS,
     OPERATIONS, RULES,

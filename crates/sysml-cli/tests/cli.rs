@@ -1585,7 +1585,7 @@ fn corpus_tells_an_unreadable_directory_from_an_empty_one() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let empty = temp_dir("corpus-empty");
+    let empty = temp_dir("corpus-not-there");
     let out = sysml(&["corpus", empty.to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(

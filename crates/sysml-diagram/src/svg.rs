@@ -984,7 +984,16 @@ impl<'a> Canvas<'a> {
         // marker's length out from the border so that it is clear of the
         // port or the arrowhead drawn there.
         for ((at, toward), text) in std::mem::take(&mut self.roles) {
-            let (put, anchor) = role_spot(at, toward, self.style);
+            // ... and two lines may come in at one end side by side, closer
+            // than what is said of them is long
+            let (put, anchor) = role_spots(at, toward, self.style)
+                .into_iter()
+                .find(|&(put, anchor)| {
+                    let rect = text_box(put, anchor, &text, self.style);
+                    let mut there = self.written.iter().chain(&self.layout.placed);
+                    rect.x >= 0.0 && !there.any(|other| overlaps(&rect, other))
+                })
+                .unwrap_or_else(|| role_spot(at, toward, self.style));
             label_at(&mut self.out, put, anchor, &text);
             let rect = text_box(put, anchor, &text, self.style);
             self.floor = self.floor.max(rect.y + rect.height);
@@ -3265,6 +3274,33 @@ fn role_spot(at: (f64, f64), toward: (f64, f64), style: &Style) -> ((f64, f64), 
     }
 }
 
+/// Where else it may be written where something else is written there: on
+/// the other side of the line, and then further along it, as far as the
+/// stretch goes.
+fn role_spots(
+    at: (f64, f64),
+    toward: (f64, f64),
+    style: &Style,
+) -> Vec<((f64, f64), &'static str)> {
+    let (ux, uy) = heading(at, toward);
+    let length = (toward.0 - at.0).hypot(toward.1 - at.1);
+    let mut spots = Vec::new();
+    for nth in 0..ROWS {
+        let along = nth as f64 * style.line_height;
+        if nth > 0 && along > length {
+            break;
+        }
+        let from = (at.0 + ux * along, at.1 + uy * along);
+        let (put, anchor) = role_spot(from, toward, style);
+        spots.push((put, anchor));
+        spots.push(match uy.abs() >= ux.abs() {
+            true => ((2.0 * from.0 - put.0, put.1), "end"),
+            false => ((put.0, 2.0 * from.1 - put.1), anchor),
+        });
+    }
+    spots
+}
+
 /// Remember where a line went, leg by leg.
 fn note(drawn: &mut Vec<Leg>, walked: &[(f64, f64)]) {
     drawn.extend(walked.windows(2).map(|leg| (leg[0], leg[1])));
@@ -3805,6 +3841,17 @@ mod tests {
         );
         assert_eq!(toward(200.0, 100.0), ((100.0 + out, 100.0 - up), "start"));
         assert_eq!(toward(0.0, 100.0), ((100.0 - out, 100.0 - up), "end"));
+        // and where that is taken, on the other side of the line and then
+        // further along it, but never past the end of the stretch
+        let spots = |x, y| super::role_spots((100.0, 100.0), (x, y), &style);
+        let upright = spots(100.0, 200.0);
+        assert_eq!(
+            upright[1],
+            ((100.0 - 0.4 * style.line_height, 100.0 + out), "end")
+        );
+        assert_eq!(upright[2].0 .1, 100.0 + out + style.line_height);
+        assert_eq!(spots(105.0, 100.0)[1], ((100.0 + out, 100.0 + up), "start"));
+        assert_eq!(spots(105.0, 100.0).len(), 2);
     }
 
     #[test]

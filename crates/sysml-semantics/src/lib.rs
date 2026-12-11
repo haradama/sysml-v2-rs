@@ -207,6 +207,8 @@ fn qualifier_before(text: &str, offset: usize) -> Option<(Vec<String>, bool)> {
                 let opened = inside.rfind('\'')?;
                 (inside[opened + 1..].to_string(), opened)
             }
+            // `$::` is the root
+            None if before.ends_with('$') => ("$".to_string(), before.len() - 1),
             None => {
                 let start = before.trim_end_matches(named).len();
                 (before[start..].to_string(), start)
@@ -1317,7 +1319,7 @@ impl Workspace {
         file: usize,
         offset: sysml_syntax::TextSize,
     ) -> Vec<(String, ElementKind)> {
-        let mut scope = self.innermost_element(file, offset);
+        let scope = self.innermost_element(file, offset);
 
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -1329,31 +1331,52 @@ impl Workspace {
         // it is offered -- nothing at all where it names nothing.
         let text = self.files[file].parse.syntax().text().to_string();
         if let Some((segments, through_a_feature)) = qualifier_before(&text, offset.into()) {
-            let Some(named) = self.resolve_from(scope, &segments) else {
+            let at_the_root = segments == ["$"];
+            let Some(named) = (match at_the_root {
+                true => Some(self.root),
+                false => self.resolve_from(scope, &segments),
+            }) else {
                 return out;
             };
             let mut holders = vec![named];
             if through_a_feature {
                 holders.extend(self.model.types_of(named).collect::<Vec<_>>());
             }
-            for holder in holders {
+            for &holder in &holders {
                 self.collect_visible(holder, Access::External, &mut out, &mut seen, &[]);
             }
             let mut names = HashSet::new();
             out.retain(|(name, _)| names.insert(name.clone()));
+            self.keep_what_resolves(&holders, Access::External, &mut out);
             return out;
         }
-        loop {
-            self.collect_visible(scope, Access::Internal, &mut out, &mut seen, &[]);
-            match self.model.owner(scope) {
-                Some(owner) => scope = owner,
-                None => break,
-            }
+        let scopes: Vec<ElementId> =
+            std::iter::successors(Some(scope), |&it| self.model.owner(it)).collect();
+        for &it in &scopes {
+            self.collect_visible(it, Access::Internal, &mut out, &mut seen, &[]);
         }
         // first (innermost) occurrence of a name wins
         let mut names = HashSet::new();
         out.retain(|(name, _)| names.insert(name.clone()));
+        self.keep_what_resolves(&scopes, Access::Internal, &mut out);
         out
+    }
+
+    /// Leave of the names offered those a lookup finds in one of the
+    /// namespaces they were gathered from: one a redefinition has taken
+    /// the place of is a member still, and is found under no name.
+    fn keep_what_resolves(
+        &mut self,
+        holders: &[ElementId],
+        access: Access,
+        names: &mut Vec<(String, ElementKind)>,
+    ) {
+        let reach = lookup::Reach::all(access);
+        names.retain(|(name, _)| {
+            holders
+                .iter()
+                .any(|&it| self.lookup(it, name, reach).is_some())
+        });
     }
 
     /// Whether the cursor is in a name written after `P::` or `x.`, where

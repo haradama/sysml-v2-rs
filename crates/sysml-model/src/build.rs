@@ -3522,7 +3522,7 @@ fn crossing_declaration(node: &SyntaxNode) -> Option<SyntaxNode> {
 
 /// Whether a node writes its flow in braces rather than in the
 /// statement itself.
-fn structured_node(kind: ElementKind) -> bool {
+pub fn structured_node(kind: ElementKind) -> bool {
     matches!(
         kind,
         ElementKind::IfActionUsage

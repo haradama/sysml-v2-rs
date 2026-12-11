@@ -3364,3 +3364,24 @@ fn a_formula_over_one_bound_type_is_worked_out_in_it() {
     assert_eq!(rust.matches("todo!(").count(), 1, "{rust}");
     compiles(&rust);
 }
+
+/// A name with a line break in it ends no comment half way, and a
+/// definition called `std` takes no path the generated code writes.
+#[test]
+fn a_name_over_two_lines_and_one_called_std_still_compile() {
+    let rust = generate(
+        "package S {\n\
+         \tprivate import ScalarValues::*;\n\
+         \tenum def Color { enum 'dark\\nred'; }\n\
+         \tpart def std { attribute a : Real [3]; }\n\
+         \tpart def 'spin\\nup' {\n\
+         \t\tattribute 'a\\nb' : Real = 3.0;\n\
+         \t\tattribute 'c\\nd' : Real = 'a\\nb' ** 2;\n\
+         \t}\n\
+         }\n",
+    )
+    .unwrap();
+    assert!(rust.contains("/// SysML: `enum dark red`"), "{rust}");
+    assert!(rust.contains("pub struct std_ {"), "{rust}");
+    compiles(&rust);
+}

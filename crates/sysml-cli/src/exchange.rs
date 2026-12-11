@@ -210,8 +210,15 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         // What a connector runs between is in the model in the order it was
         // written -- `connectorEnd->at(1)` is the one it runs from -- and
         // one with no place found for it, as `b` of `flow b to a.p { ... }`
-        // has none, would otherwise have come after the other
-        let runs = |it: &ElementId| sysml_model::relates_through(model, *it);
+        // has none, would otherwise have come after the other. And what an
+        // `if` or a loop is handed is told apart by its order alone: the
+        // empty braces of `#M action w while c { }` are written nowhere,
+        // and before the condition they make it the `until` of a `loop`.
+        let handed = sysml_model::structured_node(model.kind(owner));
+        let runs = |it: &ElementId| match handed {
+            true => model.direction(*it).is_some() && !model.flag(*it, "isImplied"),
+            false => sysml_model::relates_through(model, *it),
+        };
         let mut ends = children.iter().copied().filter(runs);
         for slot in order.iter_mut().filter(|slot| runs(slot)) {
             *slot = ends.next().expect("as many as were sorted");

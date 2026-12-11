@@ -134,6 +134,26 @@ impl std::error::Error for RustgenError {}
 
 /// Rust source for the definitions under `roots`.
 pub fn generate(model: &Model, roots: &[ElementId]) -> Result<Generated, RustgenError> {
+    // A name may be written over lines -- `'spin\nup'` has one in it -- and
+    // the comments that say what a thing is called in SysML would end
+    // half way through it. What is generated is generated of a copy
+    // where none does.
+    let broken: Vec<(ElementId, &str, String)> = model
+        .ids()
+        .flat_map(|id| ["declaredName", "declaredShortName"].map(|prop| (id, prop)))
+        .filter_map(|(id, prop)| {
+            let name = model.maybe(id, prop)?.as_str()?;
+            name.contains(['\n', '\r'])
+                .then(|| (id, prop, on_one_line(name)))
+        })
+        .collect();
+    if !broken.is_empty() {
+        let mut model = model.clone();
+        for (id, prop, name) in broken {
+            model.set(id, prop, Value::String(name));
+        }
+        return generate(&model, roots);
+    }
     let mut out = String::new();
     writeln!(
         out,
@@ -1267,13 +1287,13 @@ fn type_ident(name: &str) -> String {
 /// `part def Vec` taking `Vec` would leave every `Vec<T>` in the file
 /// naming a struct that has no parameter, and a `part def Default` the
 /// same for every derive.
-const TAKEN_TYPES: [&str; 61] = [
+const TAKEN_TYPES: [&str; 62] = [
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
     "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in",
     "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
     "return", "self", "Self", "static", "struct", "super", "trait", "true", "try", "type",
     "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield", "Box", "Vec",
-    "Option", "String", "Default", "Result", "bool", "f64", "i64", "u64",
+    "Option", "String", "Default", "Result", "bool", "f64", "i64", "u64", "std",
 ];
 
 /// A SysML name as the Rust name of a field, parameter or method:

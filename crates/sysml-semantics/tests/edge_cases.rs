@@ -188,7 +188,9 @@ fn cycles_do_not_hang() {
     // nothing, and each of the two says so.
     assert_eq!(ws.unresolved().len(), 4, "{:?}", ws.unresolved());
     let names = ws.visible_names(0, TextSize::from(10));
-    assert!(names.iter().any(|(n, _)| n == "L"), "{names:?}");
+    assert!(names.iter().any(|(n, _)| n == "B"), "{names:?}");
+    // nothing a name can be written for is offered
+    assert!(!names.iter().any(|(n, _)| n == "L"), "{names:?}");
 }
 
 #[test]
@@ -5559,4 +5561,30 @@ fn a_flow_with_no_from_relates_both_its_ends() {
         };
         assert_eq!(related.len(), 2, "{statement}");
     }
+}
+
+/// A name a redefinition has taken the place of, and one that is not at
+/// the root the `$::` before it starts from, are names `check` refuses.
+#[test]
+fn what_is_offered_is_what_a_lookup_finds() {
+    let text = "package P { attribute e; part def V { attribute m; attribute k; } \
+                part def W :> V { attribute n redefines m; } \
+                part z : W { attribute q = 1; } \
+                attribute r = $::P::e; attribute t = z.n; }";
+    let mut ws = Workspace::new();
+    ws.add_file("m.sysml", text);
+    ws.resolve_all();
+    let mut offered = |at: usize| -> Vec<String> {
+        let names = ws.visible_names(0, TextSize::from(at as u32));
+        names.into_iter().map(|(name, _)| name).collect()
+    };
+    let inside = offered(text.find("attribute q").unwrap());
+    for name in ["n", "k", "e", "z"] {
+        assert!(inside.iter().any(|it| it == name), "{name}: {inside:?}");
+    }
+    assert!(!inside.iter().any(|it| it == "m"), "{inside:?}");
+    assert_eq!(offered(text.find("$::").unwrap() + 3), ["P"]);
+    let through = offered(text.find("z.n").unwrap() + 2);
+    assert!(through.contains(&"n".to_string()), "{through:?}");
+    assert!(!through.contains(&"m".to_string()), "{through:?}");
 }

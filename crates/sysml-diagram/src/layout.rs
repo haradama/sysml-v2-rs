@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::graph::{Compartment, Node, Shape};
+use crate::graph::{Compartment, Node, Relation, Shape};
 use crate::{Diagram, Style};
 /// A box placed on the canvas, with its top-left corner at (`x`, `y`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,79 +128,148 @@ pub(crate) fn enclosed(diagram: &Diagram, at: usize) -> Vec<usize> {
 /// Lay a view out by who carries each node out.
 ///
 /// `swimlane = usage-name-compartment &action-flow-node*`: each performer
-/// gets a column headed by its name, holding its nodes in the order the
-/// flow declares them. What nothing says a performer for is drawn in a
-/// row above the columns, which is where the standard's `action-flow-view`
-/// puts the elements its swimlanes do not cover.
+/// gets a column headed by its name, and the flow runs down the page
+/// through all of them, a node being a row below whatever leads to it.
+/// What nothing says a performer for -- the bar a flow splits on, where
+/// it starts -- stands in a column to the left of theirs with no heading
+/// and no border, in the row the flow reaches it in.
 fn swimlanes(diagram: &Diagram, sizes: &[(f64, f64)], style: &Style) -> Layout {
     let mut placed = unplaced(sizes);
+    let rows = rows_of_the_flow(diagram);
+    let count = rows.iter().map(|row| row + 1).max().unwrap_or(0);
 
-    // the loose nodes first: one row, left to right, above the columns
     let laned: HashSet<usize> = diagram
         .lanes
         .iter()
         .flat_map(|lane| lane.nodes.iter().copied())
         .collect();
     let loose: Vec<usize> = (0..sizes.len()).filter(|at| !laned.contains(at)).collect();
-    let mut next = style.margin;
-    for &at in &loose {
-        placed[at].x = next;
-        placed[at].y = style.margin;
-        next += sizes[at].0 + style.h_gap;
-    }
-    let above = loose.iter().map(|&at| sizes[at].1).fold(0.0f64, f64::max);
-    let top = style.margin
-        + if loose.is_empty() {
-            0.0
-        } else {
-            above + style.v_gap
-        };
 
-    // then the columns, attached to each other and aligned top and bottom
-    let heading = lane_head(style) + style.line_height;
-    let tallest = diagram
-        .lanes
-        .iter()
-        .map(|lane| {
-            lane.nodes
-                .iter()
-                .map(|&at| sizes[at].1 + style.v_gap)
-                .sum::<f64>()
-        })
-        .fold(0.0f64, f64::max);
-    let mut columns = Vec::new();
-    let mut left = style.margin;
-    for lane in &diagram.lanes {
-        let width = lane
-            .nodes
-            .iter()
-            .map(|&at| sizes[at].0)
-            .fold(lane_heading_width(&lane.name, style), f64::max)
-            + 2.0 * style.padding;
-        let mut down = top + heading + style.padding;
-        for &at in &lane.nodes {
-            placed[at].x = left + (width - sizes[at].0) / 2.0;
-            placed[at].y = down;
-            down += sizes[at].1 + style.v_gap;
+    // a row is as deep as the most that stands in one column of it
+    let mut depths = vec![0.0f64; count];
+    for nodes in diagram.lanes.iter().map(|lane| &lane.nodes).chain([&loose]) {
+        let mut here = vec![0.0f64; count];
+        for &at in nodes {
+            here[rows[at]] += sizes[at].1 + style.v_gap;
         }
+        for (depth, here) in depths.iter_mut().zip(here) {
+            *depth = depth.max(here);
+        }
+    }
+    let top = style.margin;
+    let heading = lane_head(style) + style.line_height;
+    let mut starts = Vec::with_capacity(count);
+    let mut down = top + heading + style.padding;
+    for depth in &depths {
+        starts.push(down);
+        down += depth;
+    }
+
+    let mut stand = |nodes: &[usize], left: f64, width: f64| {
+        let mut used = vec![0.0f64; count];
+        for &at in nodes {
+            placed[at].x = left + (width - sizes[at].0) / 2.0;
+            placed[at].y = starts[rows[at]] + used[rows[at]];
+            used[rows[at]] += sizes[at].1 + style.v_gap;
+        }
+    };
+    let widest = |nodes: &[usize]| nodes.iter().map(|&at| sizes[at].0).fold(0.0, f64::max);
+
+    let mut left = style.margin;
+    if !loose.is_empty() {
+        // what a marker is called is written to the right of it
+        let named = loose
+            .iter()
+            .map(|&at| crate::svg::label_room(diagram, at, style))
+            .fold(0.0, f64::max);
+        let width = widest(&loose);
+        stand(&loose, left, width);
+        left += width + named + style.h_gap;
+    }
+    // then the lanes, attached to each other and aligned top and bottom
+    let mut columns = Vec::new();
+    for lane in &diagram.lanes {
+        let width =
+            widest(&lane.nodes).max(lane_heading_width(&lane.name, style)) + 2.0 * style.padding;
+        stand(&lane.nodes, left, width);
         columns.push(Column {
             name: lane.name.clone(),
             x: left,
             width,
             top,
-            height: heading + style.padding + tallest,
+            height: down - top,
         });
         left += width;
     }
 
     Layout {
         placed,
-        width: left.max(next - style.h_gap) + style.margin,
-        height: top + heading + style.padding + tallest + style.margin,
+        width: left + style.margin,
+        height: down + style.margin,
         routes: Vec::new(),
         lanes: columns,
         packages: Vec::new(),
     }
+}
+
+/// The row each node of a flow stands in: one below the lowest of what
+/// leads to it, what goes back to a step already taken aside.
+fn rows_of_the_flow(diagram: &Diagram) -> Vec<usize> {
+    let count = diagram.nodes.len();
+    let mut onward = vec![Vec::new(); count];
+    let mut led_to = vec![false; count];
+    for edge in diagram.edges.iter().filter(|it| it.from != it.to) {
+        if matches!(
+            edge.relation,
+            Relation::Transition
+                | Relation::Succession
+                | Relation::StateSuccession
+                | Relation::SuccessionFlow
+                | Relation::Flow
+        ) {
+            onward[edge.from].push(edge.to);
+            led_to[edge.to] = true;
+        }
+    }
+    // Depth first from where the flow starts, and then from whatever of
+    // it nothing starts: a line to a node still being walked goes back.
+    let mut began = vec![false; count];
+    let mut open = vec![false; count];
+    let mut finished = Vec::with_capacity(count);
+    let mut forward = vec![Vec::new(); count];
+    let mut first: Vec<usize> = (0..count).collect();
+    first.sort_by_key(|&at| led_to[at]);
+    for start in first {
+        if std::mem::replace(&mut began[start], true) {
+            continue;
+        }
+        open[start] = true;
+        let mut walk = vec![(start, 0)];
+        while let Some((at, next)) = walk.last_mut() {
+            let at = *at;
+            let Some(&to) = onward[at].get(*next) else {
+                open[at] = false;
+                finished.push(at);
+                walk.pop();
+                continue;
+            };
+            *next += 1;
+            if !open[to] {
+                forward[at].push(to);
+            }
+            if !std::mem::replace(&mut began[to], true) {
+                open[to] = true;
+                walk.push((to, 0));
+            }
+        }
+    }
+    let mut rows = vec![0; count];
+    for &at in finished.iter().rev() {
+        for &to in &forward[at] {
+            rows[to] = rows[to].max(rows[at] + 1);
+        }
+    }
+    rows
 }
 
 /// The keyword a swimlane is headed with, over the performer: the
@@ -521,7 +590,7 @@ mod tests {
     }
 
     /// Each performer gets a column, and what nothing says a performer
-    /// for is drawn in a row above them.
+    /// for is drawn in one beside them.
     #[test]
     fn a_swimlane_view_puts_each_performer_in_a_column() {
         let ws = resolved(
@@ -561,7 +630,7 @@ mod tests {
                 assert!(placed.y > column.top, "{placed:?} above {column:?}");
             }
         }
-        // and what no lane claims is above every column
+        // and what no lane claims is to the left of them
         let laned: HashSet<usize> = diagram
             .lanes
             .iter()
@@ -574,11 +643,59 @@ mod tests {
             .collect();
         assert!(!loose.is_empty());
         for placed in loose {
-            assert!(
-                placed.y + placed.height <= layout.lanes[0].top,
-                "{placed:?}"
-            );
+            assert!(placed.x + placed.width <= layout.lanes[0].x, "{placed:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+    use crate::tests::resolved;
+
+    /// The flow runs down the page through the lanes, with where it
+    /// splits and joins between what comes before and after, and a line
+    /// back to an earlier step lifts nothing.
+    #[test]
+    fn a_flow_runs_down_through_its_swimlanes() {
+        let ws = resolved(
+            "action def Go {\n\
+             \taction prep; action one; action two; action pack;\n\
+             \tfirst prep then f; fork f; first f then one; first f then two;\n\
+             \tfirst one then j; first two then j; join j; first j then pack;\n\
+             \tfirst pack then prep;\n\
+             }\n\
+             action run : Go;\n\
+             part eng { perform run.pack; perform run.prep; perform run.one; }\n\
+             part gear { perform run.two; }\n",
+        );
+        let going = ws
+            .named_elements()
+            .find(|(_, declared)| *declared == "Go")
+            .map(|(id, _)| id)
+            .unwrap();
+        let diagram = crate::interconnection_diagram(ws.model(), going);
+        let laid_out = layout(&diagram, &Style::default());
+        assert_eq!(laid_out.lanes.len(), 2);
+        let at = |name: &str| {
+            let node = diagram.nodes.iter().position(|it| it.name == name).unwrap();
+            let placed = &laid_out.placed[node];
+            (placed.y, placed.y + placed.height)
+        };
+        let below = |one: &str, other: &str| {
+            assert!(at(one).1 < at(other).0, "{one} {other}: {laid_out:?}");
+        };
+        for (one, other) in [
+            ("prep", "f"),
+            ("f", "one"),
+            ("f", "two"),
+            ("one", "j"),
+            ("two", "j"),
+            ("j", "pack"),
+        ] {
+            below(one, other);
+        }
+        assert_eq!(at("one").0, at("two").0);
     }
 }
 

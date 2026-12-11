@@ -524,6 +524,7 @@ impl Writer<'_> {
                 return;
             }
         }
+        let before = self.out.len();
         let written = match kind {
             K::TransitionUsage => self.transition(elem, depth),
             K::AcceptActionUsage => self.accept(elem, depth),
@@ -544,6 +545,8 @@ impl Writer<'_> {
             },
         };
         if !written {
+            // what was written of it before the part that could not be
+            self.out.truncate(before);
             self.leave_out(elem, &indent);
         }
     }
@@ -923,9 +926,13 @@ impl Writer<'_> {
             words.push("individual".to_string());
         }
         words.extend(self.portion(elem).map(str::to_string));
-        // `#service def X;` -- a definition or usage of no kind of its own
-        // is written with the metadata that says what it is in front
-        let (tagged, tags) = self.prefix_metadata(elem, matches!(kind, K::Definition | K::Usage));
+        // `#service def X;` -- a definition or usage of no kind of its own,
+        // or an `if` or a loop, whose braces are not its own body, is
+        // written with the metadata that says what it is in front
+        let (tagged, tags) = self.prefix_metadata(
+            elem,
+            matches!(kind, K::Definition | K::Usage) || sysml_model::structured_node(kind),
+        );
         words.extend(tagged);
         said.extend(tags);
         (words, said)
@@ -2109,9 +2116,7 @@ impl Writer<'_> {
             head.push(' ');
         }
         said.extend(tags);
-        if let Some(name) = self.declared(elem) {
-            let _ = write!(head, "action {} ", sysml_syntax::quote(name));
-        }
+        head.push_str(&self.clause_head(elem));
         head
     }
 
@@ -2219,12 +2224,15 @@ impl Writer<'_> {
         true
     }
 
-    /// What a clause of a statement says before its braces: `action
-    /// charging ` where the action it is has a name or a type of its own.
+    /// What a clause of a statement says before its braces, and a statement
+    /// before the word it is written with: `action charging : Charge `
+    /// where the action it is has a name or a type of its own.
     fn clause_head(&mut self, clause: ElementId) -> String {
-        let model = self.model;
         let mut head = String::new();
-        if let Some(name) = model.name(clause) {
+        if let Some(short) = self.short_name(clause) {
+            let _ = write!(head, "<{}> ", sysml_syntax::quote(short));
+        }
+        if let Some(name) = self.declared(clause) {
             head.push_str(&sysml_syntax::quote(name));
         }
         self.header(clause, &mut head, false);
@@ -2232,6 +2240,19 @@ impl Writer<'_> {
             "" => String::new(),
             said => format!("action {said} "),
         }
+    }
+
+    /// What an `if` in an else says before the keyword: `else #M action n
+    /// if c { ... }`. The `in` it is handed by goes without saying.
+    fn chained_head(&mut self, elem: ElementId) -> String {
+        let (words, _) = self.before_the_keyword(elem, false);
+        let mut head = String::new();
+        for word in words.iter().filter(|&it| it != "ref") {
+            head.push_str(word);
+            head.push(' ');
+        }
+        head.push_str(&self.clause_head(elem));
+        head
     }
 
     /// `if c { ... } else { ... }`, and `else if` for an if in an else.
@@ -2246,7 +2267,7 @@ impl Writer<'_> {
             return false;
         };
         let head = match chained {
-            true => String::new(),
+            true => self.chained_head(elem),
             false => format!("{indent}{}", self.action_head(elem, &mut Vec::new())),
         };
         let named = self.clause_head(*then);

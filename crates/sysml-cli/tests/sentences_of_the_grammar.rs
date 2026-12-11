@@ -165,3 +165,46 @@ fn of_sysml() {
 fn of_kerml() {
     all_kept("m.kerml", KERML, include_str!("sentences/kerml.txt"));
 }
+
+/// And what people write: the whole model of a vehicle the specification
+/// ends with, which uses most of the notation and a good deal of the
+/// library.
+#[test]
+fn of_the_published_vehicle() {
+    let vendor = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../vendor/sysml-v2-release/sysml/src/examples/Vehicle Example")
+        .join("SysML v2 Spec Annex A SimpleVehicleModel.sysml");
+    if !vendor.exists() {
+        eprintln!("skipping: vendor/sysml-v2-release not present (git submodule)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("sysml-cli-published-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |command: &str, from: &std::path::Path, name: &str| {
+        let to = dir.join(name);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sysml"))
+            .args([command.as_ref(), from.as_os_str(), "-o".as_ref()])
+            .arg(&to)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{command}: {said}");
+        (to, said)
+    };
+    let read = |at: &std::path::Path| -> Vec<Value> {
+        serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap()
+    };
+    let (json, _) = run("export", &vendor, "before.json");
+    let (text, notes) = run("import", &json, "m.sysml");
+    assert!(!notes.contains("not written"), "{notes}");
+    let (again, _) = run("export", &text, "after.json");
+    let (before, after) = (said(&read(&json)), said(&read(&again)));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before.len() > 10_000, "{}", before.len());
+    let differs = before
+        .iter()
+        .find(|(path, said)| after.get(*path) != Some(said))
+        .map(|(path, said)| (path, said, after.get(path)));
+    assert!(differs.is_none(), "{differs:?}");
+    assert_eq!(before.len(), after.len());
+}

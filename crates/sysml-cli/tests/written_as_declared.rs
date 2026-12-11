@@ -498,3 +498,53 @@ fn a_clause_that_starts_at_the_root_is_a_clause() {
     );
     assert!(parsed.ok(), "{:?}", parsed.errors());
 }
+
+/// A named `if` or loop, and the statements that are actions, keep what
+/// their heading says and the metadata in front of it -- in an `else`
+/// as well.
+#[test]
+fn a_statement_keeps_all_of_its_heading() {
+    let action = |body: &str| {
+        format!(
+            "package P {{ metadata def M; action def B; action def A {{ attribute x; \
+             action w; {body} }} }}"
+        )
+    };
+    for (body, lines) in [
+        ("#M if x { action a; }", vec!["#M if x {"]),
+        ("#M action l while x { }", vec!["#M action l while x {"]),
+        ("#M for i in x { }", vec!["#M for i in x {"]),
+        (
+            "if x { } else action n : B if x { } else #M if x { }",
+            vec!["} else action n : B if x {", "} else #M if x {"],
+        ),
+        ("action v :> w if x { }", vec!["action v :> w if x {"]),
+        (
+            "action u : B [2] for i in x { }",
+            vec!["action u : B [2] for i in x {"],
+        ),
+        (
+            "action s : B send x to w;",
+            vec!["action s : B send x to w;"],
+        ),
+        (
+            "action r : B accept y : B;",
+            vec!["action r : B accept y : B;"],
+        ),
+        (
+            "action q : B assign x := 1;",
+            vec!["action q : B assign x := 1;"],
+        ),
+        (
+            "action <t> e : B terminate;",
+            vec!["action <t> e : B terminate;"],
+        ),
+    ] {
+        let of = written(&document("m.sysml", &action(body)));
+        assert!(sysml_syntax::parse(&of.sysml).ok(), "{}", of.sysml);
+        for line in lines {
+            let there = of.sysml.lines().any(|it| it.trim() == line);
+            assert!(there, "no `{line}` in\n{}", of.sysml);
+        }
+    }
+}
