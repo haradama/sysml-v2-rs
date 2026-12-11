@@ -179,7 +179,7 @@ export const EXAMPLES: Example[] = [
         attribute :>> mass = 1500 [kg];
     }
 
-    satisfy MassLimit by sedan;
+    satisfy requirement : MassLimit by sedan;
 }
 `,
   },

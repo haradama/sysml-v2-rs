@@ -251,7 +251,7 @@ impl Workspace {
             .map(operand_segments)
             .unwrap_or_default();
         let from = self.written_from(reference);
-        if let Some(target) = self.resolve_operand(from, &segments) {
+        if let Some(target) = self.resolve_value(from, &segments) {
             self.refers_to(reference, target);
         }
     }
@@ -811,19 +811,11 @@ impl Workspace {
             let at = operand_ranges(&chain);
             let name_range = *at.last().expect("a name chain spells a name");
             let range = chain.text_range();
-            let found = self.resolve_operand(from, &segments);
-            // "if the resulting Element does not have the proper type for
-            // its context, then the qualified name has no resolution":
-            // what an expression refers to is a feature
-            let itself = matches!(&segments[..], [only] if only == "self" || only == "that");
-            let mismatch = found.filter(|&it| {
-                !itself && names_a_value(&chain) && !self.model.kind(it).is_a(ElementKind::Feature)
-            });
-            if let Some(hit) = mismatch {
-                self.wrong_kind = Some((hit, ElementKind::Feature));
-                self.chain.clear();
-            }
-            match found.filter(|_| mismatch.is_none()) {
+            let found = match chain == *expr || names_a_value(&chain) {
+                true => self.resolve_value(from, &segments),
+                false => self.resolve_operand(from, &segments),
+            };
+            match found {
                 Some(target) => {
                     stats.resolved += 1;
                     self.record(owner, file, range, name_range, &at, target);
@@ -894,7 +886,7 @@ impl Workspace {
         let file = self.file_of(id);
         let segments = operand_segments(operand);
         let range = operand.text_range();
-        match self.resolve_from(id, &segments) {
+        match self.resolve_feature(id, &segments) {
             Some(target) => {
                 stats.resolved += 1;
                 let name_range = crate::syntax::last_name_range(operand);
@@ -1089,17 +1081,32 @@ impl Workspace {
         (self.model.kind(expression) == ElementKind::FeatureReferenceExpression)
             .then_some(expression)
     }
+    /// What a name that stands for a value names: a feature, as "if the
+    /// resulting Element does not have the proper type for its context,
+    /// then the qualified name has no resolution". `self` and `that` are
+    /// read as the type they are written in.
+    pub(crate) fn resolve_value(
+        &mut self,
+        elem: ElementId,
+        segments: &[String],
+    ) -> Option<ElementId> {
+        match itself(segments) {
+            true => self.resolve_operand(elem, segments),
+            false => self.resolve_feature(elem, segments),
+        }
+    }
     pub(crate) fn resolve_operand(
         &mut self,
         elem: ElementId,
         segments: &[String],
     ) -> Option<ElementId> {
-        if !matches!(segments, [only] if only == "self" || only == "that") {
+        if !itself(segments) {
             return self.resolve_from(elem, segments);
         }
         // `self` and `that` are not looked up, so no qualified name was
         // walked to reach what they name.
         self.chain.clear();
+        self.wrong_kind = None;
         // ... unless the model declares one of its own where it is
         // written: `part def A { attribute that = 1; attribute b = that; }`
         // means the attribute, and was read as `A`, while at a package's
@@ -1145,14 +1152,21 @@ impl Workspace {
     }
 }
 
+/// Whether a name is `self` or `that`, which stand for what the
+/// expression is written in.
+fn itself(segments: &[String]) -> bool {
+    matches!(segments, [only] if only == "self" || only == "that")
+}
+
 /// Whether a name in an expression stands for a value -- `= x`, `x + 1`,
-/// `f(x)` -- rather than for what is invoked, a type asked about or an
-/// element whose metadata is read.
+/// `f(x)`, `xs->f()` -- rather than for what is invoked, a type asked
+/// about or an element whose metadata is read.
 fn names_a_value(name: &SyntaxNode) -> bool {
     use SyntaxKind::*;
     let value_in = |parent: SyntaxNode| match parent.kind() {
-        VALUE | ARG_LIST | PAREN_EXPR => true,
-        BINARY_EXPR => parent
+        VALUE | ARG_LIST | PAREN_EXPR | EXPR_STMT | COND_EXPR | INDEX_EXPR => true,
+        ARROW_EXPR | PATH_EXPR => parent.children().next().as_ref() == Some(name),
+        BINARY_EXPR | UNARY_EXPR => parent
             .children_with_tokens()
             .filter_map(|it| it.into_token())
             .find(|it| !it.kind().is_trivia())
@@ -1162,8 +1176,19 @@ fn names_a_value(name: &SyntaxNode) -> bool {
                     PLUS | MINUS
                         | STAR
                         | SLASH
+                        | PERCENT
+                        | STAR_STAR
+                        | CARET
+                        | TILDE
+                        | NOT_KW
+                        | DOT_DOT
+                        | QUESTION_QUESTION
+                        | AMP
+                        | PIPE
                         | EQ_EQ
                         | NOT_EQ
+                        | EQ_EQ_EQ
+                        | NOT_EQ_EQ
                         | LT
                         | LT_EQ
                         | GT

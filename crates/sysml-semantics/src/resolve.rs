@@ -218,7 +218,8 @@ impl Workspace {
                 && self.model.kind(id).is_a(ElementKind::Membership)
             {
                 if let Some(operand) = operand_after(&node, SyntaxKind::FIRST_KW) {
-                    self.resolve_operand_into(id, &operand, "memberElement", &mut stats, false);
+                    let first = ("memberElement", ElementKind::Feature);
+                    self.resolve_operand_into(id, &operand, first, &mut stats, false);
                 }
                 continue;
             }
@@ -426,6 +427,7 @@ impl Workspace {
                         SyntaxKind::FEATURED_KW => self.resolve_inside(id, &t.segments),
                         _ => None,
                     };
+                    let found = found.filter(|&it| self.model.kind(it).is_a(ElementKind::Type));
                     let found = found.or_else(|| {
                         self.resolve_clause(
                             id,
@@ -535,7 +537,7 @@ impl Workspace {
                 self.resolve_satisfaction(id, &node, &mut stats);
             }
             if self.model.member_role(id) == Some(Role::Verify) {
-                self.resolve_verification(id);
+                self.resolve_verification(id, &node);
             }
         }
         self.resolve_expression_tree(ids, &mut stats);

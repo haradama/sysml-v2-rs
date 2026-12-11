@@ -27,7 +27,7 @@ package BlinkVerification {
         }
         subject app : BlinkApp;
         objective {
-            verify VisibleIndication;
+            verify requirement : VisibleIndication;
         }
     }
 
@@ -39,7 +39,7 @@ package BlinkVerification {
         }
         subject app : BlinkApp;
         objective {
-            verify OnBoardLedOnly;
+            verify requirement : OnBoardLedOnly;
         }
     }
 
@@ -51,7 +51,7 @@ package BlinkVerification {
         }
         subject app : BlinkApp;
         objective {
-            verify PerceptiblePeriod;
+            verify requirement : PerceptiblePeriod;
         }
     }
 
@@ -63,7 +63,7 @@ package BlinkVerification {
         }
         subject app : BlinkApp;
         objective {
-            verify EqualDutyCycle;
+            verify requirement : EqualDutyCycle;
         }
     }
 }

@@ -3184,7 +3184,7 @@ package Safety {
     verification def <'T.1'> PressureTest {
         subject boiler : Boiler;
         objective {
-            verify SafePressure;
+            verify cheap;
             verify quiet;
         }
     }
@@ -3222,9 +3222,10 @@ fn trace_answers_the_matrix_and_what_it_is_missing() {
     );
     assert_eq!(pressure["satisfied_by"][0]["name"], "Safety::Plant::boiler");
     assert_eq!(pressure["satisfied_by"][0]["at"], "model.sysml:12");
-    assert_eq!(pressure["verified_by"][0]["name"], "Safety::PressureTest");
-    assert_eq!(pressure["verified_by"][0]["short_name"], "T.1");
-    assert_eq!(row("Safety::cheap")["definition"], "Safety::SafePressure");
+    let cheap = row("Safety::cheap");
+    assert_eq!(cheap["verified_by"][0]["name"], "Safety::PressureTest");
+    assert_eq!(cheap["verified_by"][0]["short_name"], "T.1");
+    assert_eq!(cheap["definition"], "Safety::SafePressure");
     // an assertion that it is not satisfied is said, and does not count
     let safe = row("Safety::safe");
     assert_eq!(safe["satisfied_by"], json!([]));
@@ -3239,7 +3240,7 @@ fn trace_answers_the_matrix_and_what_it_is_missing() {
     );
     assert_eq!(
         matrix["unverified"],
-        json!(["Safety::cheap", "Safety::safe", "Other::tidy"])
+        json!(["Safety::SafePressure", "Safety::safe", "Other::tidy"])
     );
 
     let other = answered(&answers[1]);

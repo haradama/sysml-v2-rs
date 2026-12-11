@@ -29,7 +29,7 @@ impl Workspace {
         let Some(target) = metadata_target(node) else {
             return;
         };
-        match self.resolve_from(usage, &target.segments) {
+        match self.resolve_written(usage, &target.segments, true, Some(ElementKind::Type)) {
             Some(def) => {
                 stats.resolved += 1;
                 self.references.push(Reference {
@@ -279,19 +279,20 @@ impl Workspace {
     /// written, and it reaches the model with neither end until the name
     /// before the clause and the name inside it are read here.
     /// Resolve one operand a statement wrote and keep what it landed on under
-    /// `property`, or record that it landed on nothing.
+    /// `property`, or record that it landed on nothing of the kind that
+    /// property holds.
     pub(crate) fn resolve_operand_into(
         &mut self,
         id: ElementId,
         operand: &SyntaxNode,
-        property: &str,
+        (property, expected): (&str, ElementKind),
         stats: &mut ResolveStats,
         chains: bool,
     ) {
         let file = self.file_of(id);
         let segments = operand_segments(operand);
         let range = operand.text_range();
-        match self.resolve_written(id, &segments, false, None) {
+        match self.resolve_written(id, &segments, false, Some(expected)) {
             Some(target) => {
                 stats.resolved += 1;
                 let name_range = last_name_range(operand);
@@ -319,6 +320,8 @@ impl Workspace {
         stats: &mut ResolveStats,
     ) -> Option<()> {
         let (keyword, source_prop, target_prop) = relation_ends(self.model.kind(id))?;
+        let (specific, general) = relation_end_kinds(self.model.kind(id));
+        let (source, target) = ((source_prop, specific), (target_prop, general));
         // `subset a.b subsets c.d;` writes a chain on either side, and so
         // do the rest: `SpecificType`, `GeneralType`, `Conjugation`,
         // `Disjoining` and `FeatureInverting` each take a `[QualifiedName]`
@@ -330,7 +333,7 @@ impl Workspace {
         );
         let file = self.file_of(id);
         if let Some(operand) = operand_after(node, keyword) {
-            self.resolve_operand_into(id, &operand, source_prop, stats, chains);
+            self.resolve_operand_into(id, &operand, source, stats, chains);
         }
         for (part, targets) in relationship_parts(node) {
             // What stands before `from` is what is disjoined, and what
@@ -340,15 +343,15 @@ impl Workspace {
             // A` a part of its own -- so the part is the end this one
             // relationship reads as its source rather than its target.
             // `inverting i inverse a of b;` is read the same way
-            let prop = match matches!(
+            let (prop, expected) = match matches!(
                 part,
                 SyntaxKind::DISJOINT_KW | SyntaxKind::INVERSE_KW | SyntaxKind::CONJUGATE_KW
             ) {
-                true => source_prop,
-                false => target_prop,
+                true => source,
+                false => target,
             };
             for t in targets {
-                match self.resolve_written(id, &t.segments, false, None) {
+                match self.resolve_written(id, &t.segments, false, Some(expected)) {
                     Some(target) => {
                         stats.resolved += 1;
                         self.record(id, file, t.range, t.name_range, &t.at, target);
@@ -372,7 +375,7 @@ impl Workspace {
         };
         if let Some(keyword) = after {
             if let Some(operand) = operand_after(node, keyword) {
-                self.resolve_operand_into(id, &operand, target_prop, stats, chains);
+                self.resolve_operand_into(id, &operand, target, stats, chains);
             }
         }
         Some(())
@@ -410,7 +413,7 @@ impl Workspace {
                     .filter(|(part, _)| *part == SyntaxKind::REFERENCES)
                     .flat_map(|(_, targets)| targets)
                 {
-                    match self.resolve_from(id, &t.segments) {
+                    match self.resolve_feature(id, &t.segments) {
                         Some(target) => {
                             stats.resolved += 1;
                             self.record(id, file, t.range, t.name_range, &t.at, target);
@@ -429,7 +432,7 @@ impl Workspace {
             let segments = operand_segments(&operand);
             let range = operand.text_range();
             let name_range = last_name_range(&operand);
-            match self.resolve_from(id, &segments) {
+            match self.resolve_feature(id, &segments) {
                 Some(target) => {
                     stats.resolved += 1;
                     self.record(
@@ -769,7 +772,7 @@ impl Workspace {
             let segments = name_segments(&qname);
             let file = self.file_of(id);
             let range = qname.text_range();
-            match self.resolve_from(id, &segments) {
+            match self.resolve_written(id, &segments, true, Some(ElementKind::Type)) {
                 Some(target) => {
                     stats.resolved += 1;
                     let at = segment_ranges(&qname);
@@ -943,7 +946,7 @@ impl Workspace {
             let segments = operand_segments(&operand);
             let at = operand_ranges(&operand);
             let name_range = *at.last().expect("an operand spells a name");
-            match ws.resolve_operand(id, &segments) {
+            match ws.resolve_value(id, &segments) {
                 Some(target) => {
                     stats.resolved += 1;
                     ws.record(id, file, operand.text_range(), name_range, &at, target);
@@ -1472,7 +1475,7 @@ impl Workspace {
             .filter(|(part, _)| *part == SyntaxKind::TYPING);
         for (_, targets) in typings {
             for t in targets {
-                match self.resolve_written(written, &t.segments, false, None) {
+                match self.resolve_written(written, &t.segments, false, Some(ElementKind::Type)) {
                     Some(target) => {
                         stats.resolved += 1;
                         self.record(written, file, t.range, t.name_range, &t.at, target);
@@ -1545,7 +1548,7 @@ impl Workspace {
         };
         let segments = operand_segments(&operand);
         let range = operand.text_range();
-        match self.resolve_operand(id, &segments) {
+        match self.resolve_value(id, &segments) {
             Some(target) => {
                 stats.resolved += 1;
                 self.record(id, file, range, range, &operand_ranges(&operand), target);
@@ -1618,9 +1621,11 @@ impl Workspace {
     /// The name is the usage's reference subsetting --
     /// `RequirementVerificationUsage : RequirementUsage =
     /// ownedRelationship += OwnedReferenceSubsetting` -- reified with
-    /// every other adapter's, and read back from there.
-    pub(crate) fn resolve_verification(&mut self, id: ElementId) {
-        let Some(target) = self.adapted(id) else {
+    /// every other adapter's, and read back from there. `verify
+    /// requirement r : R;` names none and is the requirement itself.
+    pub(crate) fn resolve_verification(&mut self, id: ElementId, node: &SyntaxNode) {
+        let names_one = crate::syntax::adapter_target(node).is_some();
+        let Some(target) = self.adapted(id).or((!names_one).then_some(id)) else {
             return;
         };
         let mut scope = self.model.owner(id);

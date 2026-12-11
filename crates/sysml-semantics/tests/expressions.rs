@@ -163,13 +163,13 @@ fn a_verification_case_says_what_it_verifies() {
         "v.sysml",
         "package P {\n\
          \tpart def Thing;\n\
-         \trequirement def R { subject t : Thing; }\n\
-         \trequirement def R2 { subject t : Thing; }\n\
+         \trequirement def Def { subject t : Thing; }\n\
+         \trequirement R : Def;\n\
          \tverification def V {\n\
          \t\tsubject t : Thing;\n\
          \t\tobjective {\n\
          \t\t\tverify R;\n\
-         \t\t\tverify R2;\n\
+         \t\t\tverify requirement R2 : Def;\n\
          \t\t}\n\
          \t}\n\
          }\n",

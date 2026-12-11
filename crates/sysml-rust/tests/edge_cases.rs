@@ -749,20 +749,22 @@ fn requirement_stubs_dedupe_and_survive_odd_satisfactions() {
          \t}\n\
          \tverification def CheckBounded {\n\
          \t\t@code { :>> writtenIn = \"rust\"; :>> path = \"crate::checks::bounded\"; }\n\
-         \t\tobjective { verify Bounded; }\n\
+         \t\tobjective { verify requirement : Bounded; }\n\
          \t}\n\
          \tverification def CheckUntested {\n\
-         \t\tobjective { verify Untested; }\n\
+         \t\tobjective { verify requirement : Untested; }\n\
          \t}\n\
          \trequirement : Latency;\n\
          \trequirement <'G.1'> vehicleSpecification {\n\
          \t\trequirement restated : Latency;\n\
          \t}\n\
-         \tsatisfy Latency by Probe;\n\
+         \tpart probe : Probe;\n\
+         \tpart rig : Rig;\n\
+         \tsatisfy requirement : Latency by probe;\n\
          \trequirement def Denied;\n\
-         \tnot satisfy Denied by Probe;\n\
-         \tsatisfy requirement covered : Coverage by Rig;\n\
-         \tsatisfy Untested;\n\
+         \tnot satisfy requirement : Denied by probe;\n\
+         \tsatisfy requirement covered : Coverage by rig;\n\
+         \tsatisfy requirement : Untested;\n\
          \tpackage Inner {\n\
          \t\trequirement def Latency;\n\
          \t}\n\
@@ -775,13 +777,13 @@ fn requirement_stubs_dedupe_and_survive_odd_satisfactions() {
     // one stub per requirement name, docs and satisfiers where they exist
     assert_eq!(rust.matches("fn latency()").count(), 1);
     assert!(rust.contains("/// under 100ms"));
-    assert!(rust.contains("/// Satisfied by `Probe`."));
-    // `not satisfy Denied by Probe;` says the opposite, so nothing
+    assert!(rust.contains("/// Satisfied by `probe`."));
+    // `not satisfy` says the opposite, so nothing
     // answers for `Denied` and its stub names no one
     assert!(rust.contains("fn denied() {}"), "{rust}");
     // the declaring form names its requirement by typing, not after the
     // keyword, and traces through all the same
-    assert!(rust.contains("/// Satisfied by `Rig`."));
+    assert!(rust.contains("/// Satisfied by `rig`."));
     // a requirement a verification case answers for runs it, and is
     // handed the numbers the requirement states about itself
     assert!(rust.contains("/// Verified by `CheckBounded`."));

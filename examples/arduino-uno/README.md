@@ -96,7 +96,7 @@ binds it to the Rust that runs it:
 verification def <'T.3'> VerifyPerceptiblePeriod {
     @code { :>> writtenIn = "rust"; :>> path = "crate::verification::perceptible_period"; }
     subject app : BlinkApp;
-    objective { verify PerceptiblePeriod; }
+    objective { verify requirement : PerceptiblePeriod; }
 }
 ```
 

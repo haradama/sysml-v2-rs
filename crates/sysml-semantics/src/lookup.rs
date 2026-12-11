@@ -155,6 +155,16 @@ impl Workspace {
     pub fn resolve_from(&mut self, elem: ElementId, segments: &[String]) -> Option<ElementId> {
         self.resolve_written(elem, segments, true, None)
     }
+    /// As `resolve_from`, of a name that stands where the grammar has a
+    /// feature: what is performed, connected or bound. `perform Brake;`
+    /// of a definition names nothing, as `part x :> Brake;` does.
+    pub(crate) fn resolve_feature(
+        &mut self,
+        elem: ElementId,
+        segments: &[String],
+    ) -> Option<ElementId> {
+        self.resolve_written(elem, segments, true, Some(ElementKind::Feature))
+    }
     /// As `resolve_from`, saying whether the declaration the name is
     /// written on may answer with itself.
     pub(crate) fn resolve_written(
