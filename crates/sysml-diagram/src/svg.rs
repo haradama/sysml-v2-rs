@@ -1302,15 +1302,10 @@ pub(crate) fn label_room(diagram: &Diagram, at: usize, style: &Style) -> f64 {
     if room > 0.0 {
         room += beside_room(style);
     }
-    // a marker -- the dot a flow starts at, the bar it splits on -- is
-    // named above itself rather than beside a border, centred, so half
-    // the name hangs off each side of it
+    // a marker -- the bar a flow splits on, the dot lines meet at -- is
+    // named to the right of itself, which is where the lines are not
     if !matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) && !node.name.is_empty() {
-        room = room.max(match node.shape {
-            Shape::ConnectionDot => named(&node.name) / 2.0 + across_of(style).abs(),
-            // or to the right of it, which is where the lines are not
-            _ => named(&node.name) + 0.5 * style.line_height,
-        });
+        room = room.max(named(&node.name) + 0.5 * style.line_height);
     }
     // and what a line between two nested parts that are not side by side
     // says is written across the middle of it, under the parts, which is
@@ -1386,25 +1381,17 @@ pub(crate) fn with_room_for_labels(
 }
 
 /// Where the name of a node drawn as a marker is written, and the way it
-/// grows: above the dot of an n-ary connection, and to the right of a bar,
-/// a diamond or a crossed circle. A flow runs down the page, into the top
-/// of one and out of the bottom, and a name set over a bar was written
-/// across both the bar and the arrow landing on it.
+/// grows: to the right of it. A flow runs down the page, into the top of
+/// one and out of the bottom, and a name set over a bar was written across
+/// both the bar and the arrow landing on it -- as one set over the dot of
+/// an n-ary connection was across the lines that meet there.
 fn marker_name(node: &Node, placed: &Placed, style: &Style) -> Option<((f64, f64), &'static str)> {
     if matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) || node.name.is_empty() {
         return None;
     }
-    let (cx, cy) = centre_of(placed);
-    Some(match node.shape {
-        Shape::ConnectionDot => (
-            beside_point((cx, cy), (0.0, -1.0), placed.height / 2.0, across_of(style)),
-            "middle",
-        ),
-        _ => (
-            (placed.x + placed.width + 0.3 * style.line_height, cy),
-            "start",
-        ),
-    })
+    let (_, cy) = centre_of(placed);
+    let beside = placed.x + placed.width + 0.3 * style.line_height;
+    Some(((beside, cy), "start"))
 }
 
 /// The glyph the standard gives a node that is not a box: the filled

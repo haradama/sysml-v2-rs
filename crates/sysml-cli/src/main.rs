@@ -2057,8 +2057,16 @@ fn redrawn(
     let file = ws.add_file(name, &written.sysml);
     ensure_library(&mut ws, bare)?;
     let stats = ws.resolve_reached(&[file]);
-    if !ws.file_parse(file).ok() || stats.unresolved > 0 {
+    if !ws.file_parse(file).ok() {
         return Ok(None);
+    }
+    if stats.unresolved > 0 {
+        eprintln!(
+            "warning: {} name(s) in this document resolve to nothing once it is written as \
+             SysML, so what they type or relate is missing from the drawing; \
+             `sysml import -o` writes it out for `sysml check` to say where",
+            stats.unresolved
+        );
     }
     for (kind, within) in &written.unwritten {
         eprintln!("note: a {kind} in {within} is not drawn: the notation has no way to say it");

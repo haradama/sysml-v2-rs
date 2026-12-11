@@ -877,9 +877,16 @@ fn join(
     edges.push(edge);
 }
 
-/// What an element is called where the drawing says it left it out.
+/// What an element is called where the drawing says it left it out:
+/// `A::m` for a feature, which no box of its own names.
 fn mentioned(model: &Model, element: ElementId) -> String {
-    called(model, element).map_or_else(|| keyword(model.kind(element)), spelled)
+    let name = called(model, element).map_or_else(|| keyword(model.kind(element)), spelled);
+    let owner = model.owner(element);
+    let owner = owner.filter(|&owner| model.kind(owner).is_a(ElementKind::Type));
+    match owner.and_then(|owner| called(model, owner)) {
+        Some(owner) => format!("{}::{name}", spelled(owner)),
+        None => name,
+    }
 }
 
 /// Collect every named definition owned (directly or transitively) by one of
@@ -4931,7 +4938,8 @@ fn multiplicity_of(model: &Model, usage: ElementId) -> Option<String> {
         Some(expression_text(model, *bound))
     };
     match (bound("bound"), bound("lowerBound"), bound("upperBound")) {
-        (Some(only), _, _) => Some(format!("[{only}]")),
+        // (a document lists its bounds, and says which is the upper one)
+        (Some(only), _, _) | (None, None, Some(only)) => Some(format!("[{only}]")),
         (None, Some(lower), Some(upper)) => Some(format!("[{lower}..{upper}]")),
         _ => None,
     }
