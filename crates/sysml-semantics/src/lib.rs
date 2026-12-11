@@ -2472,10 +2472,9 @@ mod tests {
         assert!(copy.named_globally("Late::Wheel").is_none());
     }
 
-    /// The end of a connector is made by resolution and named after, so
-    /// the index may have passed it over by then.
+    /// The name a connector's end gives itself is in the index.
     #[test]
-    fn an_end_named_after_it_is_made_is_found_by_its_name() {
+    fn an_end_is_found_by_the_name_it_gives_itself() {
         let mut ws = Workspace::new();
         ws.add_file(
             "m.sysml",
@@ -2492,10 +2491,5 @@ mod tests {
             assert_eq!(scanned.len(), 1, "{name}");
             assert_eq!(ws.declaring(name), scanned, "{name}");
         }
-        // named before the index is asked, and after it has gone past
-        let made = ws.model.create(ElementKind::Feature);
-        ws.declaring("late");
-        ws.name_element(made, "late".into());
-        assert_eq!(ws.declaring("late"), [made]);
     }
 }

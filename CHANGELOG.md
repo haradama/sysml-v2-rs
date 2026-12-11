@@ -10,6 +10,62 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### What sentences made from the grammar found
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`,
+`sysmlv2-interchange`, `sysmlv2-cli`, `sysmlv2-diagram`,
+`sysmlv2-rust`, `sysmlv2-lsp`
+
+Read and looked up:
+
+- Forms the grammar writes are no longer refused, among them
+  `bind a = e ::> b;`, `#M <x> = 1;`, `state def parallel { }` and
+  `end a #M connect ...`; and forms it does not write are reported, such
+  as what follows an alias's or an import's body, `[]`, and `send` in the
+  body of a part.
+- A definition named where a feature is referred to is reported, so
+  `check` refuses `verify` or `satisfy` of a bare definition; `verify
+  requirement : R;` verifies one.
+- `then b;` after a state is a transition; transitions, control nodes
+  and payloads keep what they declare; several `chains` clauses are one
+  chain; interface ends are ports.
+- The name after `connector` with no `from` is its first end's, in
+  `connector d ::> x to y;` too.
+- A unit in a guard, the name in `featuring f by T;`, and the bounds in
+  `multiplicity m [n];` are looked up.
+
+Written back from JSON:
+
+- Prefixes, short names, cross features and the order of a header are
+  kept, and a document without derived properties is read.
+- A relationship of which one side resolves to nothing is said not to be
+  written. It came back as a relationship of the other side to itself.
+
+Generated Rust and plans:
+
+- Inherited steps, parameters and formulas are generated; `assert not
+  constraint` is negated; guards are translated with their units; a state
+  machine starts where its entry goes; handed values are converted or
+  declined.
+- `rustgen` and `plan` say more of what they leave out.
+
+Diagrams:
+
+- `import --diagram` draws a document as `diagram` draws the file it
+  came from, and both say what they leave out.
+- `--internal` draws the lines between nested parts, and is some twenty
+  times faster with thousands of them; a sequence view follows
+  successions within participants.
+
+In an editor, an archive and an assistant:
+
+- Renaming and finding references reach every part of an alias's name;
+  an unsaved file no longer changes what is said of others; formatting
+  leaves the inside of a comment alone; excluded directories may have
+  spaces in their names.
+- A `.kpar` of JSON is said not to be read, and an assistant's `path`
+  beside `text` names the file.
+
 ### What a second reading against the standard found
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`,

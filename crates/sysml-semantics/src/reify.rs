@@ -407,32 +407,7 @@ impl Workspace {
         // -- `connect a to x ::> b;` -- is the builder's, made before
         // any of these, and stands among them where the text has it
         let mut written_at: Vec<TextSize> = Vec::new();
-        // `bind a = y ::> b;` names its second end `y`, and what that
-        // end relates is written after the name
-        let named = end_named_after_eq(node);
-        let mut named_at = None;
         for operand in end_operands(node, self.model.kind(id)) {
-            if named.as_ref() == Some(&operand) {
-                let name = operand_segments(&operand).pop();
-                for t in relationship_parts(node)
-                    .into_iter()
-                    .filter(|(part, _)| *part == SyntaxKind::REFERENCES)
-                    .flat_map(|(_, targets)| targets)
-                {
-                    match self.resolve_feature(id, &t.segments) {
-                        Some(target) => {
-                            stats.resolved += 1;
-                            self.record(id, file, t.range, t.name_range, &t.at, target);
-                            related.push(target);
-                            written_at.push(t.range.start());
-                            named_at = name.clone().map(|name| (t.range.start(), name));
-                            reached.push(Reached::Written(t.segments, t.chain, None));
-                        }
-                        None => self.record_miss(file, t.range, &t.segments, stats),
-                    }
-                }
-                continue;
-            }
             // an operand with no identifiers resolves to nothing, which the
             // `None` arm below reports like any other unresolved end
             let segments = operand_segments(&operand);
@@ -637,9 +612,6 @@ impl Workspace {
                     self.end_reaching(holder, vec![target], None, (false, counted.take()))
                 }
             };
-            if let Some((_, name)) = named_at.as_ref().filter(|(named, _)| *named == at) {
-                self.name_element(end, name.clone());
-            }
             ends.push((at, end));
         }
         // `ownedRelationship +=` once per end, in the order the ends are

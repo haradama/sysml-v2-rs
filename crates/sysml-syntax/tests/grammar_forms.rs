@@ -1463,9 +1463,9 @@ fn what_no_production_writes_is_reported() {
         says(text, Dialect::SysML, wanted);
     }
     for (text, wanted) in [
-        ("feature x inverse a;", "expected OF_KW"),
-        ("feature x featured a;", "expected BY_KW"),
-        ("class x disjoint a;", "expected FROM_KW"),
+        ("feature x inverse a;", "expected `of`"),
+        ("feature x featured a;", "expected `by`"),
+        ("class x disjoint a;", "expected `from`"),
         ("subset a;", "expected `subsets`"),
         ("subtype a;", "expected `specializes`"),
         ("redefinition a;", "expected `redefines`"),
@@ -1476,5 +1476,14 @@ fn what_no_production_writes_is_reported() {
         ("featuring a;", "expected `by`"),
     ] {
         says(text, Dialect::KerML, wanted);
+    }
+}
+
+/// A list goes on at a name that starts at the root.
+#[test]
+fn a_list_goes_on_at_the_root() {
+    for text in ["enum a :> A, $::B, $::C::D;", "part p : A, $::B;"] {
+        let parse = parse(text);
+        assert!(parse.ok(), "{text}: {:?}", parse.errors());
     }
 }

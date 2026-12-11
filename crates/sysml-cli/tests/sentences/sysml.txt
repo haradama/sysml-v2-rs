@@ -1,0 +1,600 @@
+# Foo occurrence def < x > specializes b { locale "s" /* note */ public language "s" /* note */ private import Foo ; }
+# Foo::'two words' # a dependency < 'two words' > from Foo::'two words' to Foo::'two words' ;
+# Foo::'two words' . b . a Bar = not if all Foo::'two words' ? all Foo else as Foo { }
+# Foo::'two words' concern ordered { }
+# Foo::'two words' def < 'two words' > ;
+# Foo::'two words' view def < 'two words' > { render a::b::c ; }
+# Foo::Bar . b # a dependency Foo::'two words' to b , Foo::'two words' { language "s" /* note */ }
+# Foo::Bar . b dependency a::b::c , Foo::'two words' to b , Foo::Bar , Foo::Bar , Foo::'two words' { }
+# a verification def Bar { constant snapshot accept b . Foo . Foo::Bar ; }
+# b . a constraint def < d > b { return ref use case a { private istype a::b::c .. + null } }
+# b part def { individual connection def ; }
+/* note */
+:>> a::b::c . a . a . Foo::'two words' crosses Foo::Bar . b ;
+< b > references b [ 0 .. "s" ] : ~ Foo::'two words' ;
+@ a::b::c ;
+abstract ;
+abstract attribute def ;
+abstract calc < e1 > y : Foo::Bar . Foo . a , ~ a::b::c :> a::b::c . a::b::c . Foo , Foo::Bar [ 1.0E3 .. a ] ;
+abstract concern def { }
+abstract constant individual timeslice case [ 42 .. 0.25 ] ;
+abstract individual constraint def { * > all a::b::c / - all Foo }
+abstract individual event occurrence { }
+abstract individual verification def { private all a::b::c @ Foo === "s" / "s" or as a::b::c and istype b }
+abstract item def x { }
+abstract metadata def x :> Foo::'two words' { end attribute 'two words' ; }
+abstract part def Foo ;
+abstract port def ;
+abstract snapshot requirement ;
+abstract timeslice # a::b::c # Foo::Bar # Foo::Bar . a analysis default as Foo::Bar ;
+abstract { }
+action def ;
+alias 'two words' for Foo::'two words' { metadata Foo::'two words' { } }
+alias < Bar > c for Foo::'two words' { @ Foo::Bar about Foo::'two words' { } }
+alias < Bar > for Foo::'two words' { doc 'two words' locale "s" /* note */ }
+alias < c > y for Foo { metadata Foo::'two words' about Foo::'two words' ; }
+alias < e1 > for Foo::'two words' { comment e1 about Foo::'two words' /* note */ @ Foo::'two words' . b . b . b about Foo::Bar , Foo ; }
+alias < y > for a { @ Foo::'two words' . b about Foo::'two words' { } /* note */ language "s" /* note */ }
+alias < y > for a { comment < e1 > about b /* note */ rep < y > language "s" /* note */ doc x /* note */ }
+alias d for Foo::'two words' { doc /* note */ doc 'two words' /* note */ }
+alias d for a { @ a about Foo::'two words' { } doc d /* note */ language "s" /* note */ }
+alias e1 for Foo::'two words' { comment d about a locale "s" /* note */ }
+alias for Foo::'two words' { @ d : Foo::'two words' { } }
+alias for Foo::'two words' { doc < Bar > 'two words' /* note */ }
+alias for a { comment locale "s" /* note */ doc d locale "s" /* note */ }
+alias for a::b::c { # Foo::'two words' @ a ; language "s" /* note */ locale "s" /* note */ }
+alias for b { doc < c > locale "s" /* note */ metadata Foo : a::b::c { } }
+alias for b { language "s" /* note */ # Foo::Bar # a metadata b about a , Foo::Bar , Foo ; rep language "s" /* note */ }
+analysis def c :> b { public actor < Foo > { } }
+assert not satisfy a . b . b [ a ] defined by ~ Foo::Bar , a::b::c , a defined by b :>> a::b::c . Foo::'two words' . a { }
+attribute def ;
+calc def { not b @@ Foo::'two words' }
+case def ;
+comment e1 locale "s" /* note */
+concern def ;
+connection def { }
+constant ;
+constant < a > defined by ~ Foo::'two words' defined by ~ Foo::'two words' , a::b::c , ~ Foo::Bar :>> a::b::c . a := all Foo::Bar { alias < b > for Foo ; }
+constant case e1 ;
+constant individual action : ~ a , ~ Foo::'two words' :>> b , a::b::c . b . a references Foo::Bar . a::b::c := 0 ;
+constant individual rendering y := ~ all Foo::Bar { alias 'two words' for a::b::c { } protected variant timeslice item ; private alias for b ; }
+constant individual snapshot calc ordered nonunique { }
+constant individual timeslice # Foo::'two words' allocation d => b => a . Foo::'two words' . Foo::Bar :> Foo::'two words' , Foo , Foo ;
+constant ref := null .. ( ) { }
+constant ref individual message Foo to Foo . Foo::'two words' . a . Foo::'two words' { }
+constant ref port y [ false ] redefines a::b::c , a , Foo , Foo ;
+constant ref view 'two words' ;
+constant timeslice assert constraint Foo :>> Foo ;
+constant { private abstract individual viewpoint def { } public variant timeslice < a > nonunique crosses a::b::c { } }
+constraint def { private first b ; }
+d { }
+dependency < 'two words' > from a to a::b::c { }
+dependency from Foo::'two words' , Foo::Bar to b , Foo::'two words' { language "s" /* note */ }
+derived # b [ Foo ] references Foo::Bar := Foo::'two words' meta b and as Foo::'two words' ;
+derived ;
+derived = all Foo::'two words' + 1 or Foo <= + "s" or hastype Foo::'two words' ;
+derived abstract bind d ::> Foo::Bar . a = a ;
+derived abstract constant : ~ Foo :> a , Foo::'two words' nonunique := all a { }
+derived abstract constant individual # a # a::b::c state 'two words' = { } ;
+derived abstract constant individual # b # Foo::Bar use case < e1 > ::> Foo => b crosses Foo::Bar ;
+derived abstract constant ref # a < d > = all b { end derived < Bar > ref e1 { } private import all a ; }
+derived abstract ref individual snapshot assert constraint d nonunique ordered ;
+derived abstract timeslice analysis < y > default := + istype Foo::'two words' - if Foo::Bar meta b ? 0.25 else a::b::c . metadata ;
+derived action = - Foo meta a ;
+derived attribute ordered ;
+derived constant # b event occurrence ;
+derived constant ref attribute b [ b ] = "s" % as Foo ^ ~ all a < if as a ? Foo::'two words' meta a else { } ;
+derived constant timeslice occurrence a ;
+derived constant view default = + b meta a { }
+derived individual include use case ;
+derived individual requirement ordered { private actor # Foo < a > ; }
+derived item :>> Foo::'two words' . a::b::c crosses a . a . Foo :>> a::b::c [ a::b::c .. Foo::'two words' ] nonunique ;
+derived ref requirement y := if all Foo::'two words' ? * else as Foo::'two words' ;
+derived ref verification d ;
+derived use case default := a::b::c implies hastype a ;
+derived variation => b [ "s" ] :> a::b::c , b . Foo::'two words' . a::b::c , Foo::Bar default := null { }
+derived variation ref # a::b::c # a::b::c item = new Foo::Bar ( ) . a ;
+derived variation ref { public out variation ref snapshot state ; public variant out variation constant ref item < a > a { } }
+derived variation snapshot allocation { }
+derived verification < y > { Foo ( ) }
+derived y = if a::b::c @@ Foo ? as Foo::'two words' else as Foo::'two words' { }
+derived { }
+doc locale "s" /* note */
+end # Foo::'two words' attribute = - 42 { private alias < Foo > Bar for Foo::'two words' { } }
+end # Foo::'two words' bind Foo . Foo::'two words' . Foo = c references Foo . Foo . Foo::Bar ;
+end abstract d [ a ] bind a ::> Foo::'two words' . a = b { }
+end attribute ;
+end attribute = @ a::b::c ?? ( ) ;
+end binding < 'two words' > nonunique ordered bind a = Foo::'two words' { }
+end enum := if not all Foo::Bar implies all Foo::Bar ? @ Foo::'two words' else @ Foo::Bar and as Foo::'two words' ;
+end enum [ Foo::Bar ] ordered = if all a::b::c ? null + null else null > ( ) ;
+end enum nonunique { }
+end first b then a ;
+end in derived # Foo::'two words' . b x = a::b::c @@ Foo::'two words' { }
+end in derived abstract => Foo::Bar . b [ Foo::'two words' .. false ] nonunique enum { }
+end out ref 'two words' [ * ] crosses b . b ref ;
+end ref :> b redefines a , Foo::Bar , b :>> a , Foo , Foo::Bar => b ;
+end ref < Bar > # Foo # Foo::'two words' enum b = if hastype Foo::Bar ? hastype Foo::Bar else * ;
+end ref < y > nonunique ordered = + * ;
+end ref = b . metadata and null < not a . metadata * @ Foo { protected import all Foo::'two words' :: ** ; }
+end ref default if Foo::Bar @@ a::b::c ? hastype Foo::'two words' else a meta Foo::'two words' { }
+enum def { public enum a nonunique subsets Foo::'two words' subsets Foo::'two words' :> a::b::c ; }
+exhibit a ;
+filter "s" . Foo::'two words' . a::b::c . Foo::Bar . Foo xor a::b::c @@ Foo::'two words' ;
+filter "s" . a [ Foo::'two words' @@ a ] . b . b . Foo::'two words' . Foo::'two words' . { } ;
+filter "s" | ( ) ;
+filter ( ) . Foo::'two words' . a::b::c . Foo::Bar [ @ Foo or as a , + a . metadata ] . Foo::'two words' ;
+filter ( ) . Foo::'two words' . b . a . Foo::'two words' . a . a::b::c | all Foo ;
+filter ( ) . Foo::'two words' . b or Foo @@ Foo::'two words' ?? as Foo::Bar and b @@ b ?? * . Foo . Foo::'two words' ;
+filter ( as b , as a , ) . b . Foo::'two words' . Foo::Bar . b === Foo::Bar meta Foo::'two words' ;
+filter ( istype Foo::Bar , istype a , ) . Foo::'two words' . Foo::Bar . b . Foo::Bar . Foo::'two words' . Foo ;
+filter ( not if b @@ b ? as Foo else @ a , null <= null <= b @@ a , 1 .? { } , all a , "s" , ( ) ) ;
+filter * . a .? { } implies ( ) < ( ) - all b ;
+filter + ( ) - ( ) implies @ Foo::'two words' or as Foo::'two words' ;
+filter + ( all Foo ?? null ) # ( a::b::c meta a , true or null , a::b::c @@ Foo::'two words' , ) ;
+filter + + ( ) and 1.0E3 ;
+filter + + if as b ? Foo::'two words' meta a::b::c else as Foo::'two words' ;
+filter + - all Foo ?? all Foo::'two words' and all a::b::c implies all Foo::'two words' ;
+filter + @ Foo::Bar ?? if null .? { } ? new a::b::c ( ) else as Foo::'two words' | a::b::c @@ Foo::'two words' ;
+filter + Foo::'two words' ( ) . a [ as a::b::c , * . b . a . Foo::'two words' ] xor - if ~ ( ) ? Foo::'two words' . metadata else all Foo::Bar ;
+filter + Foo::'two words' . metadata implies ( ) % + Foo::'two words' . metadata xor all Foo::Bar ;
+filter + all a::b::c == ( istype a , ) @ b ;
+filter + if @ Foo::'two words' ? all b else all Foo::'two words' ;
+filter + if Foo meta Foo::'two words' and all Foo hastype Foo::'two words' ? Foo::'two words' @@ Foo::'two words' .. @ Foo::'two words' else null . a . b ;
+filter + if Foo::Bar @@ Foo ? Foo::'two words' meta Foo else a::b::c @@ Foo::'two words' as a ;
+filter + if all Foo implies Foo::'two words' meta a ? if { } ? as Foo::'two words' else all a else all Foo::'two words' implies 42 ;
+filter + if if all Foo::'two words' ? not null else all Foo::'two words' ? null . Foo::Bar . a else b meta Foo::'two words' ;
+filter + new Foo::Bar ( ) . Foo::'two words' == + istype Foo::'two words' xor all a ;
+filter + true ;
+filter + { } | b @@ b ;
+filter - "s" .? { } ;
+filter - + not null | null ?? all a::b::c ;
+filter - + null .. ~ ( ) or + "s" % all a ;
+filter - + { } >= all Foo < all Foo::'two words' ?? Foo @@ Foo::'two words' ;
+filter - @ a::b::c xor @ a::b::c >= @ Foo::'two words' + "s" . Foo . Foo::Bar . Foo::'two words' and Foo::Bar meta Foo::'two words' ?? b . metadata ;
+filter - a::b::c . metadata [ a::b::c ] . Foo::'two words' . Foo xor as a * + b @@ a ;
+filter - all Foo::'two words' !== false === all Foo::Bar ;
+filter - all b or 42 as b ;
+filter - false ;
+filter - if if as a::b::c ? null else ( ) ?? ~ null ? null + null and Foo::'two words' else Foo::'two words' meta Foo ;
+filter 0 === all b and @ Foo::Bar and if all Foo::'two words' ? 1.5 else all a::b::c ?? a . a . Foo::'two words' . Foo ;
+filter 0 >= null ;
+filter 0.25 . b ;
+filter 0.25 ;
+filter 1 .? { } . Foo::Bar . Foo::'two words' . a implies Foo::'two words' @@ a::b::c ;
+filter 42 . Foo . { null } > if @ a::b::c and ( ) ? all a else not ( ) ;
+filter @ Foo::Bar .. hastype a % as a and - new a::b::c ( ) implies @ Foo ;
+filter @ a implies null xor ( ) ?? null / null ?? Foo::'two words' meta Foo::Bar ;
+filter @ b & b meta b or Foo::Bar . metadata implies null ?? not 1.0E3 . b & all b ;
+filter Foo @@ Foo::'two words' implies as a::b::c ?? a meta Foo::'two words' or istype Foo ;
+filter Foo @@ a::b::c hastype Foo::'two words' != istype a or ( ) implies a @@ Foo::'two words' ;
+filter Foo @@ a::b::c or true . { alias b for a { } } > - ( ) & null . a::b::c ;
+filter Foo::'two words' ( ) . Foo::'two words' and all a ;
+filter Foo::'two words' ( ) . b # ( b @@ b as a::b::c ) . b . Foo . Foo::'two words' ;
+filter Foo::'two words' . metadata . a::b::c . Foo . Foo::'two words' ;
+filter Foo::'two words' . metadata . b . Foo::'two words' . a . b ;
+filter Foo::'two words' . metadata as Foo::'two words' ;
+filter Foo::'two words' @@ a < + null !== null ;
+filter Foo::Bar @@ Foo::Bar as Foo::Bar xor if null ? ( ) else ( ) ** Foo::Bar . metadata & all b ;
+filter Foo::Bar meta a / all Foo::'two words' ?? as Foo as Foo::'two words' ;
+filter Foo::Bar meta b == as Foo @ Foo | if istype Foo::Bar ? istype a::b::c else hastype Foo::'two words' hastype Foo::'two words' ;
+filter a @@ b ?? a . metadata * new b ( ) . a . b ?? - hastype Foo ;
+filter a meta Foo::'two words' % + null % @ Foo or all Foo ;
+filter a meta b ?? if if 0.25 ? ( ) else ( ) ? not null else Foo meta Foo::Bar ^ 0.25 - all Foo::'two words' or ~ ( ) ;
+filter a::b::c . metadata . b != * ?? ( ) ;
+filter a::b::c @@ Foo::'two words' < "s" . Foo::'two words' . b . Foo::Bar + if a::b::c meta Foo ? all Foo else all Foo::Bar or not as Foo::'two words' ;
+filter a::b::c @@ a::b::c implies not + hastype a::b::c & b @@ Foo::'two words' < hastype Foo::Bar ;
+filter all Foo::'two words' ** "s" ;
+filter all Foo::'two words' > all Foo::'two words' ;
+filter all Foo::'two words' >= ( ) % null implies if Foo::'two words' @@ b ? @ Foo::'two words' else hastype Foo ;
+filter all Foo::'two words' and if all Foo::'two words' ? - Foo::Bar meta a else ~ not null ;
+filter all Foo::Bar ^ new b ( ) [ hastype Foo , ( ) ] ;
+filter all a !== - "s" < ( as b , as Foo , null ) implies all Foo | @ Foo::Bar >= hastype a ?? as a ;
+filter all a & not ~ all a ;
+filter all a::b::c and null < 1.0E3 implies null ;
+filter all a::b::c or 1 ?? ( ) !== if all b ? ( ) else null ;
+filter all b <= a::b::c ( ) ** b @@ Foo::'two words' | - all a::b::c as Foo::'two words' ;
+filter all b ?? new Foo::'two words' ( ) ?? all a - Foo::'two words' meta Foo::'two words' as Foo ;
+filter as Foo::'two words' and as a implies ( ) >= if istype a::b::c ? all a else all b or if "s" ? null else null ;
+filter as a as Foo > ~ as Foo > - "s" and all Foo ?? if all b ? not istype b else all Foo::'two words' === all a ;
+filter as a::b::c * @ Foo::Bar .. 0 . Foo::'two words' . a::b::c . Foo::'two words' ;
+filter as a::b::c | 0 ?? @ a::b::c or Foo::'two words' meta Foo::Bar ?? Foo::Bar . metadata istype a::b::c ;
+filter as b === 0 ;
+filter as b >= if - a @@ Foo::'two words' * b meta b ?? as a ? 0 . Foo::Bar . a else all b != not as a::b::c ;
+filter b @@ Foo::'two words' and "s" ^ not Foo meta Foo::'two words' ;
+filter false .? { } [ as b & as Foo::Bar , all b , 0.25 ] ;
+filter hastype Foo implies Foo::Bar . metadata and { } hastype b ;
+filter hastype a::b::c < all a + 1 > all b ;
+filter hastype a::b::c | all Foo::'two words' === istype Foo::Bar ^ as Foo::'two words' - hastype Foo::'two words' != all a::b::c ;
+filter if ( ( ) , ) . Foo::'two words' ? a @@ Foo::Bar ?? as Foo::'two words' else as a::b::c + as Foo or not ~ as Foo::'two words' ;
+filter if ( ) . Foo::'two words' ? all Foo::Bar else Foo::'two words' meta a ;
+filter if + 42 # ( all Foo::Bar , ) ? if as a & all Foo::'two words' ? Foo::Bar @@ a::b::c else istype b else 1 . Foo::Bar !== + hastype Foo::'two words' ;
+filter if + as a::b::c ? 0 # ( "s" ) else istype a .. Foo::Bar . metadata ;
+filter if - b @@ a ? a @@ b else all Foo::'two words' implies all Foo::'two words' ;
+filter if 0 / all Foo | all a::b::c >= all a::b::c ? all Foo::'two words' <= Foo::'two words' @@ Foo::'two words' else b @@ b ;
+filter if 1 * all Foo::'two words' ? Foo @@ Foo::'two words' else as Foo::Bar and + all a ;
+filter if @ Foo::'two words' ? - ( ) or Foo::Bar @@ Foo::'two words' else null . a . Foo . Foo::Bar . Foo::'two words' . Foo::'two words' . b . b ;
+filter if Foo . metadata ? ( ) else ( ) / if all Foo::Bar ? null else ( ) ** ~ all a ;
+filter if Foo meta b and "s" ? ~ as Foo else hastype b <= * ;
+filter if Foo::'two words' . b . Foo::'two words' . Foo::'two words' ? Foo::'two words' meta b else Foo::'two words' @@ a ;
+filter if Foo::'two words' @@ a ? @ Foo::Bar else all Foo::'two words' ;
+filter if Foo::'two words' meta a::b::c ? all Foo::'two words' else all Foo ;
+filter if Foo::Bar @@ a::b::c < if as Foo ? as a::b::c else as b ? - all Foo::'two words' implies not as Foo::'two words' else not as Foo::'two words' ;
+filter if Foo::Bar meta Foo::'two words' ? ~ all Foo::'two words' and as a::b::c else all a::b::c ?? Foo::'two words' ( ) . a . b . Foo::Bar ;
+filter if a @@ Foo::'two words' ? as Foo::'two words' and all a else if as Foo::'two words' ? 42 else * ;
+filter if a::b::c ( ) . Foo::Bar . Foo . Foo ? ~ as b > as a::b::c / istype a else as Foo | "s" != - all a::b::c ;
+filter if a::b::c meta Foo::'two words' ? "s" else all Foo or Foo::'two words' meta Foo ;
+filter if all Foo ? as Foo::'two words' ?? ( ) else Foo::'two words' @@ a as a ;
+filter if all Foo::'two words' ? ( ) else null < all Foo != as b <= Foo::Bar @@ Foo::'two words' - null . a . Foo::Bar . Foo . Foo::'two words' ;
+filter if all Foo::'two words' ? all Foo else as Foo::'two words' ;
+filter if all Foo::Bar - "s" ? b @@ Foo::'two words' else istype Foo::'two words' ;
+filter if all Foo::Bar ?? 0 ? all Foo::Bar !== all a::b::c else + all Foo ;
+filter if all a ?? Foo meta Foo ? istype a ** 1 & * !== all Foo::Bar else Foo::'two words' meta b ;
+filter if all a::b::c ? as Foo::'two words' or istype Foo::'two words' hastype a::b::c else all Foo::Bar implies istype Foo::Bar ;
+filter if all b ? if a @@ a implies all a ? "s" * hastype a::b::c else istype Foo::'two words' else new Foo::'two words' ( ) . Foo as Foo ;
+filter if as Foo ? * & all Foo::'two words' else all a * 0 ;
+filter if as Foo::Bar or istype a ^ + all Foo::Bar ? not as Foo::Bar xor 1 !== istype a::b::c else if b @@ b ? Foo::Bar ( ) else @ a::b::c @ a ;
+filter if as b ? a::b::c @@ a::b::c else - * or all Foo::'two words' .. @ a ?? Foo::'two words' . metadata ;
+filter if b @@ b / 42 . Foo::'two words' . Foo ? b @@ Foo::'two words' <= istype a else Foo::'two words' meta a::b::c as Foo ;
+filter if if * ? ( ) else null ? all a else ( ) !== ( ) === if all Foo::Bar ? null else ( ) == a . metadata . a . a::b::c ;
+filter if if all Foo::'two words' | Foo::Bar @@ a ? as a else a . a::b::c . b . Foo::'two words' ? not as Foo::'two words' else as a::b::c ;
+filter if if if hastype a::b::c ? "s" else as Foo ? a @@ Foo else "s" . a ? @ a::b::c else ~ 42 / ( ) -> Foo::Bar ( ) ;
+filter if istype Foo::'two words' implies all b ? null < all a else b meta Foo::'two words' ;
+filter if new Foo::'two words' ( ) and all a ?? as Foo xor as b as a::b::c ? if + ~ 1 ? Foo @@ Foo::Bar else all a else a @@ Foo::'two words' ;
+filter if not Foo::'two words' @@ a ?? 1 . b ? all Foo as Foo else if all a::b::c ? Foo::'two words' @@ Foo else Foo::'two words' meta b ;
+filter if not as Foo::'two words' & "s" ? Foo::'two words' . Foo else 1.5 . b . a . a . b ;
+filter if null != ( ) ? istype Foo::'two words' else all Foo::'two words' / b @@ Foo::Bar !== b @@ Foo::'two words' ;
+filter if null . Foo . Foo::'two words' . a::b::c ? Foo meta a else all Foo::'two words' < all a ;
+filter if { } . Foo::Bar [ all b ] ? ~ all a as a else if all Foo::Bar or ( ) ? ( ) ** ( ) else - null ;
+filter if ~ ( null ) .? { private return derived binding { } } ? all b else Foo::'two words' @@ Foo ;
+filter if ~ all Foo::'two words' .. all Foo ? if all Foo::'two words' ? all Foo::'two words' else @ a else 1.0E3 . Foo::Bar ;
+filter istype Foo xor Foo::'two words' . metadata * istype Foo::'two words' xor all a::b::c - "s" < Foo @@ Foo::'two words' ;
+filter new Foo ( ) . Foo::'two words' . Foo . Foo::Bar . Foo::'two words' ;
+filter new Foo::Bar ( ) + all b and * .? { } & + hastype Foo / b @@ Foo::'two words' ;
+filter new Foo::Bar ( ) . b # ( Foo::Bar meta Foo::Bar , Foo::'two words' @@ a::b::c , all Foo::'two words' ) . a::b::c . Foo::'two words' . b . a . a::b::c ;
+filter new b ( ) / { } or ~ "s" ?? all Foo::Bar ;
+filter not 42 | as a ;
+filter not a @@ Foo xor a::b::c meta Foo::Bar ?? as a == 0 and istype b ;
+filter not as b !== * ;
+filter not b @@ b + Foo::'two words' ( ) or all Foo::'two words' .. not Foo meta Foo and a @@ a + null as a ;
+filter not if ( ) ** ( ) ? new Foo ( ) else Foo meta Foo::'two words' implies if new Foo::'two words' ( ) ? as a else 0 ;
+filter not null . b . b . Foo::Bar . Foo::Bar . b . Foo::Bar === @ Foo <= as Foo::Bar or b meta Foo::Bar and true [ true ] or as Foo::Bar !== all Foo ;
+filter null ** null ;
+filter null . Foo::'two words' . b . b . Foo . Foo::Bar . Foo as Foo::'two words' ;
+filter null . Foo::'two words' ?? Foo::'two words' meta a::b::c ;
+filter null === null % - null == all a ;
+filter null [ null ] ;
+filter true ;
+filter { } * Foo::'two words' ( ) and - hastype Foo ;
+filter { } -> b . a::b::c . Foo::Bar . Foo::'two words' ( ) . Foo . Foo::Bar . Foo::'two words' . a ;
+filter { } .. all b and all b ?? a::b::c @@ a::b::c ;
+filter ~ - ~ all a::b::c ;
+filter ~ Foo @@ Foo >= ( ) & 1 implies Foo @@ b ;
+filter ~ Foo::'two words' . metadata # ( hastype a::b::c , ) === + a::b::c @@ a::b::c ** as a::b::c implies all b ;
+filter ~ all Foo / all Foo::'two words' & ~ all a ;
+filter ~ all a or "s" istype Foo::Bar ;
+filter ~ if b meta b ? ( ) else 1 & if all a ?? all Foo::'two words' ? @ Foo::'two words' else true * as Foo::Bar ;
+filter ~ not hastype Foo::'two words' and new a::b::c ( ) < + hastype Foo::'two words' istype a::b::c ;
+flow : b . Foo::Bar . Foo::Bar . Foo::Bar , Foo::'two words' of [ Foo::'two words' ] => a . b references Foo ;
+in # Foo::'two words' enum nonunique crosses Foo::'two words' { }
+in abstract constant individual timeslice # Foo::'two words' case { alias < c > for a { } public objective < e1 > { } objective { } ( ) }
+in abstract individual action { public import Foo::'two words' :: * ; first a { } }
+in b { }
+in constant event a::b::c . Foo::'two words' . Foo::'two words' . a::b::c [ b .. 0 ] = not all Foo::Bar ;
+in constant flow of Foo from a to Foo::Bar { }
+in constant ref individual item < c > [ false ] = 1 ;
+in derived enum e1 ::> a . Foo . a crosses a . a := 1 { abstract view def { } }
+in derived individual connection c default new b ( ) implies 1.5 connect Foo to a . a::b::c . Foo::'two words' ;
+in enum { }
+in flow Foo to Foo { }
+in individual timeslice event a . a::b::c . Foo::Bar = ( ) * null { }
+in occurrence := Foo::Bar . a::b::c . Foo::Bar ;
+in ref calc < x > ;
+in ref snapshot := hastype Foo::'two words' ;
+in rendering < Bar > := all b ;
+include b ;
+individual # Foo::'two words' def a :> Foo::'two words' ;
+individual # Foo::Bar include use case [ a .. false ] { actor default + hastype Foo { } objective d { } }
+individual # Foo::Bar interface ;
+individual # b case => Foo defined by ~ b , Foo::Bar . Foo::'two words' , ~ Foo := if all b ? Foo::Bar . metadata else all Foo::'two words' { }
+individual analysis def Bar { public istype a }
+individual def { enum def ; }
+individual flow def ;
+individual part def specializes Foo::'two words' { abstract # Foo::'two words' metadata def ; }
+individual state def < c > Bar { public entry action x ordered nonunique ; derived constant ref individual snapshot port < x > a nonunique { } exit ; }
+individual timeslice state < e1 > e1 parallel { exit ; alias < d > for Foo ; private do ; }
+inout # Foo { variant constant ref part 'two words' nonunique default := null | ( ) ; }
+inout Foo ordered { }
+inout abstract individual snapshot succession flow d := * [ all a::b::c ] of b . Foo::Bar . Foo [ true ] from a::b::c to a::b::c ;
+inout constant perform action x { public first a::b::c if Foo::'two words' meta Foo::Bar then a::b::c { } }
+inout constant ref [ Foo::'two words' ] defined by ~ a::b::c , a::b::c . Foo::'two words' , Foo::Bar = all a::b::c ;
+inout constant ref individual use case < y > d { public if if all a and ( ) ? all Foo else null != ( ) ? not ( ) or { } else ~ null or Foo @@ b }
+inout derived constant = ~ * implies ( ) and + ( ) !== null { }
+inout derived constant ref snapshot exhibit a::b::c { alias for Foo::Bar ; do ; protected exit ; }
+inout derived ref attribute [ * .. true ] ;
+inout individual snapshot # a exhibit state 'two words' ;
+inout ref enum ordered ;
+inout ref individual timeslice include use case nonunique ordered references b references Foo::'two words' :> Foo::Bar , a::b::c , Foo::'two words' { }
+interface def { abstract individual # a::b::c case def < c > { } public import all b ; private variant a . a::b::c { } }
+item { }
+language "s" /* note */
+locale "s" /* note */
+message ordered ;
+metadata def ;
+occurrence def ;
+out abstract event a ::> b . a . a::b::c . a::b::c ::> Foo::'two words' : ~ a , b crosses Foo::Bar : Foo::'two words' subsets a . a { }
+out action default := a::b::c @@ Foo::'two words' or * | { } { }
+out bind Foo::'two words' = b ;
+out constant ref individual calc default null { alias for Foo::Bar { } }
+out constant ref snapshot view d := b meta b !== istype a::b::c ;
+out constant ref snapshot x [ "s" ] default if + all a ? + all a else if all Foo::'two words' ? "s" else as Foo::'two words' ;
+out derived abstract # Foo::Bar # Foo::'two words' first a ::> b . Foo then Foo::'two words' ;
+out derived abstract Foo [ "s" .. false ] nonunique : Foo ;
+out derived abstract ref individual # Foo::Bar calc a := "s" { all a::b::c }
+out derived default 0 < ( ) { package { } }
+out derived item a ;
+out enum ;
+out individual # Foo # Foo::'two words' # Foo::Bar connect ( Foo ::> b , b ) { }
+out individual concern :>> Foo::'two words' . a :> Foo . Foo::'two words' . Foo::'two words' . Foo { }
+out ref binding < e1 > bind [ a::b::c .. a ] b = d references a { protected import all a :: * { metadata b { } } }
+out ref state := a ( ) . Foo::Bar .? { } { }
+out variation constant 'two words' [ true .. * ] references b . Foo::'two words' :>> a references a::b::c . Foo::'two words' ;
+package { filter null ; filter ( ) ; }
+part [ 1.5 ] => Foo::'two words' . Foo::Bar . Foo::'two words' references Foo::Bar = as a::b::c ;
+perform action 'two words' crosses Foo::'two words' => a::b::c . Foo::'two words' . Foo::'two words' . b defined by a . a ;
+port Bar ;
+private # a def { inout include use case d default := Foo @@ Foo ; }
+private /* note */
+private ::> Foo . Foo::Bar :> a defined by b ordered := b ( ) ;
+private abstract # Foo::Bar . b flow def d ;
+private case def ;
+private concern def ;
+private constant analysis e1 ;
+private constant individual timeslice flow { }
+private constant snapshot < Foo > [ * .. a ] := all b ;
+private dependency e1 from Foo::'two words' , Foo::Bar , b , Foo::Bar to Foo::Bar { comment 'two words' /* note */ doc x /* note */ }
+private derived abstract constant requirement [ a::b::c ] nonunique ordered default if as a ? Foo::'two words' meta a::b::c else new Foo ( ) ;
+private derived ref snapshot connection ;
+private derived view = null > null implies a::b::c ( ) and a::b::c @@ a { }
+private doc /* note */
+private e1 { }
+private end abstract < e1 > attribute nonunique redefines b ;
+private end ref ordered ::> Foo::'two words' . a . a::b::c . a redefines Foo::'two words' . b . b ;
+private end succession < b > first b then b { }
+private enum def { < 'two words' > y ordered nonunique ; }
+private filter "s" # ( all Foo::'two words' ) [ ~ b . metadata ] ?? "s" . a . Foo::Bar . a . a . b < istype a::b::c ;
+private filter ( ) . Foo::Bar . Foo::Bar ^ ( ) .. null implies if istype a::b::c ? @ Foo::'two words' else "s" <= all a ;
+private filter ( + all Foo::Bar & all a::b::c , a::b::c @@ a::b::c , null > ( ) , hastype a::b::c , 1 , ) ;
+private filter - if hastype a and all a::b::c ? all b else 42 istype a::b::c or 0 . Foo . b . Foo ;
+private filter 1.0E3 or null >= Foo::'two words' . metadata and null ;
+private filter Foo::'two words' @@ Foo::'two words' @ Foo::'two words' ;
+private filter Foo::'two words' @@ b implies - ( ) / null | + - ( ) ;
+private filter a::b::c meta a @ a or not not * - as a ;
+private filter all Foo / "s" >= "s" . a::b::c ;
+private filter b @@ Foo::'two words' ?? 1.0E3 ?? as b ^ "s" ;
+private filter false . a::b::c . b . Foo::'two words' . a . Foo::Bar . Foo::'two words' ;
+private filter if Foo::'two words' meta a::b::c ? true else all Foo::'two words' ;
+private filter if all a ? all a::b::c === b . metadata else all Foo ^ istype Foo::Bar and all b ;
+private filter if all a ?? not 42 == Foo::'two words' meta a ? ( all a , ) . Foo . Foo::'two words' else all a::b::c ;
+private filter if if all Foo::'two words' ? all Foo else all a::b::c istype a::b::c ? + 0.25 hastype Foo else if @ b ? null == null else null % ( ) ;
+private filter if null . Foo .? { alias < e1 > a for Foo::Bar { } } ? if istype a ? Foo . metadata else all a else new b ( ) != all Foo ;
+private filter not ( ) == ( ) | Foo::'two words' meta a as a::b::c + if all Foo::'two words' ? ~ a ( ) else as b as Foo::'two words' implies istype a ;
+private filter null - istype Foo::'two words' implies hastype Foo::'two words' ;
+private filter ~ + istype Foo::Bar implies false + all Foo::'two words' ?? as a ;
+private filter ~ Foo meta Foo === as Foo::'two words' and istype Foo::'two words' ^ all a::b::c * all Foo::'two words' ;
+private filter ~ ~ as a::b::c > 1 * all a or Foo @@ b implies as Foo::'two words' != all a ;
+private import Foo :: * :: ** [ not ( ) . a ] [ + * != istype Foo::'two words' ] [ "s" . b . a . Foo::'two words' or Foo::'two words' @@ Foo::Bar ] { }
+private import Foo::'two words' :: * [ if Foo @@ Foo ? a @@ a::b::c else { } . Foo::'two words' and all a & 42 ] [ all Foo ] ;
+private import Foo::'two words' [ + as Foo::'two words' or @ a::b::c ] [ a::b::c meta a ] ;
+private import Foo::Bar :: * [ * ^ null ] [ ~ ( ) % null ] [ all b >= all Foo ^ Foo::Bar @@ a implies as a ] ;
+private import Foo::Bar :: ** { language "s" /* note */ @ < y > c typed by Foo::'two words' about Foo { } comment /* note */ }
+private import Foo::Bar [ istype Foo ] [ ~ 1 ] ;
+private import a::b::c :: ** [ all Foo::'two words' and 0 and ( ) -> Foo::'two words' . Foo b ] { }
+private import all Foo [ Foo::'two words' meta Foo ] [ istype a::b::c ?? Foo @@ Foo::'two words' ] ;
+private import all Foo::'two words' :: * [ ~ b meta a and all Foo::Bar % Foo::'two words' ( ) ] { }
+private import all Foo::'two words' :: ** [ + ( ) ] [ Foo::'two words' @@ a::b::c ] ;
+private import all Foo::'two words' [ if all Foo ? if hastype Foo ? ( ) else null ^ all Foo::'two words' & all Foo::'two words' else ~ hastype a or @ b ] { }
+private import all Foo::'two words' [ not ( ) ] [ as Foo::Bar ] [ + a ( ) > new a ( ) . a ] ;
+private import all Foo::Bar :: ** [ ~ @ Foo::'two words' ] [ ~ Foo::Bar ] [ hastype Foo::'two words' >= Foo::Bar ( ) ] { }
+private import all Foo::Bar [ Foo @@ a ] [ + as Foo::'two words' ?? null ?? Foo meta Foo::'two words' ] { }
+private import all a [ all Foo::'two words' % @ a::b::c or Foo::'two words' meta b ] [ Foo::'two words' @@ Foo ] ;
+private import b :: * [ if - ( ) != ( ) ? Foo::'two words' & a meta Foo::'two words' else all Foo::Bar == { } ] [ all Foo::Bar ] { }
+private import b [ Foo::'two words' @@ a <= b @@ a and Foo::'two words' meta Foo implies Foo::'two words' . metadata ] { /* note */ }
+private import b [ new Foo::Bar ( ) ^ Foo @@ a >= @ Foo::'two words' implies as Foo::'two words' <= not if all b ? "s" else as Foo ] ;
+private in abstract ref individual # Foo::'two words' # Foo::Bar . b . b # Foo::'two words' message Foo::'two words' . a::b::c to b ;
+private in constant default istype a ;
+private in derived individual timeslice rendering { package { } variant in # Foo::'two words' . a port { } }
+private in ref timeslice use case := ( ) -> a { } . a::b::c ;
+private in timeslice state = true . b . Foo::'two words' . b ;
+private individual occurrence < 'two words' > d ordered { }
+private inout constant individual port ;
+private inout derived first d references b then a ;
+private inout derived part { }
+private out # a::b::c requirement < c > a := as Foo::Bar % istype Foo::'two words' / all a hastype Foo::Bar ;
+private out < d > { }
+private out constant enum default Foo::'two words' . a . Foo . a . Foo::Bar . Foo::'two words' . Foo . Foo::'two words' ;
+private out derived variation constant ref snapshot message < 'two words' > ordered :> Foo::'two words' . a::b::c ::> Foo::'two words' ;
+private out viewpoint < c > { }
+private package { }
+private part def ;
+private port def x ;
+private ref action b ;
+private ref snapshot rendering < c > ordered ;
+private ref timeslice # Foo assert Foo::Bar { }
+private rendering def ;
+private timeslice # a action < 'two words' > ;
+private use case def { if a meta b ? null . Foo . a::b::c else - ( ) }
+private variation individual case def < b > a { hastype Foo::'two words' }
+private view def ;
+private viewpoint def ;
+protected # Foo # Foo::'two words' connection def < 'two words' > :> Foo::'two words' , b ;
+protected # Foo::'two words' # Foo::'two words' package < b > ;
+protected abstract constant calc = all Foo::Bar { a @@ Foo::'two words' }
+protected abstract constant ref { alias x for Foo::'two words' { } alias for Foo::'two words' { } alias 'two words' for a::b::c { } }
+protected alias for b { rep d language "s" /* note */ /* note */ language "s" /* note */ }
+protected analysis ;
+protected calc def ;
+protected constant ref # Foo::Bar view { expose a :: ** ; }
+protected constant ref viewpoint ;
+protected derived # a c default ( ) xor null - ( ( ) , ) { }
+protected derived abstract interface < e1 > ;
+protected derived analysis { objective e1 ; objective { } }
+protected derived constraint < a > { }
+protected derived timeslice port d ;
+protected end # b . a . a enum = istype Foo::'two words' { }
+protected end ref e1 default = + + as Foo::'two words' or - istype b ;
+protected enum def ;
+protected filter "s" ** @ Foo or as a::b::c ;
+protected filter - if all Foo > ( ) and new Foo::'two words' ( ) ? @ Foo::Bar else Foo::Bar ( ) . Foo::'two words' ;
+protected filter 0.25 # ( 1.0E3 , 0 ) as Foo::'two words' ;
+protected filter a . metadata ** all Foo::'two words' and all a and if ( ) @ Foo::'two words' ? Foo::Bar else a @@ Foo ;
+protected filter a meta Foo or Foo::'two words' @@ a == ~ ( ) istype b * not - Foo::'two words' @@ b hastype Foo::'two words' ;
+protected filter all Foo & ( ) <= ( ) ;
+protected filter all Foo::'two words' * Foo::'two words' meta a and if - hastype a::b::c ? ( ) - ( ) else all Foo::'two words' ;
+protected filter all Foo::'two words' / Foo::'two words' . metadata . Foo::'two words' . Foo . a::b::c . a::b::c . Foo . Foo::Bar ;
+protected filter all b / if as Foo and as Foo::'two words' ? + all Foo else - as Foo::'two words' ;
+protected filter as a implies all Foo::'two words' implies b meta Foo::'two words' ;
+protected filter if + Foo::'two words' @@ Foo::Bar ? b @@ a else - if null . Foo::'two words' ? as b else Foo::Bar @@ Foo::'two words' ;
+protected filter if Foo::'two words' meta Foo ? all Foo::'two words' else all a::b::c ;
+protected filter if a::b::c meta Foo ? as a::b::c else false ^ hastype a::b::c as Foo::'two words' ;
+protected filter if all b ? all a else all Foo or hastype b - 1 ^ Foo::'two words' ( ) ^ all a::b::c and ~ * ;
+protected filter if as Foo::'two words' / false <= Foo . metadata ?? null ? as a::b::c else ( ) < ( ) and Foo::Bar meta Foo ;
+protected filter if as a / as a::b::c ? Foo::Bar @@ Foo::Bar else hastype Foo::'two words' and null and as Foo::Bar < as Foo::'two words' ^ as Foo::Bar ;
+protected filter if istype a::b::c hastype Foo::'two words' ? a::b::c meta a else Foo::'two words' @@ a ;
+protected filter istype Foo .. as Foo < { } . { alias for b ; } ;
+protected filter ~ all a implies { } === @ a ;
+protected filter ~ all b & a . metadata < as b implies ( ) or + null ;
+protected import Foo::'two words' :: ** { metadata Foo::'two words' ; metadata Foo::Bar about b { } language "s" /* note */ }
+protected import Foo::'two words' { comment < 'two words' > /* note */ comment < y > /* note */ }
+protected import Foo::'two words' { doc < Bar > x /* note */ /* note */ doc < e1 > 'two words' /* note */ }
+protected import Foo::Bar :: * [ - all Foo::'two words' implies null implies all Foo::'two words' ] { }
+protected import all Foo::'two words' :: * [ + all a ] [ b meta b and "s" ] [ if all Foo::'two words' ? as b else hastype Foo::'two words' ] ;
+protected import all Foo::'two words' :: ** [ all Foo::'two words' ] ;
+protected import all Foo::'two words' [ Foo . metadata ] [ hastype Foo::'two words' ] [ ~ all b ] ;
+protected import all a [ @ a::b::c > istype Foo::Bar ] [ ~ not null ] [ - not ( ) ] ;
+protected import all a [ a @@ b ?? { } == + hastype Foo::Bar ] [ if a meta Foo ? if istype a::b::c ? * else all Foo::Bar else Foo meta Foo::Bar + { } ] { }
+protected import all a [ not - as a::b::c ^ - as a and a . metadata implies not a @@ Foo::Bar ] ;
+protected import b [ Foo::'two words' @@ a::b::c ?? all Foo::'two words' ] [ all b ] ;
+protected import b [ ~ Foo::'two words' @@ b ] [ if not as Foo ? all Foo::Bar else { } # ( @ a , null , ) . a ] { }
+protected in constant ref timeslice action < Bar > = Foo::Bar . metadata { }
+protected individual # Foo case def { public subject < y > c ordered nonunique { } ( Foo::'two words' meta Foo::'two words' ) . Foo::'two words' . Foo }
+protected individual interface def < y > :> a::b::c , Foo::'two words' , Foo::'two words' , a::b::c ;
+protected individual timeslice include a::b::c { actor < c > y ; objective := null ; a::b::c meta Foo }
+protected inout derived concern < Foo > e1 ;
+protected item def ;
+protected out timeslice viewpoint c ;
+protected package ;
+protected port def y ;
+protected ref individual snapshot # a::b::c case c { subject x ; - as Foo::Bar < all a }
+protected ref individual snapshot perform b ::> Foo . a . b [ * ] = all Foo::Bar and not @ a::b::c ;
+protected requirement nonunique ;
+protected timeslice part Bar { }
+protected use case def c { variant abstract individual view { } null + ( ) }
+protected variation action def e1 { first b ; }
+protected variation snapshot verification ;
+public # Foo::'two words' # a . a dependency Foo::Bar , Foo::'two words' to a::b::c { }
+public # Foo::'two words' . a package 'two words' { private import a::b::c { language "s" /* note */ } }
+public # a::b::c dependency b from Foo::'two words' , Foo to Foo::'two words' { }
+public a ;
+public abstract individual # Foo requirement def d { frame Foo::'two words' ordered nonunique { } require Foo::Bar ; }
+public alias < Foo > Foo for Foo { doc d /* note */ comment about a::b::c /* note */ }
+public case def ;
+public constant < Bar > default all b + "s" { public import Foo :: * [ ( ) ] ; }
+public constant connection nonunique { }
+public constant viewpoint = all Foo { protected import all a::b::c :: * :: ** ; }
+public derived constant attribute { out snapshot # Foo::Bar succession flow Foo::'two words' to Foo::'two words' ; }
+public derived snapshot concern e1 [ 0 ] ;
+public derived variation attribute d [ "s" .. 42 ] ;
+public derived variation ref succession flow < Bar > : ~ Foo defined by ~ b default = Foo::'two words' . metadata or ( ) from b to b ;
+public end # Foo::Bar attribute < y > [ 1.5 .. 1.0E3 ] ;
+public end derived variation ref a bind b = Foo::Bar . Foo::Bar . a . b { in variation constant < d > ; end # b e1 ; }
+public filter "s" < @ a <= ( ) # ( null ) ;
+public filter + all Foo::'two words' istype a and if as Foo::'two words' ? null else null <= if as Foo ? null else null ;
+public filter + as Foo::'two words' & istype Foo::'two words' ;
+public filter + istype Foo::'two words' ?? a . Foo . Foo::'two words' ;
+public filter Foo . metadata . Foo -> Foo . a::b::c { * } . Foo::Bar . Foo::Bar ;
+public filter hastype Foo::'two words' | * ;
+public filter if - { } ? as b xor istype Foo::Bar else ~ all Foo::Bar or Foo::'two words' meta b ;
+public filter if Foo::'two words' meta Foo and a::b::c meta Foo::'two words' ? a::b::c meta Foo else not a::b::c @@ Foo implies b meta Foo::'two words' ;
+public filter if all Foo ? if ~ all Foo ? null * ( ) else istype Foo else all b % 1.5 != a::b::c @@ a ;
+public filter if all a + ~ istype a ? { } and 42 else Foo < Foo meta b ;
+public filter if all a >= as a::b::c ? - 42 else @ Foo::Bar as Foo::Bar implies ~ if all Foo::Bar ? ( ) else null ;
+public filter if not all Foo::'two words' ? ( ) . b . a::b::c else a @@ a::b::c > + * >= all Foo ;
+public filter not 0 == - * and - as Foo::Bar ;
+public filter ~ + istype Foo::Bar === { } xor all Foo ;
+public filter ~ ~ ( ) implies all Foo::'two words' and if if istype Foo::'two words' ? 1 else all b ? not all a::b::c else istype Foo - all Foo::Bar ;
+public import Foo :: * [ Foo::'two words' meta Foo::Bar ] [ { } .? { } . Foo ] { }
+public import Foo [ a::b::c meta Foo::'two words' != @ Foo::'two words' ] [ Foo::'two words' !== all Foo::Bar ] ;
+public import Foo::'two words' :: * :: ** [ ~ if + @ b ? - ( ) else as Foo ] { doc < b > /* note */ doc /* note */ }
+public import Foo::'two words' :: * [ Foo::Bar meta b ] [ a meta Foo::'two words' ] ;
+public import Foo::'two words' :: ** [ as Foo::'two words' ] ;
+public import Foo::'two words' [ + null . Foo::'two words' . Foo . Foo::Bar ] { }
+public import Foo::Bar :: * :: ** [ - ( ) ] { # Foo::'two words' # a @ c typed by Foo::'two words' . b ; doc locale "s" /* note */ }
+public import Foo::Bar [ not { } @ b ] [ + a::b::c . metadata # ( Foo::Bar . metadata ) implies @ a::b::c ] { }
+public import a::b::c :: ** [ not new Foo::'two words' ( ) ] [ Foo::Bar ( ) . Foo ] [ all Foo::'two words' as Foo::Bar ] ;
+public import all Foo :: ** [ all Foo::'two words' ] [ - Foo::'two words' @@ b or as a as a ] { }
+public import all Foo::'two words' [ all Foo::'two words' ] ;
+public import all Foo::'two words' [ istype Foo::'two words' ] { }
+public import b [ not "s" [ as Foo::'two words' ] # ( all Foo , all Foo::Bar , all Foo::'two words' ) ] ;
+public in attribute = - all Foo::'two words' & Foo::Bar @@ Foo::'two words' or 1 { protected variant variation timeslice # Foo::Bar view ; }
+public in variation exhibit a . a { }
+public individual timeslice connection < Foo > { }
+public individual viewpoint def c { verify Foo::Bar ; }
+public inout ;
+public inout constant ref occurrence ordered { }
+public inout enum < e1 > nonunique { }
+public inout ref individual snapshot part < d > => Foo ;
+public inout variation # a::b::c allocate a::b::c to a ;
+public interface def ;
+public item def ;
+public metadata def ;
+public package ;
+public ref individual < e1 > redefines Foo::'two words' . Foo subsets a . Foo::'two words' , b . a ;
+public rendering { }
+public rep Bar language "s" /* note */
+public standard library # a package Foo ;
+public variation enum ;
+public variation view def d :> Foo::Bar { }
+public verification def < b > specializes Foo { private as a::b::c }
+public viewpoint def ;
+ref # Foo::'two words' . b # Foo::Bar # Foo first Foo::'two words' then b { }
+ref < Bar > :>> a . Foo::'two words' defined by a . Foo::'two words' default := all a::b::c as a ;
+ref attribute := @ Foo::'two words' ;
+ref case a ;
+ref concern < c > Bar ;
+ref individual # Foo # Foo perform action [ "s" ] nonunique ;
+ref rendering ;
+ref timeslice verification nonunique ;
+ref timeslice view < b > Foo { }
+rendering def ;
+rep language "s" /* note */
+requirement def b specializes Foo::Bar , a { subject < e1 > ; }
+snapshot constraint x { + - as Foo::Bar }
+snapshot occurrence :> a::b::c subsets Foo ordered nonunique ;
+standard library package c { variation individual calc def ; }
+standard library package { public import b ; protected import Foo::'two words' :: ** ; individual rendering def { derived timeslice interface a ; } }
+state def a ;
+timeslice constraint nonunique := all Foo ;
+use case def ;
+variation # Foo::'two words' . a::b::c # Foo . Foo::'two words' include use case e1 [ a::b::c ] { }
+variation # Foo::'two words' def { enum def { } variant derived individual = null { public import all a::b::c :: * ; } }
+variation ;
+variation allocation < b > Bar ;
+variation calc def :> Foo::'two words' { 1.5 ^ all Foo::'two words' }
+variation case def ;
+variation concern ;
+variation connection default all Foo::Bar ;
+variation first [ true .. "s" ] Bar references b then [ false ] Foo::'two words' ;
+variation flow def { }
+variation individual # b concern def < a > 'two words' { frame concern Bar ; }
+variation individual requirement def d specializes b { public assume a::b::c ; frame a { } frame Foo::'two words' { } }
+variation individual verification { protected objective [ Foo ] { } protected actor Bar [ a ] { } actor < x > d = a::b::c ( ) { } new b ( ) % b @@ Foo::Bar }
+variation message redefines Foo::'two words' ::> b ;
+variation port def ;
+variation ref individual snapshot # Foo::Bar # a viewpoint { }
+variation state def ;
+variation verification def { subject { } }
+verification { actor ; }
+view def < Bar > { item def ; }
+viewpoint def ;
+x := istype Foo::Bar and null != null istype Foo::'two words' { public abstract ref attribute default all b and all b { } alias for a ; }

@@ -3001,7 +3001,10 @@ fn fill_ends(
             (*sources, *targets)
         });
     let mut related = fill_end(object, kind, sources, owner.into_iter().collect());
-    for end in fill_end(object, kind, targets, owned) {
+    // what it owns is the far end only where it is not the near one:
+    // `disjoint a.b from nowhere;` owns the chain it runs from
+    let owned = owned.into_iter().filter(|it| !related.contains(it));
+    for end in fill_end(object, kind, targets, owned.collect()) {
         if !related.contains(&end) {
             related.push(end);
         }

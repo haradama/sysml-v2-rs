@@ -1,0 +1,600 @@
+# Foo # Foo # a::b::c predicate b unions a::b::c , a . a . Foo unions a . a { private - @ Foo::Bar }
+# Foo classifier { }
+# Foo::'two words' . b interaction < x > unions a ;
+# Foo::'two words' class < c > specializes a::b::c { alias for Foo::'two words' ; }
+# Foo::'two words' class [ Foo ] ;
+# Foo::'two words' classifier < 'two words' > :> a::b::c , Foo::'two words' , Foo::Bar ;
+# Foo::'two words' metaclass < 'two words' > specializes Foo::'two words' differences Foo::'two words' ;
+# a # a::b::c dependency from b to a ;
+# a . b struct x [ 1.0E3 ] :> b ;
+# a class ~ Foo . Foo::Bar ;
+# a interaction ;
+# a type ~ Foo . Foo . a::b::c { }
+# a::b::c predicate differences Foo::'two words' , Foo . Foo::'two words' . Foo::'two words' . Foo::'two words' , a . Foo::Bar ;
+# b . a # Foo::'two words' function all x [ a ] unions a::b::c differences a intersects Foo::'two words' . a::b::c . Foo { }
+# b metadata Foo::'two words' { protected import b [ @ Foo::Bar * as Foo::Bar ] { } a = b meta b and Foo::Bar @@ Foo::'two words' ; }
+/* note */
+@ < a > typed by a ;
+abstract # Foo::'two words' assoc ~ a unions Foo::Bar . Foo::Bar differences a , Foo . a::b::c . Foo::'two words' . b ;
+abstract # Foo::'two words' behavior { }
+abstract # Foo::Bar metaclass ;
+abstract # b class all < d > [ true .. 1.5 ] specializes Foo::Bar ;
+abstract :> Foo::'two words' . Foo::'two words' . Foo [ Foo ] nonunique :>> b . Foo::'two words' , b . Foo::'two words' . a::b::c ;
+abstract assoc all [ a .. false ] conjugates Foo::Bar . b disjoint from Foo::'two words' , a . Foo::'two words' { }
+abstract assoc struct { private import a :: * :: ** ; }
+abstract bool Foo [ Foo::'two words' .. Foo::'two words' ] subsets Foo::Bar . b . Foo::Bar . b subsets Foo . Foo::Bar ;
+abstract class all < x > ~ Foo::'two words' . a . Foo::'two words' { }
+abstract class d specializes a::b::c ;
+abstract classifier < y > ;
+abstract composite bool ~ Foo::'two words' inverse of Foo::'two words' featured by Foo::'two words' , Foo { }
+abstract connector subsets Foo::Bar typed by b ( [ 1 .. b ] a , Foo::'two words' . Foo::Bar ) ;
+abstract const conjugates Foo { }
+abstract const feature default = b @@ a::b::c and @ Foo { }
+abstract datatype ;
+abstract flow : Foo . Foo::Bar , Foo . a : a nonunique default ~ "s" of Foo [ a ] ;
+abstract interaction { private alias < e1 > for Foo { } protected alias b for a::b::c { } }
+abstract inv all nonunique :> Foo::'two words' featured by b , b chains a . Foo::'two words' differences a . a . b , Foo::Bar . a . Foo ;
+abstract metaclass < a > [ "s" ] { member binding all ; protected import Foo :: * :: ** { } member in abstract const flow all ~ Foo . a of b ; }
+abstract metaclass d { }
+abstract ordered ;
+abstract portion < y > ;
+abstract portion const binding a featured by Foo::'two words' featured by a::b::c , Foo { protected import all Foo::'two words' { } }
+abstract step all ~ a ;
+abstract struct < 'two words' > disjoint from Foo::'two words' . Foo::'two words' unions Foo . a::b::c . Foo::'two words' . Foo , a ;
+abstract succession ;
+abstract var # Foo expr b [ Foo::'two words' ] typed by a . a inverse of b chains b inverse of Foo::'two words' { Foo . metadata }
+abstract var # b connector = istype Foo::'two words' and hastype Foo::Bar { }
+alias < 'two words' > e1 for a::b::c { locale "s" /* note */ conjugation x conjugate Foo::Bar conjugates a . b ; language "s" /* note */ }
+alias < 'two words' > for b { locale "s" /* note */ inout connector [ a::b::c ] Bar ::> Foo::Bar . a::b::c . Foo to [ true .. Foo::'two words' ] Foo ; }
+alias < Foo > Bar for Foo::'two words' { out step all ::> a chains a . b inverse of Foo::'two words' { } }
+alias < a > for Foo::'two words' { metadata < a > : a { public import a :: * :: ** ; } redefinition Foo::'two words' redefines Foo::'two words' { } }
+alias < b > b for b { conjugate a conjugates a ; redefinition Foo::'two words' :>> a::b::c { } }
+alias < b > c for b { step ordered nonunique ; }
+alias < c > for Foo::'two words' { end connector ; comment 'two words' /* note */ }
+alias < c > y for Foo::'two words' { portion bool all ~ a::b::c . a::b::c . a { protected alias 'two words' for Foo::Bar { doc < x > /* note */ } } }
+alias < d > for a { binding all { } }
+alias < d > for a { derived ~ Foo::Bar . Foo::Bar . b := ( all Foo::Bar ) % all Foo::Bar { member portion var [ 0 .. * ] references Foo::'two words' ; } }
+alias Bar for a { specialization subtype a::b::c :> a::b::c ; }
+alias Foo for Foo::'two words' { doc locale "s" /* note */ type < x > [ 42 ] :> a . Foo::'two words' ; }
+alias b for a { @ Foo::'two words' . a about Foo ; inverse Foo . b of b ; subtype b . a :> a { } }
+alias b for a::b::c { end expr nonunique :>> a::b::c . Foo redefines Foo , a::b::c . a::b::c , a featured by Foo::'two words' default = null xor ( ) ; }
+alias c for a::b::c { doc b /* note */ @ a::b::c . a about Foo::'two words' { protected import Foo::'two words' ; } }
+alias d for Foo { end binding ordered of a::b::c . b . a . b = Foo::'two words' { alias d for Foo::Bar { } } }
+alias d for Foo::Bar { end step Bar { } abstract function all 'two words' { } }
+alias d for Foo::Bar { out derived portion var binding Foo::'two words' = [ 0 ] d ::> Foo::'two words' ; }
+alias e1 for Foo::'two words' { multiplicity [ "s" .. Foo ] ; doc < d > 'two words' locale "s" /* note */ }
+alias for Foo { # Foo::'two words' @ b about Foo::'two words' , b { } }
+alias for Foo::'two words' { assoc struct ; locale "s" /* note */ doc /* note */ }
+alias for Foo::'two words' { comment 'two words' /* note */ }
+alias for Foo::'two words' { conjugation y conjugate Foo::Bar ~ Foo::'two words' { rep < Bar > language "s" /* note */ } }
+alias for Foo::'two words' { doc < a > 'two words' locale "s" /* note */ }
+alias for Foo::'two words' { in composite const binding all { } derived connector = ( ) . a::b::c or all b ; }
+alias for Foo::'two words' { rep < 'two words' > y language "s" /* note */ rep language "s" /* note */ }
+alias for Foo::Bar { classifier disjoint from b . a::b::c { } language "s" /* note */ }
+alias for Foo::Bar { predicate all { istype Foo } }
+alias for Foo::Bar { typing a typed by a::b::c { } comment < x > /* note */ disjoint a from b . a ; }
+alias for a { derived var binding all of c ::> a = a ; }
+alias for a { end step all < a > ; doc < c > e1 /* note */ end c { } }
+alias for a::b::c { comment b /* note */ standard library package Bar ; }
+alias for a::b::c { derived const bool all nonunique ordered { } inout < a > ; step nonunique { } }
+alias y for Foo::'two words' { out derived portion succession < a > 'two words' ; }
+assoc ;
+assoc struct b [ 0.25 .. 42 ] ;
+assoc struct disjoint from b { }
+assoc { }
+behavior a { }
+binding ;
+bool all < e1 > c disjoint from Foo::'two words' . b . Foo , Foo featured by Foo::'two words' , Foo = as Foo::'two words' { }
+class ;
+classifier < c > intersects Foo . a::b::c unions Foo::Bar , Foo::'two words' { public import a::b::c [ a @@ Foo::'two words' ] { } }
+classifier all [ 42 ] ~ a . b . a::b::c differences Foo . Foo::'two words' . Foo::Bar intersects Foo::'two words' ;
+comment d about Foo /* note */
+composite binding < x > ;
+composite expr ordered ;
+composite flow < d > ;
+composite inv all ~ Foo::'two words' { return const end inv true < 'two words' > d nonunique ; protected ( ) }
+composite succession flow typed by Foo::Bar . b default = if all a::b::c ? Foo::'two words' @@ a::b::c ?? * else a meta Foo::Bar ;
+conjugate Foo::Bar ~ b ;
+conjugation < e1 > conjugate Foo::'two words' ~ Foo::Bar ;
+connector ( d references Foo . b , a ) { }
+const end # Foo::'two words' bool conjugates a chains a::b::c featured by Foo::Bar , a := istype Foo::Bar ;
+const end # Foo::'two words' bool ~ Foo::'two words' ;
+const end # Foo::'two words' step all redefines a . Foo::'two words' , a::b::c :>> Foo::Bar . a . a { }
+const end # b expr conjugates Foo::'two words' . a::b::c intersects Foo::'two words' chains Foo::'two words' default b @@ a { private as Foo::'two words' }
+const end < d > { }
+const end [ a::b::c ] ;
+const end all 'two words' disjoint from a default := Foo::'two words' @@ b { protected member # a connector ~ Foo::Bar ; }
+const end connector :>> Foo nonunique typed by a::b::c . a . Foo::Bar . a ;
+const end connector Foo::'two words' to d references Foo::'two words' ;
+const end expr conjugates Foo::'two words' . b . a::b::c featured by Foo::'two words' chains Foo::Bar default hastype a::b::c ;
+const end flow nonunique crosses Foo::'two words' inverse of a::b::c default null of a { }
+const end inout all b flow ordered ;
+const end inv true nonunique ;
+const end succession [ Foo::'two words' ] ordered :>> Foo ;
+const end var conjugates Foo::'two words' . Foo::'two words' . a . Foo::'two words' # a::b::c # a::b::c succession { }
+const end ~ Foo::Bar inverse of b bool nonunique ordered := "s" { }
+datatype [ "s" ] ;
+datatype all < b > :> b intersects Foo::'two words' . Foo::Bar . Foo::Bar , a intersects Foo::'two words' . Foo . Foo::'two words' . Foo::'two words' ;
+datatype specializes Foo::'two words' intersects b . Foo::'two words' , Foo::'two words' , Foo::'two words' ;
+dependency Foo::'two words' to b ;
+derived # Foo::'two words' binding ~ Foo . Foo . Foo::'two words' intersects a::b::c inverse of b . Foo { }
+derived # Foo::'two words' inv Bar := null + null { }
+derived abstract composite bool d inverse of Foo::'two words' . b featured by b disjoint from Foo::'two words' . a { }
+derived abstract expr all < y > c { all Foo::Bar and 42 }
+derived abstract expr conjugates a . Foo::Bar . Foo::'two words' inverse of a::b::c . b featured by Foo::'two words' := - hastype Foo ;
+derived bool => b ;
+derived composite conjugates a::b::c . Foo::Bar . a disjoint from a::b::c := Foo::'two words' @@ a::b::c { public import Foo::'two words' :: * ; }
+derived const # Foo::'two words' flow all < a > inverse of b . Foo::'two words' chains Foo::Bar := ( ) hastype Foo::'two words' from Foo::Bar . Foo to Foo { }
+derived portion const step :> a , Foo::'two words' . Foo::Bar => b ;
+derived portion var feature < x > 'two words' { }
+derived var binding nonunique ;
+derived var bool all redefines Foo::Bar ::> Foo::'two words' crosses Foo ;
+disjoining disjoint a::b::c from a::b::c ;
+disjoint b from Foo::Bar ;
+doc a locale "s" /* note */
+doc d locale "s" /* note */
+end # Foo # Foo::'two words' succession all { public import all Foo::'two words' :: ** { } }
+end # Foo step < x > y ~ b inverse of b featured by b , a , Foo::'two words' , a default := 0.25 . Foo::Bar . a::b::c and all Foo { }
+end # Foo::'two words' binding ;
+end # Foo::'two words' inv all x := Foo::'two words' meta a { }
+end # Foo::'two words' succession all a ::> Foo::'two words' then b ;
+end # Foo::Bar expr ~ a . Foo chains Foo::'two words' { private return end inv all c ; return const end connector { } }
+end # a binding all of [ Foo::'two words' ] a ::> Foo::Bar = [ b ] d ::> Foo::Bar . Foo ;
+end # a succession flow < x > := @ a::b::c ?? null ^ all Foo::Bar ?? null from a::b::c to Foo::Bar { }
+end # b expr all conjugates Foo::Bar { not + null }
+end # b succession all references a::b::c ::> Foo::'two words' references Foo::'two words' first Foo then Foo::'two words' ;
+end abstract < d > # a::b::c # b # Foo::'two words' inv true d nonunique ordered chains Foo::Bar . b . a . a::b::c default ( ) { }
+end abstract composite nonunique # Foo # Foo # Foo bool ~ a { }
+end all < b > featured by b default := if as b / all a::b::c ? all Foo else b @@ a ;
+end all ~ Foo . Foo::'two words' = if - a meta Foo::'two words' ? - ( ) implies null | null else a @@ Foo::Bar ;
+end binding b ;
+end bool [ "s" .. true ] chains Foo::Bar ;
+end bool conjugates Foo := + ( ) != not ( ) / null ** ( ) or a::b::c @@ a { ( if a meta Foo::Bar ? hastype a else istype a::b::c , ) }
+end bool conjugates Foo::'two words' . a::b::c . a . a chains Foo::'two words' featured by a , b { }
+end bool references a . Foo::'two words' := all Foo::Bar { + all a::b::c and null as a::b::c }
+end const a [ * ] redefines Foo => a inv 'two words' { }
+end d conjugates a # Foo::Bar binding all a::b::c = b ;
+end derived composite ~ a::b::c # a # a::b::c connector all nonunique from Foo::Bar . b . Foo::'two words' . a::b::c to Foo::Bar ;
+end expr : Foo::'two words' => a . b inverse of Foo::Bar unions Foo::'two words' . Foo::Bar , Foo::'two words' . b ;
+end expr all :> Foo::'two words' chains a::b::c . Foo::Bar . Foo::'two words' default all Foo { }
+end expr all typed by a::b::c => Foo::'two words' crosses Foo::'two words' unions Foo::Bar default - hastype a::b::c { public hastype a as a }
+end flow ~ a::b::c featured by b { public abstract behavior ; end feature default := Foo @@ Foo::Bar { featuring Foo::'two words' by b ; } }
+end inout const < Bar > ordered flow nonunique chains Foo::'two words' of a { private import Foo :: * ; }
+end inv [ 1.0E3 ] ::> a::b::c { }
+end inv conjugates Foo::'two words' . Foo::Bar differences b . a::b::c , Foo::'two words' . b , Foo . a::b::c default all Foo::'two words' or ( ) ;
+end inv ~ Foo . a . a::b::c inverse of Foo::Bar . Foo::'two words' default = + - if all Foo ? ( ) else null ;
+end nonunique : a::b::c { }
+end ordered # Foo bool all conjugates Foo chains Foo::Bar . Foo::Bar . b . Foo::Bar chains Foo . a ;
+end out portion [ true .. * ] step Bar featured by a ;
+end step < d > inverse of a::b::c inverse of b . Foo . Foo::'two words' default := as b implies true ;
+end step => Foo redefines a ordered inverse of b . Foo::'two words' ;
+end succession d ordered nonunique ;
+end succession flow => b :> Foo::'two words' , Foo::'two words' , a => b :> Foo::Bar of Foo::Bar . Foo::Bar [ 0.25 ] from a::b::c to Foo::'two words' ;
+expr references b references Foo [ 1.5 ] chains a ;
+feature { out connector { } }
+featuring < e1 > of b by Foo { }
+featuring Foo::'two words' by Foo::'two words' { }
+featuring of a::b::c by b ;
+flow all nonunique { public alias for Foo::Bar { } alias b for a::b::c ; alias for Foo ; }
+function all < 'two words' > intersects a::b::c unions Foo . a { }
+in # Foo::'two words' # Foo step all 'two words' ~ Foo { }
+in # b expr < a > { all Foo::'two words' }
+in abstract expr < e1 > chains Foo ;
+in abstract portion succession flow conjugates Foo::'two words' chains Foo::'two words' featured by b of Foo::'two words' { }
+in binding { alias < x > for a ; member derived abstract binding all ; }
+in const inv true < a > default = * ;
+in derived abstract connector all :>> a::b::c . a::b::c ::> a [ Foo::Bar ] intersects Foo::'two words' intersects b { }
+in derived abstract feature default if all Foo::Bar ? 0 else 1 implies b meta b implies "s" === all Foo::'two words' implies new Foo ( ) { }
+in derived abstract portion # Foo::'two words' # a feature = "s" { private import all b :: * { /* note */ } }
+in derived expr ~ b = as a::b::c and all Foo::'two words' implies ( ) implies not if @ Foo ? null else null ;
+in derived feature all y ;
+in derived inv d intersects b , Foo::Bar , Foo::Bar , a default @ Foo { }
+in derived portion var flow a of < x > y [ * .. "s" ] typed by Foo::Bar := not null ;
+in feature all ordered ;
+in flow all Foo::Bar . b to a ;
+in portion ~ a { }
+in step all conjugates a::b::c . Foo . a::b::c { abstract predicate specializes Foo::Bar , Foo::'two words' ; public member derived binding { } }
+in succession flow a::b::c to a { }
+inout abstract composite inv < d > references b redefines a . Foo::'two words' . a::b::c . Foo::'two words' :> Foo::'two words' { all b }
+inout abstract inv crosses b chains a::b::c . a::b::c . Foo::Bar . Foo disjoint from a::b::c chains a . a { private null != null hastype Foo::Bar }
+inout composite succession < b > ordered ;
+inout derived abstract composite all ~ Foo::Bar unions Foo . Foo::'two words' inverse of a::b::c . Foo::'two words' differences a . b , Foo::Bar ;
+inout derived step all [ a ] inverse of Foo::Bar . Foo . b { }
+inout portion conjugates a { }
+inout step all => a { }
+inout var inv true conjugates Foo::Bar ;
+interaction [ 0.25 ] { }
+interaction a [ a .. true ] unions Foo::'two words' , a . a , b . Foo::Bar . Foo::'two words' , b intersects Foo::'two words' , a::b::c . Foo::Bar ;
+interaction c conjugates Foo { private derived abstract composite binding :> a::b::c . b nonunique ordered => a::b::c . Foo::Bar ; }
+interaction disjoint from Foo::Bar ;
+interaction intersects Foo::Bar , a { alias for Foo { } private import Foo::'two words' :: * ; }
+inv false ::> a::b::c [ 1.0E3 ] ;
+inv nonunique ;
+inverse Foo::'two words' of Foo::'two words' ;
+language "s" /* note */
+locale "s" /* note */
+metaclass < x > e1 disjoint from Foo::'two words' , Foo::'two words' unions Foo::'two words' . Foo , a differences a , Foo::'two words' , Foo::Bar . b . a ;
+metaclass a ~ Foo::'two words' . Foo differences a . Foo::'two words' , Foo ;
+metaclass all :> b { }
+metaclass all d :> b , a { }
+metaclass differences Foo::Bar . Foo ;
+metadata Foo::'two words' about Foo::'two words' { }
+multiplicity < b > [ true ] { multiplicity :> Foo::Bar ; }
+multiplicity y [ Foo ] ;
+namespace ;
+out connector ordered ;
+out derived flow Foo::'two words' to Foo::Bar { public alias for Foo::'two words' { } private import Foo::'two words' { } }
+out derived portion const bool all d default - ~ b @@ b ;
+out inv all y intersects b . Foo::'two words' intersects a , a , Foo::'two words' . a::b::c , Foo . a . b . b { }
+out portion # Foo::'two words' bool all references Foo::'two words' . a typed by a::b::c ;
+out portion bool all < b > x ;
+out portion var # b expr ordered references Foo::Bar . Foo::Bar . Foo::'two words' redefines a::b::c . b , a::b::c . Foo::'two words' , a::b::c . a crosses b ;
+out step all d [ Foo::Bar ] => Foo::'two words' . Foo . Foo::'two words' { }
+out succession flow [ false .. true ] differences Foo . Foo::Bar { protected doc < y > /* note */ protected import all a::b::c ; }
+out var succession ;
+package < d > { standard library # a package { } }
+package < y > { public filter as Foo::'two words' ; }
+portion binding all ;
+portion step all ~ a unions a::b::c default := all Foo::Bar { class < 'two words' > [ 0 .. "s" ] ; }
+portion var inv ordered : Foo::'two words' . b , Foo::'two words' . Foo . Foo , Foo::Bar . Foo::Bar . a::b::c ;
+predicate all a intersects a . Foo::Bar { return derived abstract composite const succession :> a [ false ] nonunique redefines a => Foo ; all b }
+predicate all specializes b { }
+predicate { }
+private # Foo::'two words' . a # b dependency Foo::'two words' to Foo , a ;
+private # Foo::'two words' dependency Foo , Foo::'two words' , Foo::Bar , b to a::b::c , Foo::Bar { }
+private # Foo::'two words' metadata typed by Foo about Foo , Foo::'two words' , Foo , Foo { }
+private # Foo::Bar metadata b { feature a { } public language "s" /* note */ a ; }
+private # a::b::c . b # Foo::'two words' . b dependency < Bar > Foo from Foo::'two words' to a::b::c , Foo::'two words' ;
+private /* note */
+private @ d typed by a::b::c ;
+private abstract expr d chains a::b::c default istype a { b . metadata }
+private abstract portion inv :>> a , Foo::Bar , a::b::c . a . a . Foo::'two words' { }
+private abstract var inv all < Foo > c { if a . metadata or ( ) ? as Foo else null . b and + ( ) ** null }
+private alias e1 for Foo::'two words' { metaclass [ * ] disjoint from Foo , Foo::Bar . a . Foo::'two words' , a::b::c ; }
+private alias for b { metadata a::b::c about a::b::c , b { } locale "s" /* note */ package ; }
+private assoc [ Foo::'two words' .. 0.25 ] conjugates Foo::Bar { }
+private behavior differences b intersects Foo::Bar disjoint from a ;
+private class all ;
+private comment /* note */
+private composite feature ;
+private conjugate b conjugates b . b ;
+private const # Foo bool :>> b . a::b::c ordered default all Foo::Bar ;
+private const end bool :> Foo::'two words' . a . Foo . a default Foo . a -> Foo::Bar . Foo::'two words' . Foo . Foo::Bar ( ) . a ;
+private derived # Foo step : b . Foo . a := { } [ all b ] { public import Foo { } }
+private derived abstract var # Foo::'two words' bool < Foo > e1 [ a ] chains Foo::'two words' . Foo ;
+private derived bool all < y > default := Foo::'two words' meta Foo::'two words' { }
+private derived bool ~ b chains Foo::'two words' . b = istype Foo::'two words' ;
+private derived composite connector a::b::c . b . a to [ Foo::Bar ] Foo ;
+private derived var < c > ;
+private doc /* note */
+private end # Foo::Bar # b . a # Foo::'two words' bool all < e1 > conjugates Foo::'two words' . Foo::Bar . Foo::'two words' . a::b::c default Foo meta a ;
+private end bool all conjugates Foo . Foo::'two words' chains a::b::c . b . Foo::'two words' { }
+private end bool ~ Foo::'two words' inverse of b { public return abstract composite bool all ~ a { null } public - null }
+private end inv false [ * ] featured by Foo::'two words' , Foo::Bar inverse of a inverse of Foo::Bar . Foo::'two words' . Foo::'two words' ;
+private end succession all first Foo references a::b::c then [ Foo .. * ] Foo { }
+private featuring a::b::c by Foo ;
+private function e1 { private as Foo::'two words' }
+private import Foo :: * :: ** [ ~ ( ) === ( ) == - null ] ;
+private import Foo :: * [ * . b . Foo::'two words' . a . Foo .? { protected istype b } ] { }
+private import Foo :: ** { const end connector { } doc /* note */ # Foo::'two words' @ < 'two words' > typed by Foo::'two words' ; }
+private import Foo::'two words' :: * :: ** { # b datatype all { } standard library package < x > y { } end redefines a : b , a::b::c [ 42 ] ; }
+private import Foo::'two words' :: * :: ** { bool ordered ; derived const inv b { } }
+private import Foo::'two words' :: * :: ** { dependency a::b::c , Foo to Foo , Foo , Foo::'two words' { } }
+private import Foo::'two words' :: * [ + all Foo::Bar < not ( ) * ( ) ] [ ( ( ) ) . Foo >= ~ null . Foo ] ;
+private import Foo::'two words' :: * [ a::b::c meta Foo::'two words' % all Foo ] ;
+private import Foo::'two words' :: * [ ~ - @ Foo::'two words' ] [ if istype b ? all Foo::Bar else null . b . a::b::c ] [ - all Foo::'two words' ] ;
+private import Foo::'two words' :: ** [ ( ) . { } & + all Foo::Bar ] [ new a ( ) . a != - as a ] ;
+private import Foo::'two words' :: ** [ Foo::'two words' ( ) . a::b::c . a::b::c . a . b . Foo::'two words' ] ;
+private import Foo::'two words' :: ** [ new Foo ( ) ?? @ Foo::'two words' or a::b::c meta Foo::Bar ] { }
+private import Foo::'two words' :: ** [ ~ null / ( ) hastype Foo ] ;
+private import Foo::'two words' [ Foo::'two words' ^ istype Foo::'two words' ] ;
+private import Foo::'two words' [ as a ] [ all Foo ] [ as Foo::'two words' ] [ ~ null ] [ as Foo ] [ all b ] [ as a or all a ] ;
+private import Foo::'two words' [ false # ( istype a , hastype a::b::c , ) ] [ ( ) . Foo . Foo or Foo meta Foo::Bar ] [ b meta a ] ;
+private import Foo::'two words' [ if b ? 1.5 else b . metadata ] [ hastype a::b::c ] ;
+private import Foo::'two words' [ if if all Foo::'two words' ? ( ) else ( ) ? all Foo::Bar else Foo::'two words' meta b ] ;
+private import Foo::'two words' [ if not all Foo ? + as Foo else all b and Foo::'two words' @@ a::b::c ] [ b meta a::b::c ] { }
+private import Foo::'two words' [ { } ] [ ( ) and null ] [ Foo::'two words' @@ a ] [ @ Foo::'two words' or ( ) ] { }
+private import Foo::'two words' { /* note */ const connector Foo::Bar to Foo::'two words' { end succession ~ a { } } }
+private import Foo::'two words' { comment about Foo::'two words' /* note */ language "s" /* note */ }
+private import Foo::'two words' { namespace 'two words' ; }
+private import Foo::'two words' { rep Bar language "s" /* note */ specialization subtype Foo::'two words' :> a::b::c ; }
+private import Foo::Bar :: * [ "s" [ istype b ] . b ] [ ( ) -> a::b::c . b . Foo { } [ { } , hastype Foo , null ] ] ;
+private import Foo::Bar :: * { rep language "s" /* note */ /* note */ derived const expr a { } }
+private import Foo::Bar [ if hastype a ? ( ) else "s" .. - { } ] [ Foo::'two words' . metadata . a::b::c . a ] ;
+private import a :: * [ if a::b::c meta Foo::'two words' ? all Foo::'two words' else a::b::c meta Foo::'two words' ] { }
+private import a :: * [ if all Foo::'two words' ? all b - 1 else as a::b::c hastype Foo::Bar ] [ ~ Foo & - b ( ) ] ;
+private import a :: ** { in var step < e1 > ; inout abstract composite const connector ; }
+private import a [ + if istype b ? as Foo::'two words' else { } implies Foo::'two words' | new Foo::Bar ( ) ] [ Foo::Bar @@ Foo::Bar ] ;
+private import a [ Foo::'two words' @@ b xor new a::b::c ( ) implies if as Foo::Bar ? null else null ] { }
+private import a::b::c [ not Foo::Bar @@ a == istype Foo::Bar or not 1 ?? istype a ] { comment < e1 > d /* note */ }
+private import a::b::c { inverse a of a { } /* note */ }
+private import all Foo :: * :: ** { behavior < Bar > ; }
+private import all Foo::'two words' :: * [ if null . Foo::'two words' . a::b::c ? Foo::Bar meta a::b::c else all Foo ] ;
+private import all Foo::'two words' :: * { comment < a > Bar /* note */ conjugate Foo::Bar ~ Foo::'two words' { } }
+private import all Foo::'two words' :: ** [ - if a::b::c @@ Foo::'two words' ? istype b else as Foo::'two words' implies "s" as Foo::Bar ] ;
+private import all Foo::'two words' [ + as Foo ?? a::b::c @@ Foo::'two words' and all a::b::c ] { }
+private import all Foo::'two words' [ - b meta Foo::'two words' ] [ if "s" != null ? all Foo::Bar else @ Foo::Bar ] [ "s" . Foo and a meta Foo ] ;
+private import all Foo::'two words' [ as Foo::'two words' ] [ - if a::b::c . Foo::Bar ? @ a::b::c else "s" >= hastype Foo::'two words' ] ;
+private import all Foo::'two words' [ if Foo @@ a ? + istype a or ( ) else all a::b::c ] { }
+private import all Foo::'two words' { derived abstract bool conjugates Foo::'two words' = ~ Foo @@ b or as Foo::Bar == ~ Foo::Bar or all Foo::Bar ; }
+private import all Foo::Bar :: * [ if Foo meta Foo::'two words' ? ~ ( ) else all Foo::'two words' ] ;
+private import all Foo::Bar :: ** { featuring d of a by b ; }
+private import all Foo::Bar [ { } . b [ not all b , null > null ] ] ;
+private import all Foo::Bar { abstract struct < Bar > specializes a ; datatype < d > [ 0 ] unions a::b::c , a::b::c , b , Foo::Bar { } }
+private import all a :: * :: ** { /* note */ # a::b::c # Foo::'two words' . a dependency Foo::Bar , Foo::'two words' to Foo::Bar , a , Foo::'two words' { } }
+private import all a :: ** [ not "s" . Foo::Bar . Foo . a::b::c ] [ all b ** all a implies as a ] { }
+private import all a::b::c :: * :: ** [ + ~ all a ] [ not Foo::'two words' meta b ] [ all Foo::'two words' implies { } ] { }
+private import all a::b::c :: * :: ** [ if istype Foo::'two words' ? null < ( ) else a::b::c ] [ + @ b and ( ) ] { }
+private import all a::b::c :: ** { in derived abstract portion connector d ; }
+private import all b :: * :: ** [ if as a ? ( ) else ( ) ] [ + as Foo::'two words' ] [ a @@ b ] [ ( ) <= ( ) ?? all a ] ;
+private import all b :: * { abstract # Foo::Bar function { } doc locale "s" /* note */ rep Bar language "s" /* note */ }
+private import all b :: ** [ @ a::b::c ] { locale "s" /* note */ const end connector default as a ; }
+private import all b [ if hastype b implies as Foo::'two words' ? all Foo::'two words' else istype Foo % hastype Foo as a::b::c ] ;
+private import b :: * [ Foo::'two words' @@ Foo == a @@ Foo::'two words' ] ;
+private import b [ ( ( ) ) [ new Foo ( ) , hastype Foo ] / - Foo::'two words' @@ b ] { }
+private import b [ - a . metadata -> Foo::'two words' . b ( ) -> Foo::Bar . a . Foo::Bar . Foo::Bar Foo::'two words' ] ;
+private import b [ Foo meta Foo::'two words' or a::b::c . Foo::'two words' . Foo::'two words' . Foo::Bar . Foo::'two words' ] ;
+private in # Foo::'two words' connector ~ a ;
+private in abstract portion succession conjugates a first [ Foo::'two words' ] a::b::c then a::b::c ;
+private inout derived abstract portion feature := + if @ a::b::c ? ( ) else null ;
+private inout derived var step [ a ] nonunique ordered featured by b = + Foo::'two words' meta a::b::c and hastype Foo::'two words' ;
+private inv ordered nonunique featured by Foo::'two words' , a ;
+private language "s" /* note */
+private locale "s" /* note */
+private metaclass Bar { }
+private metadata typed by a::b::c { Foo [ 1.0E3 .. false ] = as b { } }
+private multiplicity < d > [ 1 .. 0.25 ] ;
+private namespace { abstract interaction Foo [ false ] disjoint from a ; }
+private out binding ;
+private package < Foo > x { private import all Foo::'two words' ; filter if as b ? ( ) else null ; }
+private portion all nonunique ordered { locale "s" /* note */ }
+private rep language "s" /* note */
+private specialization < e1 > subtype a specializes Foo::'two words' { interaction all < Bar > ; }
+private struct all ~ a ;
+private subtype Foo::'two words' specializes Foo::'two words' { }
+private succession ;
+private type all < a > conjugates a::b::c . a :> Foo::'two words' conjugates b . Foo::'two words' . Foo::Bar ;
+private typing b typed by a ;
+private var binding ;
+protected # Foo::'two words' # Foo # b behavior specializes a disjoint from b differences a::b::c ;
+protected # Foo::'two words' namespace < Foo > { }
+protected # Foo::Bar # Foo::'two words' . a expr all conjugates a::b::c { public ~ all Foo::Bar ?? ( ) > if Foo . metadata ? null else ( ) }
+protected # a # b . b class c ;
+protected /* note */
+protected @ Foo ;
+protected abstract # a function ;
+protected abstract # b . b bool :> Foo::'two words' ordered nonunique inverse of a::b::c . Foo::Bar ;
+protected abstract all d { }
+protected abstract type < Foo > x conjugates Foo { }
+protected alias < c > for a { portion # b . a # Foo . b succession { } metadata b : a about Foo::'two words' , Foo::'two words' { redefines b ; } }
+protected alias < e1 > for a::b::c { locale "s" /* note */ typing a::b::c : b { assoc struct ; rep language "s" /* note */ } }
+protected alias < x > for Foo::'two words' { language "s" /* note */ end # a::b::c # Foo::'two words' inv true ordered nonunique { protected alias for a ; } }
+protected alias for Foo { end inv crosses a::b::c . b nonunique default all Foo::Bar { } @ Foo : b . b { } package ; }
+protected alias for Foo::Bar { inout derived composite var inv < c > x = if Foo @@ b ? all b else if ~ * ? Foo::Bar meta Foo::Bar else new a ( ) ; }
+protected alias for b { connector < 'two words' > c := a::b::c meta Foo ; # a datatype all < c > conjugates a ; }
+protected assoc d ;
+protected behavior all { }
+protected class ;
+protected classifier a { composite # b succession Bar ~ Foo { } }
+protected comment about Foo /* note */
+protected composite # Foo::'two words' # Foo # Foo::'two words' succession crosses b typed by Foo { }
+protected const end # Foo::'two words' # Foo::'two words' feature ;
+protected const end # Foo::'two words' inv a chains Foo::'two words' ;
+protected const end # Foo::Bar . a expr => Foo::'two words' nonunique featured by b { }
+protected datatype all ;
+protected derived portion expr all nonunique unions a::b::c ;
+protected end all ~ Foo::'two words' = Foo::'two words' . metadata . a::b::c . Foo::'two words' . Foo::'two words' ;
+protected end in [ true ] inv [ 42 .. Foo ] nonunique { }
+protected end inv false ~ Foo::Bar ;
+protected end succession flow subsets Foo::Bar , a of = all b ;
+protected function :> a::b::c { return const end connector ; }
+protected import Foo :: * :: ** [ + a . metadata .. all b and if ( ) < ( ) ? new Foo::Bar ( ) else new Foo::Bar ( ) ] { }
+protected import Foo :: ** [ + null - ( ) < ( ) implies ~ as b ] [ ( ) as Foo::'two words' / - null or hastype Foo ] ;
+protected import Foo [ 42 . Foo::'two words' . Foo ] [ if all a ? Foo . metadata else all Foo ] ;
+protected import Foo [ all a xor null !== hastype a::b::c @ a ] ;
+protected import Foo { derived # Foo::'two words' binding < 'two words' > chains Foo inverse of Foo::'two words' chains Foo::Bar ; comment /* note */ }
+protected import Foo::'two words' :: * :: ** [ Foo meta Foo::'two words' ] [ b meta a * new Foo::Bar ( ) ] [ all Foo::Bar * "s" ^ all Foo ] ;
+protected import Foo::'two words' :: * :: ** [ all Foo and Foo::'two words' ( ) ] ;
+protected import Foo::'two words' :: * [ b @@ Foo::'two words' ] ;
+protected import Foo::'two words' :: * [ b meta Foo::'two words' ] [ if all a ?? ( ) ? all a::b::c else null hastype Foo ] ;
+protected import Foo::'two words' :: * { conjugation d conjugate a::b::c . b ~ Foo . Foo { inout abstract succession 'two words' ; } }
+protected import Foo::'two words' :: ** [ all Foo::'two words' ] ;
+protected import Foo::'two words' :: ** [ all a ] [ not all b ] [ as Foo::'two words' ] [ ~ + all Foo::'two words' ] [ @ b ] [ ( ) .? { } . a . b ] ;
+protected import Foo::'two words' [ ( ) . Foo . Foo . Foo::'two words' . Foo ] [ a::b::c meta a ?? Foo::'two words' . metadata ] ;
+protected import Foo::'two words' [ ( ) . Foo . a . Foo::'two words' . a ] [ Foo::Bar @@ a ] ;
+protected import Foo::'two words' [ @ Foo::'two words' ] [ hastype a & "s" ] [ - ( ) .. null ] [ all Foo + new a::b::c ( ) >= if { } ? @ a else 0 ] { }
+protected import Foo::'two words' [ Foo @@ Foo::'two words' implies @ b ] { }
+protected import Foo::'two words' [ a::b::c meta b ] [ not as Foo implies all Foo implies all Foo > + all Foo::'two words' ] ;
+protected import Foo::'two words' { /* note */ # Foo::'two words' @ Foo::'two words' { } }
+protected import Foo::'two words' { @ Foo::'two words' { } language "s" /* note */ }
+protected import Foo::Bar :: * :: ** [ a::b::c @@ a ^ ( ) !== ( ) ] [ all a ] ;
+protected import Foo::Bar :: * [ all Foo::'two words' ] [ istype a::b::c and 42 . Foo::'two words' ] ;
+protected import Foo::Bar :: * [ all a::b::c implies 1 ] [ * == * and all Foo::Bar ] ;
+protected import Foo::Bar :: ** [ - not all a::b::c or all Foo::'two words' / "s" ] ;
+protected import Foo::Bar [ all Foo::'two words' ] [ { } ] [ @ Foo::'two words' ] { inv false < x > = all b { } }
+protected import Foo::Bar { metaclass all 'two words' ; doc < y > locale "s" /* note */ comment /* note */ }
+protected import a :: * [ if all Foo::'two words' ? new b ( ) else a ] { assoc all [ Foo::'two words' ] ; }
+protected import a :: * { composite var Bar [ "s" ] ordered nonunique disjoint from Foo::'two words' . b ; doc locale "s" /* note */ }
+protected import a [ ( ) == 1.0E3 as a and ( ) < null ?? as a ] [ ~ not - hastype Foo ] ;
+protected import a [ @ Foo === as b ] [ all Foo::Bar ?? { } ] [ - all Foo::Bar implies @ Foo ] [ - b meta b and istype b ] ;
+protected import a [ Foo meta Foo::'two words' ?? Foo . metadata ?? as a hastype Foo::'two words' ] [ Foo meta Foo::Bar ] { }
+protected import a { /* note */ function all disjoint from a::b::c ; }
+protected import a::b::c :: * [ if ( ) . Foo !== hastype a::b::c ? Foo::'two words' meta b / as Foo::'two words' else all b <= a::b::c @@ Foo::Bar ] ;
+protected import a::b::c :: ** [ if not as Foo::'two words' and as Foo::'two words' ? @ a::b::c ** Foo @@ b else if Foo::Bar ? ( ) else @ Foo ] ;
+protected import a::b::c [ { } == a::b::c meta b ] { }
+protected import a::b::c [ ~ all Foo ?? all a::b::c istype Foo::'two words' > + not istype a and b @@ b ] ;
+protected import all Foo :: * { var # Foo::'two words' step ~ Foo . Foo::'two words' ; }
+protected import all Foo::'two words' :: * :: ** [ ( ) ] [ Foo::'two words' @@ Foo::'two words' ] { }
+protected import all Foo::'two words' :: * [ Foo::'two words' meta Foo ?? as Foo::'two words' ] { }
+protected import all Foo::'two words' :: ** [ - all Foo::'two words' >= all a::b::c ] [ a::b::c @@ b ^ Foo @@ a ] ;
+protected import all Foo::'two words' { /* note */ metadata Foo::'two words' about a { } }
+protected import all Foo::'two words' { assoc struct all unions b , Foo::'two words' . b , Foo::Bar , Foo::'two words' ; }
+protected import all Foo::'two words' { doc < e1 > /* note */ doc /* note */ # Foo::Bar @ Foo::'two words' { alias < c > for Foo ; } }
+protected import all Foo::Bar :: * :: ** [ Foo meta a <= a @@ a ] [ if new Foo ( ) ? false else all a::b::c ] [ all b & istype a::b::c ] ;
+protected import all Foo::Bar :: ** [ * ] [ as a::b::c ] [ Foo::'two words' ( ) ] [ a::b::c . metadata . Foo::'two words' ] { }
+protected import all Foo::Bar { type conjugates a { } }
+protected import all a :: * [ all Foo::'two words' ] [ all Foo::'two words' ] [ Foo @@ b ] [ - ( ) ] ;
+protected import all a :: ** [ all Foo::'two words' ] [ ~ 1 ] [ Foo::'two words' meta Foo hastype Foo::Bar ] [ all Foo::'two words' and ( ) or a @@ b ] { }
+protected import all a [ hastype a ^ all Foo::'two words' != - as Foo::Bar implies ~ all Foo::'two words' ] { }
+protected import all a::b::c :: * { disjoining < b > disjoint Foo::'two words' from a ; }
+protected import all a::b::c [ null ] { derived expr ordered ; metadata : b { } }
+protected import all a::b::c { end bool < Bar > nonunique differences Foo::'two words' { protected alias < a > for Foo::'two words' { } } }
+protected import all b :: * :: ** [ - + all Foo::Bar ] [ hastype Foo::Bar and not ( ) .. ( ) !== null ] [ Foo::'two words' @@ b ] ;
+protected import all b :: * :: ** [ all b ?? all Foo::'two words' === new a::b::c ( ) # ( hastype Foo::Bar , as b ) ] { }
+protected import all b :: ** [ as Foo::Bar & all Foo ] [ not all Foo ] [ 1 | all Foo::Bar ] [ not new a::b::c ( ) ] ;
+protected import all b :: ** [ hastype Foo::Bar ] [ all Foo | all Foo ] [ as Foo::'two words' ] [ "s" > hastype a ] ;
+protected import all b { derived succession flow all b to b { # Foo::Bar # b # a::b::c assoc < Bar > unions a ; } }
+protected import b :: * :: ** [ ( ( ) , ) @ Foo ] [ - - ( ) ] [ as a ] [ a . metadata . { } * all a ] { }
+protected import b :: ** [ as Foo::'two words' ] [ if all Foo::'two words' ? as Foo else 42 ] { }
+protected import b [ Foo meta Foo or * . Foo::'two words' . a::b::c ] [ not as a::b::c ^ - a::b::c meta Foo::'two words' ] ;
+protected import b [ ~ Foo::'two words' @@ b ] [ if not as Foo ? all Foo::Bar else { } # ( @ a , null , ) . a ] { }
+protected import b { inverting x inverse a::b::c of a::b::c { } }
+protected in abstract composite bool all y featured by b { public if Foo::'two words' ( ) ? "s" else hastype b }
+protected inout abstract # a binding all < e1 > c [ true ] :> Foo::'two words' . a::b::c , b typed by Foo . Foo::'two words' { }
+protected inout inv all ordered nonunique ;
+protected inverting inverse Foo::'two words' . a of Foo::Bar { # Foo . b namespace Bar { } }
+protected language "s" /* note */
+protected locale "s" /* note */
+protected multiplicity [ b ] ;
+protected namespace c ;
+protected out abstract composite step ~ a::b::c { }
+protected out abstract var expr all ordered nonunique ;
+protected package ;
+protected portion flow Foo::'two words' to Foo::'two words' { public doc < Bar > locale "s" /* note */ }
+protected portion var inv c { public if all a::b::c ? Foo::'two words' @@ Foo and ( ) . Foo else Foo::'two words' @@ Foo::Bar }
+protected rep language "s" /* note */
+protected specialization Foo typing Foo::'two words' typed by Foo::Bar { }
+protected standard library package { protected filter all Foo::Bar | all a::b::c ^ all b ?? if b meta Foo::Bar ? "s" else all Foo::Bar ; }
+protected struct { }
+protected succession all => a nonunique ::> b . Foo::Bar . b :>> a::b::c . Foo::'two words' references b ;
+protected var connector ( Foo::'two words' . a::b::c , d ::> Foo::Bar . Foo . b ) ;
+public # Foo classifier < Foo > :> a , Foo::'two words' , b disjoint from Foo . Foo::Bar , Foo::'two words' . a . a ;
+public # a assoc Foo [ 0.25 .. 1.5 ] { }
+public /* note */
+public @ d : a::b::c . Foo::Bar ;
+public abstract # Foo::'two words' classifier [ "s" ] ;
+public alias < a > for Foo::'two words' { interaction all [ Foo .. Foo::Bar ] ; standard library # Foo::'two words' . b package ; }
+public alias a for a { doc /* note */ language "s" /* note */ in connector := ~ all Foo { private alias x for a ; } }
+public alias for Foo::Bar { function ~ a::b::c . a . b . a { } assoc [ b ] ~ b intersects Foo::'two words' { } doc /* note */ }
+public assoc a unions a::b::c , Foo ;
+public behavior d specializes a { }
+public binding all < y > { }
+public class { }
+public classifier all < a > ;
+public comment locale "s" /* note */
+public const end # a # Foo # Foo::'two words' flow all nonunique { private import all b :: * :: ** { } public subclassifier Foo specializes Foo ; }
+public const end in Foo binding conjugates Foo . b . Foo inverse of a::b::c . a . b featured by b featured by a::b::c { alias for b ; }
+public dependency Foo::Bar to Foo ;
+public derived const inv all d ~ Foo::'two words' chains Foo::'two words' featured by Foo unions Foo::'two words' ;
+public disjoint Foo::Bar from Foo { }
+public end feature conjugates Foo::Bar := if Foo meta Foo::'two words' ? as Foo else Foo::'two words' . metadata ;
+public end in abstract < Foo > ~ a # a step [ 0.25 ] featured by Foo::Bar := ( ) and ( ) ;
+public function < c > a { }
+public import Foo :: * :: ** [ all Foo::'two words' ] [ b ( ) . Foo::'two words' . { } ] [ all a ] { }
+public import Foo :: ** [ all Foo::'two words' ] [ Foo::'two words' ( ) !== all a or all Foo ] [ Foo meta Foo::Bar ] { }
+public import Foo [ all Foo * Foo::'two words' ( ) ] { specialization d redefinition Foo::'two words' redefines Foo::Bar { } }
+public import Foo [ ~ ( null ) . b . a ] ;
+public import Foo { rep < a > language "s" /* note */ abstract # b . b # Foo # Foo::'two words' predicate 'two words' specializes a::b::c , Foo , Foo::Bar ; }
+public import Foo::'two words' :: * [ ( ) - ( ) ] [ if a::b::c meta a::b::c ? as Foo::Bar else * ] { }
+public import Foo::'two words' :: * [ if ( ) . a::b::c . b . Foo::'two words' . Foo ? all Foo else Foo @@ Foo::Bar ] { }
+public import Foo::'two words' :: ** [ @ Foo::'two words' ] [ Foo::Bar . metadata . Foo::Bar . a::b::c . a . Foo::Bar . Foo::'two words' . b . b ] ;
+public import Foo::'two words' :: ** [ a @@ Foo::'two words' ?? if as Foo::'two words' ? null else ( ) + a::b::c @@ Foo ] [ b @@ Foo ] { }
+public import Foo::'two words' :: ** [ a::b::c / Foo::Bar @@ Foo and all Foo::'two words' ] ;
+public import Foo::'two words' :: ** [ if if as b / ( ) ? a else a::b::c @@ b ? b meta Foo else all Foo::'two words' implies hastype b ^ - all b ] { }
+public import Foo::'two words' :: ** { succession flow Foo default not all Foo::Bar and all Foo & * { } }
+public import Foo::'two words' [ ( - all Foo::'two words' , all Foo , Foo::Bar . metadata ) -> Foo::'two words' . a::b::c . a::b::c . a::b::c { } ] ;
+public import Foo::'two words' [ @ Foo::'two words' / as b >= istype Foo::'two words' ] [ all Foo::Bar ] { }
+public import Foo::'two words' [ all Foo::'two words' ] ;
+public import Foo::'two words' [ all a ] [ all a ] [ istype Foo::'two words' ] ;
+public import Foo::Bar :: * :: ** [ b meta b & a::b::c @@ a xor { } > b @@ Foo ] ;
+public import Foo::Bar :: * :: ** { dependency < d > from a::b::c to a { } rep language "s" /* note */ }
+public import Foo::Bar :: * [ Foo meta Foo ] [ as Foo::'two words' ] [ a::b::c @@ a ] [ + all Foo::'two words' ] { }
+public import Foo::Bar :: * [ all a implies - all Foo .. if Foo meta a::b::c and all a::b::c ? ~ all Foo::'two words' else all Foo ** hastype Foo::Bar ] { }
+public import Foo::Bar :: ** [ all a::b::c !== * as Foo::'two words' ] [ if Foo::'two words' @@ b ? all a else all a::b::c ] [ { } . b . Foo ] ;
+public import Foo::Bar [ all Foo::Bar ] [ ( all Foo::'two words' , as Foo::'two words' ) . Foo . Foo::'two words' . Foo . a::b::c ] ;
+public import Foo::Bar [ if * < hastype b ? all Foo::Bar else new Foo::'two words' ( ) ] ;
+public import Foo::Bar [ if all b ? a::b::c . metadata xor as Foo::Bar else Foo . metadata and ( ) ] [ a ( ) . b . a::b::c ] { }
+public import a :: * :: ** [ Foo::'two words' meta b > { } or if all a::b::c ? ( ) else null ] ;
+public import a :: * :: ** [ a::b::c meta a::b::c ] [ all b | if Foo . metadata ? ( ) else ( ) ] [ ~ ( ) & null and a::b::c ( ) ] ;
+public import a :: * [ + b meta Foo::'two words' - a @@ b ] [ - if hastype Foo::'two words' or null ? all b else not ( ) ] ;
+public import a :: * [ istype Foo::'two words' == all Foo::'two words' ] ;
+public import a :: * [ not null == null or all Foo ] [ Foo::'two words' meta a::b::c ] [ @ Foo::'two words' != as b ] ;
+public import a :: ** [ Foo::Bar @@ a::b::c > b @@ Foo::'two words' ] [ + - a . metadata as a ] [ all Foo::'two words' ] { }
+public import a :: ** { datatype c { } succession flow < b > { } }
+public import a [ all b ?? hastype b implies as a ] [ + ~ @ b ] { }
+public import a [ b ( ) . Foo::'two words' . b ] [ @ a::b::c ] [ Foo . metadata . Foo::'two words' . a::b::c ] [ a::b::c meta b ] ;
+public import a [ if not all Foo::'two words' ? a @@ a::b::c else a . metadata . b . a . Foo::'two words' ] ;
+public import a [ not Foo::'two words' meta b >= ~ istype Foo::Bar ?? all Foo::'two words' !== all b ] ;
+public import a { abstract composite connector all Foo::'two words' to x ::> Foo::'two words' ; }
+public import a::b::c :: * :: ** [ 1.0E3 ?? ( ) ] [ true >= b . metadata ] ;
+public import a::b::c :: * [ a @@ Foo::'two words' == all b ] [ 1.0E3 # ( all Foo ) ] { }
+public import a::b::c :: ** [ Foo::'two words' ( ) as Foo::'two words' implies all b .. @ Foo::'two words' ] { }
+public import a::b::c [ all a::b::c ] [ ~ all a ?? Foo::'two words' meta Foo ] [ if - as a ? null & ( ) else + null ] { }
+public import a::b::c [ if + as a ? all b hastype Foo::'two words' else all Foo::'two words' > b @@ Foo ] { }
+public import a::b::c [ if - as a::b::c ? { } else all Foo ] [ not all Foo::Bar or @ Foo::Bar ] { }
+public import a::b::c { abstract Bar ~ Foo::'two words' . a . a ; derived portion # Foo::'two words' connector ( [ Foo::'two words' ] a , a::b::c ) { } }
+public import all Foo :: * { @ Foo::'two words' . a ; struct c { private import b :: * ; alias for Foo::'two words' ; } }
+public import all Foo :: * { assoc struct all ~ a::b::c . b { } comment < d > about Foo::'two words' , a , Foo::'two words' /* note */ }
+public import all Foo :: ** { # Foo::'two words' # Foo metadata a::b::c about a::b::c ; doc < a > 'two words' locale "s" /* note */ }
+public import all Foo { doc /* note */ end # Foo::'two words' inv all conjugates Foo::'two words' ; }
+public import all Foo::'two words' :: * [ all Foo::'two words' ] [ all a::b::c ] ;
+public import all Foo::'two words' :: * [ as Foo ] [ all a::b::c ] [ all a ] [ a::b::c meta Foo ] [ all Foo::'two words' ] [ all b ] ;
+public import all Foo::'two words' :: * [ ~ 1 ] [ all Foo::Bar ?? as a::b::c ] [ Foo::'two words' meta b === all Foo::Bar and all Foo::'two words' ] ;
+public import all Foo::'two words' [ if all a::b::c ? all a::b::c | @ b or @ a::b::c < all Foo::'two words' else Foo meta Foo ] { }
+public import all Foo::'two words' { doc < 'two words' > b /* note */ metadata : a ; }
+public import all Foo::Bar :: ** [ ~ istype Foo::'two words' and hastype Foo::'two words' ] { }
+public import all Foo::Bar [ if all Foo::'two words' ? 0 hastype a::b::c else ~ all a::b::c ] [ b meta a ] ;
+public import all Foo::Bar [ if all b >= all a::b::c ? * . a::b::c as b else if + all Foo::'two words' ? as Foo::Bar else Foo::'two words' @@ a ] ;
+public import all a :: * [ all a::b::c as a ] [ if a meta Foo::'two words' ?? + b . metadata ? 0.25 | as a::b::c implies all b else as a::b::c ] { }
+public import all a [ as b ] [ istype Foo ] [ Foo::'two words' meta Foo::Bar ] [ all Foo::'two words' >= all b ] { rep < x > language "s" /* note */ }
+public import all a::b::c :: * [ all Foo::'two words' ] [ as Foo::Bar ** all Foo::'two words' ] [ ( all Foo ) ] [ - all b ] { }
+public import all a::b::c :: ** [ if Foo::'two words' @@ Foo::'two words' hastype a::b::c ? not all a::b::c else a::b::c @@ b ] { }
+public import all a::b::c [ * .? { } ] [ null . a::b::c . Foo::Bar ^ ~ "s" ] [ ~ if new b ( ) ? istype Foo::Bar else all b ] { }
+public import all b :: * :: ** [ ~ Foo::'two words' ] [ if all a::b::c ? istype b else as Foo::'two words' ] [ Foo::Bar meta a ] { }
+public import all b :: ** [ all Foo::'two words' as b hastype b ] [ @ a::b::c .. all Foo ?? b meta Foo or + all Foo ] { }
+public import all b :: ** [ { } . Foo::'two words' . a # ( Foo::'two words' meta Foo::Bar , if * . Foo::'two words' ? all b else istype Foo::Bar , ) ] { }
+public import all b [ all Foo::Bar % a::b::c meta b ?? not a meta Foo ] [ a @@ b ] ;
+public import b :: * [ Foo::Bar meta Foo::'two words' ] [ ~ - all Foo::Bar ] [ not ~ ( ) . Foo . Foo::Bar ] ;
+public import b :: * { out const connector a . a::b::c . Foo::'two words' . a to Foo::'two words' { } }
+public import b [ + ~ null .. - - ( ) and all Foo ] ;
+public import b [ ~ all Foo::'two words' ] [ all a > "s" <= not all b implies { } as b ?? all Foo ?? all Foo::'two words' + ~ a::b::c meta a ] [ all b ] ;
+public import b { conjugation conjugate a::b::c ~ Foo::Bar ; }
+public import b { function [ Foo::'two words' .. 1 ] :> Foo::Bar , Foo::Bar unions Foo::Bar differences Foo::'two words' . a differences a::b::c ; }
+public in composite connector := Foo meta a === as Foo ;
+public inout binding all ;
+public inout const all Foo := - all a::b::c === a::b::c @@ a ;
+public interaction y ;
+public inverse a of b ;
+public locale "s" /* note */
+public metaclass { }
+public metadata < a > : Foo::Bar about Foo::'two words' ;
+public multiplicity subsets a { }
+public namespace ;
+public out binding ::> Foo::Bar :>> Foo::'two words' , Foo::Bar , Foo::'two words' , Foo :>> Foo::Bar { }
+public package d ;
+public portion const expr all ~ a::b::c . b { "s" }
+public predicate < x > ;
+public rep language "s" /* note */
+public specialization < y > redefinition Foo::Bar redefines a { }
+public standard library package ;
+public step nonunique ordered ;
+public subset b subsets b ;
+public subtype b :> Foo::Bar { }
+public type 'two words' [ false ] specializes a::b::c . Foo::'two words' . a::b::c differences b ;
+public var expr conjugates Foo::'two words' . a::b::c chains a::b::c . Foo::'two words' . b . a { multiplicity < c > y [ Foo::'two words' ] { } }
+redefinition b :>> a { }
+rep d language "s" /* note */
+specialization 'two words' redefinition a::b::c :>> a::b::c ;
+standard library package { filter null ; protected import a :: * ; }
+step all conjugates Foo::Bar disjoint from Foo::Bar featured by Foo::'two words' , b , Foo::Bar , Foo::'two words' { private import Foo::'two words' :: * ; }
+step conjugates Foo inverse of b . Foo := all a::b::c / ~ ( ) ;
+struct [ Foo::'two words' ] ;
+struct ~ b ;
+subset a subsets b ;
+subtype Foo::'two words' :> Foo . b ;
+succession => Foo::Bar crosses Foo => Foo::'two words' subsets a { }
+succession { alias x for Foo { language "s" /* note */ } function < c > ; }
+type [ 1.0E3 ] conjugates Foo . Foo::'two words' disjoint from Foo::'two words' . a::b::c , Foo::'two words' ;
+type [ b .. Foo::'two words' ] conjugates Foo::'two words' . a ;
+typing Foo::'two words' typed by Foo::'two words' ;
+var connector nonunique ;

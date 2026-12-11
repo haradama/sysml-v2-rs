@@ -138,17 +138,6 @@ impl Workspace {
         *entered = self.model.len();
         by_name.get(name).cloned().unwrap_or_default()
     }
-    /// Name an element that was made without one, and enter it among what
-    /// declares the name where it has been passed over already.
-    pub(crate) fn name_element(&mut self, id: ElementId, name: String) {
-        let (entered, by_name) = &mut self.declared;
-        if id.index() < *entered {
-            let declaring = by_name.entry(name.clone()).or_default();
-            let at = declaring.partition_point(|it| it.index() < id.index());
-            declaring.insert(at, id);
-        }
-        self.model.set(id, "declaredName", Value::String(name));
-    }
     /// Resolve a qualified name starting from the scope that contains
     /// `elem`. `elem` itself is excluded from name matches: a feature's own
     /// (effective) name must not shadow the inherited feature it redefines.

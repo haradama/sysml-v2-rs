@@ -3687,7 +3687,9 @@ fn names_an_end(node: &SyntaxNode) -> bool {
         || has_token(node, SyntaxKind::BINDING_KW)
             && !has_token(node, SyntaxKind::BIND_KW)
             && !has_token(node, SyntaxKind::OF_KW)
-            && node.children().any(|it| it.kind() == SyntaxKind::VALUE)
+            // an `=` before an end that names itself is in no value
+            && (has_token(node, SyntaxKind::EQ)
+                || node.children().any(|it| it.kind() == SyntaxKind::VALUE))
 }
 
 fn declared_short_name(node: &SyntaxNode) -> Option<String> {

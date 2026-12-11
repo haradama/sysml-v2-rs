@@ -65,7 +65,8 @@ pub(crate) fn names_an_end(node: &SyntaxNode) -> bool {
         || has(SyntaxKind::BINDING_KW)
             && !has(SyntaxKind::BIND_KW)
             && !has(SyntaxKind::OF_KW)
-            && node.children().any(|it| it.kind() == SyntaxKind::VALUE)
+            // an `=` before an end that names itself is in no value
+            && (has(SyntaxKind::EQ) || node.children().any(|it| it.kind() == SyntaxKind::VALUE))
 }
 
 /// Whether the `=` in a statement writes a connector end rather than a
@@ -74,27 +75,6 @@ pub(crate) fn binds_an_end(node: &SyntaxNode) -> bool {
     node.children_with_tokens()
         .filter_map(|it| it.into_token())
         .any(|it| matches!(it.kind(), SyntaxKind::BINDING_KW | SyntaxKind::BIND_KW))
-}
-
-/// The name a `bind` gives its second end, where it declares one:
-/// `bind a = y ::> b;`.
-///
-/// `ConnectorEnd = ... ( declaredName = NAME REFERENCES )?
-/// ownedRelationship += OwnedReferenceSubsetting`, on either side of the
-/// `=`. Before it the parser makes a declaration of the end; after it the
-/// name stands where a value is written and what it refers to beside the
-/// clause, so the name is a name being given and not one to look up.
-pub(crate) fn end_named_after_eq(node: &SyntaxNode) -> Option<SyntaxNode> {
-    let value = node
-        .children()
-        .find(|it| it.kind() == SyntaxKind::VALUE)
-        .filter(|_| node.kind() == SyntaxKind::CONNECTOR_STMT)?;
-    value
-        .next_sibling()
-        .filter(|next| next.kind() == SyntaxKind::REFERENCES)?;
-    value
-        .children()
-        .find(|it| it.kind() == SyntaxKind::NAME_REF)
 }
 
 /// The two ends a `binding` binds.

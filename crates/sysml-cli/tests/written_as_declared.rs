@@ -153,6 +153,72 @@ fn a_step_of_a_path_is_no_member_of_what_writes_it() {
     );
 }
 
+/// An end that names itself, on either side of what joins the two.
+#[test]
+fn the_name_an_end_gives_itself() {
+    kept(
+        "m.kerml",
+        "feature x; feature y;",
+        &[
+            "connector d ::> x to y;",
+            "flow f of <s> p : x from x to y;",
+            "binding x = e ::> y;",
+            "binding k of x = e ::> y;",
+            "binding [1] x = [1] e ::> y;",
+            "binding [1] x = e ::> y;",
+        ],
+    );
+    kept(
+        "m.sysml",
+        "part x; part y;",
+        &["bind x = e ::> y;", "binding b bind x = e ::> y;"],
+    );
+}
+
+/// A side of a relationship that resolves to nothing is not the other.
+#[test]
+fn a_relationship_of_one_side() {
+    let doc = document(
+        "m.kerml",
+        "feature a { feature b; } disjoint a.b from nowhere; inverse a.b of nowhere;",
+    );
+    for kind in ["Disjoining", "FeatureInverting"] {
+        assert!(written(&doc)
+            .sysml
+            .contains(&format!("// not written: {kind}")));
+    }
+}
+
+/// `feature f chains a chains b.c;` goes through all three.
+#[test]
+fn a_chain_in_several_clauses() {
+    let doc = document(
+        "m.kerml",
+        "feature g; feature a { feature b; } feature f chains g chains a.b;",
+    );
+    let sysml = written(&doc).sysml;
+    assert!(sysml.contains("feature f chains g.a.b;"), "{sysml}");
+}
+
+/// What a transition declares, and what a `then` after a state is.
+#[test]
+fn what_a_state_s_successions_are() {
+    kept(
+        "m.sysml",
+        "action def T; port def Q { ref part x; part y; }",
+        &[
+            "state def S {",
+            "entry action e;",
+            "then a;",
+            "state a;",
+            "transition <t> u : T first a then b;",
+            "state b;",
+            "}",
+            "ref part x;",
+        ][..7],
+    );
+}
+
 /// Without any property the standard calls derived, which is how a tool
 /// may write it (KerML 10.3), a model comes back the same.
 #[test]

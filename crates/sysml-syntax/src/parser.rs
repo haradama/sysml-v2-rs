@@ -2207,7 +2207,14 @@ impl Parser<'_> {
             // `flow p1.torque to p2.torque;` keeps `p1.torque` an expression
             if self.current().is_keyword() && self.keyword_declared() {
                 self.keyword_as_name();
-            } else if !(self.carries_payload && self.ends_with_no_from(0)) {
+            } else if !(self.carries_payload && self.ends_with_no_from(0)
+                // `connector d ::> x to a;`: with no `from`, the name is
+                // that of the first end
+                || is_connector
+                    && matches!(self.nth(1), COLON_COLON_GT | REFERENCES_KW)
+                    && self.statement_has(TO_KW)
+                    && !self.statement_has(FROM_KW))
+            {
                 self.declaring_effect = effect;
                 self.declaring_end = ended;
                 self.opt_decl_name();
@@ -2855,6 +2862,14 @@ impl Parser<'_> {
                     multiplied = true;
                     self.multiplicity();
                 }
+                // `bind a = e ::> b;`: the end after the `=` names itself
+                EQ if (opens_on_ends || led == BIND_KW)
+                    && self.nth_is_name(1)
+                    && matches!(self.nth(2), COLON_COLON_GT | REFERENCES_KW) =>
+                {
+                    self.bump();
+                    operand = false;
+                }
                 EQ | COLON_EQ | DEFAULT_KW => self.value_part(),
                 ABOUT_KW => self.about_part(),
                 // `( cause1 ::> causer1, ... )` is a parameter list;
@@ -3283,7 +3298,7 @@ impl Parser<'_> {
             COLON | COLON_GT | COLON_GT_GT | COLON_COLON_GT | COLON_EQ | DEFAULT_KW
         );
         self.at(COMMA)
-            && (self.nth_is_name(1) || self.nth(1) == TILDE)
+            && (self.nth_starts_qualified(1) || self.nth(1) == TILDE)
             // only the symbols: `subsets step, usage subsets M::items`
             // continues the list and then opens another clause, which a
             // keyword here would have read as a declaration of `usage`
@@ -3399,28 +3414,21 @@ impl Parser<'_> {
         self.start_node(RELATION);
         let lead = self.current();
         self.bump();
-        match lead {
-            DISJOINT_KW => {
-                if !self.eat(FROM_KW) && !stated {
-                    self.expect(FROM_KW);
-                }
+        let joint = match lead {
+            DISJOINT_KW => Some((FROM_KW, "from")),
+            INVERSE_KW => Some((OF_KW, "of")),
+            FEATURED_KW => Some((BY_KW, "by")),
+            _ => None,
+        };
+        if let Some((joint, spelled)) = joint {
+            if !self.eat(joint) && !stated {
+                self.error(format!("expected `{spelled}`"));
             }
-            INVERSE_KW => {
-                if !self.eat(OF_KW) && !stated {
-                    self.expect(OF_KW);
-                }
-            }
-            FEATURED_KW => {
-                if !self.eat(BY_KW) && !stated {
-                    self.expect(BY_KW);
-                }
-            }
-            // `~ ~ A` says nothing `A` does not: the type it conjugates
-            // is named once
-            CONJUGATES_KW | CONJUGATE_KW | TILDE if self.at(TILDE) => {
-                self.error_and_bump("this is written twice");
-            }
-            _ => {}
+        }
+        // `~ ~ A` says nothing `A` does not: the type it conjugates is
+        // named once
+        if matches!(lead, CONJUGATES_KW | CONJUGATE_KW | TILDE) && self.at(TILDE) {
+            self.error_and_bump("this is written twice");
         }
         self.type_ref();
         while self.continues_ref_list() {

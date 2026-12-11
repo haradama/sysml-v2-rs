@@ -501,7 +501,8 @@ impl Writer<'_> {
         if model.member_role(elem) == Some(Role::Result) && kind.is_a(K::Expression) {
             match self.expr(elem) {
                 Some(said) => {
-                    let _ = writeln!(self.out, "{indent}{said}");
+                    let prefix = self.prefix(elem);
+                    let _ = writeln!(self.out, "{indent}{prefix}{said}");
                 }
                 None => self.leave_out(elem, &indent),
             }
@@ -1605,11 +1606,8 @@ impl Writer<'_> {
 
     /// The payload a flow carries: `T`, `p : T`, or what its value is.
     fn payload(&mut self, carried: ElementId) -> Option<String> {
-        let model = self.model;
         let mut line = String::new();
-        if let Some(name) = model.name(carried) {
-            line.push_str(&sysml_syntax::quote(name));
-        }
+        line.push_str(&self.called(carried).join(" "));
         self.header(carried, &mut line, false);
         let line = line.trim();
         // `of T` and `of p : T`, but `: T` alone is no payload
