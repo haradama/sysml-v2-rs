@@ -815,8 +815,9 @@ impl Workspace {
                 _ => None,
             }
         });
-        // the builder gives every assignment the parameter it writes to
-        let target = target.expect("an assignment has a target");
+        let Some(target) = target else {
+            return;
+        };
         let held = |of: ElementId| model.owned(of).iter().copied().find(|&it| a_feature(it));
         let starting = held(target);
         let accessed = starting.and_then(held);
@@ -1381,15 +1382,21 @@ impl Workspace {
             self.model.kind(it) == ElementKind::BindingConnector && self.model.flag(it, "isImplied")
         })
     }
-    /// The innermost type two features are both features within: the
-    /// first of what features the one -- nearest first -- that the other
-    /// is featured by too, or by something that specializes it.
+    /// The innermost type two features are both features within: one of
+    /// them where it features the other, and otherwise the first of what
+    /// features the one -- nearest first -- that the other is featured
+    /// by too, or by something that specializes it.
     fn context_of(
         &mut self,
         one: ElementId,
         other: ElementId,
         done: &mut HashMap<ElementId, Vec<ElementId>>,
     ) -> Option<ElementId> {
+        for (around, inside) in [(one, other), (other, one)] {
+            if self.featured(inside, done).contains(&around) {
+                return Some(around);
+            }
+        }
         let around_one = self.all_featuring(one, done);
         let around_other = self.all_featuring(other, done);
         let compatible = |model: &sysml_model::Model, sub: ElementId, sup: ElementId| {
@@ -2443,5 +2450,32 @@ impl Workspace {
             .iter()
             .copied()
             .find(|&it| self.model.member_role(it) == Some(Role::Return))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two features, one of which is declared in the other, are both
+    /// within the outer one, whichever is asked of first.
+    #[test]
+    fn what_features_the_other_is_where_the_two_meet() {
+        let mut ws = Workspace::new();
+        let outer = ws.model.create(ElementKind::Feature);
+        let inner = ws.model.create(ElementKind::Feature);
+        let by_itself = || HashMap::from([(outer, Vec::new()), (inner, vec![outer])]);
+        assert_eq!(ws.context_of(outer, inner, &mut by_itself()), Some(outer));
+        assert_eq!(ws.context_of(inner, outer, &mut by_itself()), Some(outer));
+    }
+
+    /// An assignment that holds no parameter to assign to is left as it is.
+    #[test]
+    fn an_assignment_with_nothing_to_assign_to_is_left_alone() {
+        let mut ws = Workspace::new();
+        let action = ws.model.create(ElementKind::AssignmentActionUsage);
+        let elements = ws.model.len();
+        ws.imply_assignment_target(action);
+        assert_eq!(ws.model.len(), elements);
     }
 }

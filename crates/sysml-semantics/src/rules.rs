@@ -3087,7 +3087,9 @@ impl Scope<'_> {
             return Some(self.specializes(typed, of));
         }
         if kind.is_a(ElementKind::FeatureReferenceExpression) {
-            let referent = sysml_model::referent_of(model, expr)?;
+            let members = model.owned(expr);
+            let referent = sysml_model::referent_of(model, expr)
+                .or_else(|| members.iter().find_map(|&it| named_by(model, it)))?;
             // a reference to an expression comes to what that one
             // evaluates to, which is not what it specializes
             if model.kind(referent).is_a(ElementKind::Expression) {
@@ -3143,12 +3145,8 @@ impl Scope<'_> {
             let mut queue = self.ws.supertypes(expr);
             let model = self.ws.model();
             queue.extend(model.types_of(expr));
-            queue.extend(model.owned(expr).iter().filter_map(|&child| {
-                match (model.kind(child), model.maybe(child, "memberElement")) {
-                    (ElementKind::Membership, Some(Value::Ref(it))) => Some(*it),
-                    _ => None,
-                }
-            }));
+            let members = model.owned(expr).iter();
+            queue.extend(members.filter_map(|&it| named_by(model, it)));
             let mut seen = vec![expr];
             while let Some(up) = queue.pop() {
                 if seen.contains(&up) {
@@ -3161,6 +3159,9 @@ impl Scope<'_> {
                 queue.extend(self.ws.supertypes(up));
             }
             return None;
+        }
+        if let (ElementKind::Expression, [inner]) = (kind, &self.operands(expr)[..]) {
+            return self.result_specializes(*inner, of);
         }
         None
     }
@@ -3188,13 +3189,16 @@ impl Scope<'_> {
             if is_bare_relationship(model.kind(child)) {
                 continue;
             }
-            if model.kind(child).is_a(ElementKind::Feature)
+            if is_expression(child) {
+                found.push(child);
+            } else if model.kind(child).is_a(ElementKind::Feature)
                 && sysml_model::membership_kind(model, child)
                     != ElementKind::ReturnParameterMembership
             {
                 // the parameter's value, held by the `FeatureValue` the
                 // parameter owns
                 for &held in model.owned(child) {
+                    found.extend(Some(held).filter(|&it| is_expression(it)));
                     found.extend(model.owned(held).iter().copied().filter(|&it| {
                         model.kind(held) == ElementKind::FeatureValue && is_expression(it)
                     }));
@@ -3610,6 +3614,12 @@ fn role_of_one(ws: &Workspace, member: ElementId) -> Option<Role> {
         Some(role @ (Role::Return | Role::Subject | Role::Objective | Role::Render)) => Some(role),
         _ => None,
     }
+}
+
+/// What a membership that owns nothing names.
+fn named_by(model: &sysml_model::Model, member: ElementId) -> Option<ElementId> {
+    let named = model.maybe(member, "memberElement")?.as_id();
+    named.filter(|_| model.kind(member) == ElementKind::Membership)
 }
 
 /// Whether an element is owned as a relationship rather than as a
@@ -5359,6 +5369,49 @@ mod tests {
                 .all(|it| it.rule != "validateSubsettingFeaturingTypes"),
             "{checked:?}"
         );
+    }
+
+    /// What an expression comes to is read off whichever shape holds it:
+    /// the membership naming what it refers to, and the expression it
+    /// stands for, owned outright or by what it is handed.
+    #[test]
+    fn what_an_expression_comes_to_is_read_off_the_shape_it_has() {
+        let mut ws = Workspace::new();
+        let text = "package ScalarValues { attribute def Boolean; }\n\
+                    package P { attribute yes : ScalarValues::Boolean; }\n";
+        ws.add_file("test.sysml", text);
+        ws.resolve_all();
+        let boolean = ws.named_globally("ScalarValues::Boolean").unwrap();
+        let yes = ws.named_globally("P::yes").unwrap();
+        let model = &mut ws.model;
+        let mut under = |owner: Option<ElementId>, kind: ElementKind| {
+            let it = model.create(kind);
+            if let Some(owner) = owner {
+                model.add_owned(owner, it);
+            }
+            it
+        };
+        let wraps = under(None, ElementKind::Expression);
+        let literal = under(Some(wraps), ElementKind::LiteralBoolean);
+        let refers = under(None, ElementKind::FeatureReferenceExpression);
+        let member = under(Some(refers), ElementKind::Membership);
+        let asks = under(None, ElementKind::OperatorExpression);
+        let handed = under(Some(asks), ElementKind::Feature);
+        let held = under(Some(handed), ElementKind::LiteralBoolean);
+        model.set(member, "memberElement", Value::Ref(yes));
+        let present = HashSet::new();
+        let mut scope = Scope {
+            ws: &mut ws,
+            bound: HashMap::new(),
+            self_: Val::Elem(wraps),
+            implicit: None,
+            depth: 0,
+            present: &present,
+        };
+        assert_eq!(scope.operands(wraps), [literal]);
+        assert_eq!(scope.operands(asks), [held]);
+        assert_eq!(scope.result_specializes(wraps, boolean), Some(true));
+        assert_eq!(scope.result_specializes(refers, boolean), Some(true));
     }
 
     /// A derivation that leads to itself is given up on.
