@@ -145,6 +145,123 @@ fn what_it_read_can_be_drawn() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("box(es)"));
 }
 
+/// What `diagram` draws of a file, and what `import` draws of the document
+/// `export` writes for it, each with what it said.
+fn both_ways(name: &str, model: &str) -> [(String, String); 2] {
+    let json = exported(name, model, &[]);
+    let source = dir().join(format!("{name}.sysml"));
+    [
+        ["diagram", source.to_str().unwrap(), "-o"],
+        ["import", json.to_str().unwrap(), "--diagram"],
+    ]
+    .map(|[command, from, to]| {
+        let svg = dir().join(format!("{name}-{command}.svg"));
+        // (`diagram` draws a model with a name in it that resolves to
+        // nothing, and fails)
+        let out = sysml(&[command, from, to, svg.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (std::fs::read_to_string(&svg).expect(&said), said)
+    })
+}
+
+/// A drawing of a document has every line and label a drawing of the
+/// file it was exported from has: they are one model.
+#[test]
+fn a_document_is_drawn_as_the_file_it_came_from_is() {
+    let [(here, _), (there, said)] = both_ways(
+        "same-drawing",
+        "package P {\n\
+         \tprivate import ScalarValues::Real;\n\
+         \tport def PD;\n\
+         \tinterface def I { end a : PD; end b : ~PD; }\n\
+         \tpart def A { port p : PD; attribute m : Real[0..*] = 1.5; }\n\
+         \tpart a : A; part b : A;\n\
+         \tconnect a.p to b.p;\n\
+         \tallocate a to b;\n\
+         \trequirement r; satisfy r by a;\n\
+         \tdependency from a to b;\n\
+         }\n",
+    );
+    assert_eq!(here, there);
+    assert!(there.matches("class=\"edge").count() >= 5, "{there}");
+    assert!(!said.contains("warning"), "{said}");
+}
+
+/// Where the document cannot be read as notation, it is drawn from what
+/// is stored in it, and the drawing is not passed off as a whole one.
+#[test]
+fn a_document_the_notation_cannot_say_is_drawn_with_a_warning() {
+    // `#nothing` names nothing, and without it `def D;` is no notation
+    let model = "#nothing def D;\npart def A;\npart def B :> A { port p; }\n\
+                 part a : A; part b : B; part c : B;\n\
+                 connect a to b; connect b.p to c.p;\n";
+    let [(here, _), (there, said)] = both_ways("no-notation", model);
+    assert!(
+        said.contains("some lines and labels may be missing"),
+        "{said}"
+    );
+    for svg in [here, there] {
+        assert_eq!(svg.matches("url(#specialization)").count(), 1, "{svg}");
+        let plain = svg.lines().filter(|line| line.contains("class=\"edge\""));
+        let connections = plain.filter(|line| !line.contains("marker")).count();
+        assert_eq!(connections, 2, "{svg}");
+    }
+}
+
+/// A document of the library's own would declare the library twice over,
+/// and one of KerML is drawn as KerML.
+#[test]
+fn a_document_of_the_library_or_of_kerml_is_drawn_too() {
+    let [_, (svg, said)] = both_ways(
+        "of-the-library",
+        "standard library package L { part def A; part def B :> A; }\n",
+    );
+    assert!(
+        said.contains("some lines and labels may be missing"),
+        "{said}"
+    );
+    assert!(svg.contains("url(#specialization)"), "{svg}");
+
+    let source = written("drawn.kerml", "classifier A;\nclassifier B :> A;\n");
+    let (json, svg) = (
+        dir().join("drawn-kerml.json"),
+        dir().join("drawn-kerml.svg"),
+    );
+    let from = [source.to_str().unwrap(), json.to_str().unwrap()];
+    assert!(sysml(&["export", from[0], "-o", from[1]]).status.success());
+    let out = sysml(&["import", from[1], "--diagram", svg.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && !said.contains("warning"), "{said}");
+    let svg = std::fs::read_to_string(&svg).unwrap();
+    assert!(svg.contains("url(#specialization)"), "{svg}");
+
+    // and what is drawn is resolved against the library, so one that will
+    // not load stops it
+    let json = exported("no-library", "part def A;\n", &["--no-library"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_sysml"))
+        .args(["import", json.to_str().unwrap(), "--diagram", "-"])
+        .env("SYSML_LIBRARY_PATH", "/nowhere/library")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+}
+
+/// And where it reads but a name in it comes to nothing, that is said.
+#[test]
+fn a_document_naming_what_is_not_in_it_says_so_when_it_is_drawn() {
+    let [_, (_, said)] = both_ways(
+        "names-nothing",
+        "private import Elsewhere::*;\npart def A;\nassert constraint { missing == 2 }\n",
+    );
+    assert!(
+        said.contains("warning: 1 name(s) in this document"),
+        "{said}"
+    );
+    assert!(said.contains("a NamespaceImport in"), "{said}");
+    assert!(said.contains("is not drawn"), "{said}");
+}
+
 /// A skin reaches the drawing, and a skin that will not read stops it
 /// before anything is written.
 #[test]

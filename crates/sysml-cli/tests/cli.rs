@@ -925,6 +925,45 @@ fn diagram_draws_the_internal_structure_of_one_definition() {
 }
 
 #[test]
+fn an_internal_view_is_asked_for_by_a_quoted_name() {
+    let dir = temp_dir("diagram-quoted");
+    let model = write(
+        &dir,
+        "quoted.sysml",
+        "package B { part def 'Y Z' { part inner; } }\n",
+    );
+    for name in ["B::'Y Z'", "'Y Z'", "Y Z"] {
+        let out = sysml(&["diagram", model.to_str().unwrap(), "--internal", name]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(">inner</text>"), "{name}: {out:?}");
+    }
+}
+
+#[test]
+fn a_drawing_says_which_lines_it_leaves_out() {
+    let dir = temp_dir("diagram-left-out");
+    let lines: String = (10..22).map(|n| format!("attribute m{n}; ")).collect();
+    let ends: String = (10..22)
+        .map(|n| format!("dependency from A::m{n} to B;\n"))
+        .collect();
+    let model = write(
+        &dir,
+        "left-out.sysml",
+        &format!("part def A {{ {lines} }}\npart def B;\n{ends}"),
+    );
+    let out = sysml(&["diagram", model.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let named: Vec<&str> = said.lines().filter(|it| it.contains("not drawn")).collect();
+    // ten of the twelve by name, and how many more there are
+    assert_eq!(named.len(), 11, "{said}");
+    assert_eq!(
+        named[0],
+        "note: not drawn, since an end of it is not in this view: dependency from A::m10 to B"
+    );
+    assert_eq!(named[10], "note: and 2 more not drawn");
+}
+
+#[test]
 fn diagram_draws_an_interaction_as_a_sequence_view() {
     let dir = temp_dir("diagram-sequence");
     let model = write(

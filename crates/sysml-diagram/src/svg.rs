@@ -215,56 +215,8 @@ impl<'a> Canvas<'a> {
     fn frames(&mut self) {
         // the package frames first, so every box and line sits on top of them
         for frame in &self.layout.packages {
-            let tab = self.style.package_tab();
-            // The tab widens as it descends, and is closed along the bottom,
-            // so it reads as a tab of its own rather than as a step in the
-            // outline -- the folder as PlantUML and the UML tools before it
-            // have always drawn it.
-            let slant = self.style.package_slant();
-            let notch = (self.style.name_width(&frame.name) + 2.0 * self.style.padding)
-                .min(frame.width - slant)
-                .max(0.0);
-            // a package writes no keyword, so a skin paints it under the
-            // word a reader would use for it
-            let wrapped = self.style.skin.tints("package");
-            if wrapped {
-                writeln!(
-                    self.out,
-                    "<g class=\"{}\">",
-                    crate::skin::class_of("package")
-                )
-                .unwrap();
-            }
-            writeln!(
-                self.out,
-                "<path class=\"box\" d=\"M {:.1} {:.1} H {:.1} L {:.1} {:.1} H {:.1} V {:.1} \
-                 H {:.1} z\"/>\n\
-                 <line class=\"rule\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
-                frame.x,
-                frame.y,
-                frame.x + notch,
-                frame.x + notch + slant,
-                frame.y + tab,
-                frame.x + frame.width,
-                frame.y + frame.height,
-                frame.x,
-                frame.x,
-                frame.y + tab,
-                frame.x + notch + slant,
-                frame.y + tab,
-            )
-            .unwrap();
-            writeln!(
-                self.out,
-                "<text class=\"name\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
-                frame.x + self.style.padding,
-                frame.y + 0.5 * self.style.padding + 0.75 * self.style.line_height,
-                escape(&frame.name)
-            )
-            .unwrap();
-            if wrapped {
-                writeln!(self.out, "</g>").unwrap();
-            }
+            let rect = (frame.x, frame.y, frame.width, frame.height);
+            draw_package(&mut self.out, &frame.name, rect, self.style);
         }
     }
 
@@ -332,8 +284,14 @@ impl<'a> Canvas<'a> {
             // what it holds rather than as a box. The engine routes it
             // where it could be told of it; where a frame holds the other
             // end there is no route to be had, and the line is the
-            // shortest one from border to border.
-            if edge.frames != (None, None) {
+            // shortest one from border to border. A package with nothing in
+            // it is a box to the engine, drawn as the same folder.
+            let folder = |node: usize| {
+                let node = &self.diagram.nodes[node];
+                (node.shape == Shape::Package).then_some(node.name.as_str())
+            };
+            let folders = (folder(edge.from), folder(edge.to));
+            if edge.frames != (None, None) || folders != (None, None) {
                 let rect = |node: usize, frame: Option<usize>| match frame {
                     Some(frame) => self.layout.packages.get(frame).map(|frame| {
                         let tab = self.style.package_tab();
@@ -345,7 +303,14 @@ impl<'a> Canvas<'a> {
                             height: frame.height - tab,
                         }
                     }),
-                    None => Some(self.layout.placed[node]),
+                    None => {
+                        let mut placed = self.layout.placed[node];
+                        if folder(node).is_some() {
+                            placed.y += self.style.package_tab();
+                            placed.height -= self.style.package_tab();
+                        }
+                        Some(placed)
+                    }
                 };
                 let (Some(one), Some(other)) =
                     (rect(edge.from, edge.frames.0), rect(edge.to, edge.frames.1))
@@ -360,32 +325,28 @@ impl<'a> Canvas<'a> {
                 // whose top is the top of the tab and whose border it
                 // reads its own way; the line is drawn to the frame as
                 // this crate draws it.
-                let tabs = |frame: Option<usize>| {
+                let tabs = |frame: Option<usize>, name: Option<&str>| {
                     frame
                         .and_then(|frame| self.layout.packages.get(frame))
-                        .map_or(0.0, |frame| {
-                            self.style.name_width(&frame.name)
+                        .map(|frame| frame.name.as_str())
+                        .or(name)
+                        .map(|name| {
+                            self.style.name_width(name)
                                 + 2.0 * self.style.padding
                                 + self.style.package_slant()
                         })
                 };
-                if edge.frames.0.is_some() {
+                let tabs = (
+                    tabs(edge.frames.0, folders.0),
+                    tabs(edge.frames.1, folders.1),
+                );
+                if let Some(wide) = tabs.0 {
                     walked.reverse();
-                    land(
-                        &mut walked,
-                        &one,
-                        tabs(edge.frames.0),
-                        self.style.package_tab(),
-                    );
+                    land(&mut walked, &one, wide, self.style.package_tab());
                     walked.reverse();
                 }
-                if edge.frames.1.is_some() {
-                    land(
-                        &mut walked,
-                        &other,
-                        tabs(edge.frames.1),
-                        self.style.package_tab(),
-                    );
+                if let Some(wide) = tabs.1 {
+                    land(&mut walked, &other, wide, self.style.package_tab());
                 }
                 hold(
                     &mut self.wires,
@@ -752,12 +713,22 @@ impl<'a> Canvas<'a> {
                     // line as a whole: a detour bends, and a name offset to
                     // one side of the line's far end lands back across the
                     // run it is written over.
+                    //
+                    // An end that names a port stops at the square, whether
+                    // the box lists the port or the line brings the square
+                    // with it: an arrowhead run on to the border is under it.
+                    let squares = (edge.ends.0.is_some(), edge.ends.1.is_some());
                     let (first_toward, second_toward, run) = match route {
                         None => {
+                            let (one, other) = ((x1, y1), (x2, y2));
+                            let walked = [
+                                off_port(one, other, squares.0 && !first_is_port, self.style),
+                                off_port(other, one, squares.1 && !second_is_port, self.style),
+                            ];
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
-                                &[(x1, y1), (x2, y2)],
+                                &walked,
                                 (marker, class),
                                 true,
                             );
@@ -765,10 +736,8 @@ impl<'a> Canvas<'a> {
                         }
                         Some(Detour::Channel(channel)) => {
                             ((x1, y1), (x2, y2)) = detour;
-                            let (sx, sy) =
-                                off_port((x1, y1), (x1, channel), first_is_port, self.style);
-                            let (ex, ey) =
-                                off_port((x2, y2), (x2, channel), second_is_port, self.style);
+                            let (sx, sy) = off_port((x1, y1), (x1, channel), squares.0, self.style);
+                            let (ex, ey) = off_port((x2, y2), (x2, channel), squares.1, self.style);
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
@@ -787,20 +756,46 @@ impl<'a> Canvas<'a> {
                             // the engine came in by, so the end is brought
                             // round to it rather than drawn straight there,
                             // which ran through the box.
+                            //
+                            // Two squares of one box keep their bends at
+                            // heights of their own: at one height, a line
+                            // round to the one ran along a line round to
+                            // the other, and the two read as joined.
+                            let reach = |at: usize, name: &Option<String>| {
+                                let before = self
+                                    .anchors
+                                    .iter()
+                                    .filter(|anchor| anchor.at == at)
+                                    .position(|anchor| Some(&anchor.name) == name.as_ref());
+                                let nth = before.unwrap_or_default() % 4;
+                                self.style.padding * (1.0 + 0.5 * nth as f64)
+                            };
                             let mut walked = route.to_vec();
                             if let Some(anchor) = held.1 {
-                                walked = rejoin(self.layout, &walked, anchor, to, self.style);
+                                walked = rejoin(
+                                    self.layout,
+                                    &walked,
+                                    anchor,
+                                    to,
+                                    reach(edge.to, &edge.ends.1),
+                                );
                             }
                             if let Some(anchor) = held.0 {
                                 walked.reverse();
-                                walked = rejoin(self.layout, &walked, anchor, from, self.style);
+                                walked = rejoin(
+                                    self.layout,
+                                    &walked,
+                                    anchor,
+                                    from,
+                                    reach(edge.from, &edge.ends.0),
+                                );
                                 walked.reverse();
                             }
                             let last = walked.len() - 1;
                             let (start, finish) = (walked[0], walked[last]);
                             let toward = (walked[1], walked[last - 1]);
-                            walked[0] = off_port(start, toward.0, first_is_port, self.style);
-                            walked[last] = off_port(finish, toward.1, second_is_port, self.style);
+                            walked[0] = off_port(start, toward.0, squares.0, self.style);
+                            walked[last] = off_port(finish, toward.1, squares.1, self.style);
                             self.verge = self
                                 .verge
                                 .max(walked.iter().map(|&(x, _)| x).fold(0.0, f64::max));
@@ -822,10 +817,8 @@ impl<'a> Canvas<'a> {
                         Some(Detour::Sidestep(column)) => {
                             ((x1, y1), (x2, y2)) = detour;
                             let (first, second) = bands;
-                            let (sx, sy) =
-                                off_port((x1, y1), (x1, first), first_is_port, self.style);
-                            let (ex, ey) =
-                                off_port((x2, y2), (x2, second), second_is_port, self.style);
+                            let (sx, sy) = off_port((x1, y1), (x1, first), squares.0, self.style);
+                            let (ex, ey) = off_port((x2, y2), (x2, second), squares.1, self.style);
                             hold(
                                 &mut self.wires,
                                 &mut self.drawn,
@@ -872,8 +865,15 @@ impl<'a> Canvas<'a> {
                             second_toward,
                         ),
                     ] {
-                        let (Some(name), None, Some(place)) = (name.as_deref(), held, place) else {
+                        let (Some(name), None) = (name.as_deref(), held) else {
                             continue;
+                        };
+                        // a port the box does not list gets its square from
+                        // the first line to name it
+                        let square = (point, heading(point, toward));
+                        let (place, bent) = match place {
+                            Some(place) => (place, bent),
+                            None => (square, false),
                         };
                         if bent {
                             self.landings.push(Leaving {
@@ -890,11 +890,7 @@ impl<'a> Canvas<'a> {
                             // itself puts it; a bent one leaves the square
                             // where it left the border
                             point: if bent { point } else { place.0 },
-                            away: if bent {
-                                heading(point, toward)
-                            } else {
-                                place.1
-                            },
+                            away: if bent { square.1 } else { place.1 },
                         });
                     }
                     // A connection meets each box at a port, drawn the SysML
@@ -1127,7 +1123,7 @@ impl<'a> Canvas<'a> {
             Some(at) => inward(&rect, at, door, self.style),
             None => vec![(door.x, rect.y + rect.height), (door.x, door.bottom)],
         };
-        // (two parts of one box are joined where the box is drawn)
+        // (two parts of one box are joined by one of its links)
         let (walked, door) = match (&edge.inside.0, &edge.inside.1) {
             (Some(one), _) => {
                 let one = door(one);
@@ -1148,6 +1144,10 @@ impl<'a> Canvas<'a> {
         if let Some(label) = &edge.label {
             let put = (door.x + 0.5 * self.style.line_height, door.level());
             label_at(&mut self.out, put, "start", label);
+            // nothing made room for it, and the box may be narrower
+            let rect = text_box(put, "start", label, self.style);
+            self.verge = self.verge.max(rect.x + rect.width);
+            self.floor = self.floor.max(rect.y + rect.height);
         }
     }
 
@@ -1334,15 +1334,10 @@ pub(crate) fn label_room(diagram: &Diagram, at: usize, style: &Style) -> f64 {
     if room > 0.0 {
         room += beside_room(style);
     }
-    // a marker -- the dot a flow starts at, the bar it splits on -- is
-    // named above itself rather than beside a border, centred, so half
-    // the name hangs off each side of it
-    if !matches!(node.shape, Shape::Box | Shape::Note) && !node.name.is_empty() {
-        room = room.max(match node.shape {
-            Shape::ConnectionDot => named(&node.name) / 2.0 + across_of(style).abs(),
-            // or to the right of it, which is where the lines are not
-            _ => named(&node.name) + 0.5 * style.line_height,
-        });
+    // a marker -- the bar a flow splits on, the dot lines meet at -- is
+    // named to the right of itself, which is where the lines are not
+    if !matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) && !node.name.is_empty() {
+        room = room.max(named(&node.name) + 0.5 * style.line_height);
     }
     // and what a line between two nested parts that are not side by side
     // says is written across the middle of it, under the parts, which is
@@ -1418,25 +1413,17 @@ pub(crate) fn with_room_for_labels(
 }
 
 /// Where the name of a node drawn as a marker is written, and the way it
-/// grows: above the dot of an n-ary connection, and to the right of a bar,
-/// a diamond or a crossed circle. A flow runs down the page, into the top
-/// of one and out of the bottom, and a name set over a bar was written
-/// across both the bar and the arrow landing on it.
+/// grows: to the right of it. A flow runs down the page, into the top of
+/// one and out of the bottom, and a name set over a bar was written across
+/// both the bar and the arrow landing on it -- as one set over the dot of
+/// an n-ary connection was across the lines that meet there.
 fn marker_name(node: &Node, placed: &Placed, style: &Style) -> Option<((f64, f64), &'static str)> {
-    if matches!(node.shape, Shape::Box | Shape::Note) || node.name.is_empty() {
+    if matches!(node.shape, Shape::Box | Shape::Note | Shape::Package) || node.name.is_empty() {
         return None;
     }
-    let (cx, cy) = centre_of(placed);
-    Some(match node.shape {
-        Shape::ConnectionDot => (
-            beside_point((cx, cy), (0.0, -1.0), placed.height / 2.0, across_of(style)),
-            "middle",
-        ),
-        _ => (
-            (placed.x + placed.width + 0.3 * style.line_height, cy),
-            "start",
-        ),
-    })
+    let (_, cy) = centre_of(placed);
+    let beside = placed.x + placed.width + 0.3 * style.line_height;
+    Some(((beside, cy), "start"))
 }
 
 /// The glyph the standard gives a node that is not a box: the filled
@@ -1448,7 +1435,7 @@ fn glyph_of(shape: Shape, placed: &Placed) -> Option<String> {
     let (w, h) = (placed.width, placed.height);
     Some(match shape {
         // a note and a box are both drawn with their text inside
-        Shape::Note | Shape::Box => return None,
+        Shape::Note | Shape::Box | Shape::Package => return None,
         Shape::Initial | Shape::ConnectionDot => format!(
             "<circle class=\"initial\" cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{:.1}\"/>\n",
             w / 2.0
@@ -1592,14 +1579,13 @@ fn rejoin(
     route: &[(f64, f64)],
     (point, away): ((f64, f64), (f64, f64)),
     rect: &Placed,
-    style: &Style,
+    reach: f64,
 ) -> Vec<(f64, f64)> {
     let last = route.len() - 1;
     let met = route[last];
     if (met.0 - point.0).abs() < SAME && (met.1 - point.1).abs() < SAME {
         return route.to_vec();
     }
-    let reach = style.padding;
     // a little short of the border along the leg the engine came in on,
     // so the new bends start outside the box
     let before = route[last - 1];
@@ -2184,8 +2170,61 @@ fn group_of(node: &Node, style: &Style) -> (String, &'static str) {
     }
 }
 
+/// Draw a package: the folder, with its name in the tab.
+fn draw_package(
+    out: &mut String,
+    name: &str,
+    (x, y, width, height): (f64, f64, f64, f64),
+    style: &Style,
+) {
+    let tab = style.package_tab();
+    // The tab widens as it descends, and is closed along the bottom, so it
+    // reads as a tab of its own rather than as a step in the outline --
+    // the folder as PlantUML and the UML tools before it have always drawn
+    // it.
+    let slant = style.package_slant();
+    let notch = (style.name_width(name) + 2.0 * style.padding)
+        .min(width - slant)
+        .max(0.0);
+    // a package writes no keyword, so a skin paints it under the word a
+    // reader would use for it
+    let wrapped = style.skin.tints("package");
+    if wrapped {
+        writeln!(out, "<g class=\"{}\">", crate::skin::class_of("package")).unwrap();
+    }
+    writeln!(
+        out,
+        "<path class=\"box\" d=\"M {x:.1} {y:.1} H {:.1} L {:.1} {:.1} H {:.1} V {:.1} \
+         H {x:.1} z\"/>\n\
+         <line class=\"rule\" x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\"/>",
+        x + notch,
+        x + notch + slant,
+        y + tab,
+        x + width,
+        y + height,
+        y + tab,
+        x + notch + slant,
+        y + tab,
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "<text class=\"name\" x=\"{:.1}\" y=\"{:.1}\">{}</text>",
+        x + style.padding,
+        y + 0.5 * style.padding + 0.75 * style.line_height,
+        escape(name)
+    )
+    .unwrap();
+    if wrapped {
+        writeln!(out, "</g>").unwrap();
+    }
+}
+
 fn draw_box(out: &mut String, node: &Node, rect: (f64, f64, f64, f64), style: &Style) {
     let (x, y, width, height) = rect;
+    if node.shape == Shape::Package {
+        return draw_package(out, &node.name, rect, style);
+    }
     // a control node inside a box is the same bar or diamond it is outside
     // one
     let whole = Placed {
@@ -3878,7 +3917,10 @@ mod tests {
         let square = (rect.x, rect.y + rect.height / 2.0);
         let route = [(rect.x - 40.0, square.1), square];
         let away = (square.0 - 10.0, square.1);
-        assert_eq!(rejoin(&layout, &route, (square, away), rect, &style), route);
+        assert_eq!(
+            rejoin(&layout, &route, (square, away), rect, style.padding),
+            route
+        );
     }
 
     /// The same drawing with its lines routed by the renderer rather
@@ -6773,5 +6815,50 @@ pub(crate) mod anchor_tests {
         let put = clear_spot(&aside, &[], &taken, &style);
         let rect = text_box(put, "middle", &aside.text, &style);
         assert!(!overlaps(&rect, &taken[0]), "{put:?}");
+    }
+
+    #[test]
+    fn two_lines_to_a_port_its_box_does_not_list_share_one_square() {
+        let ws = resolved(
+            "part def A { out item o; attribute v; }\n\
+             part def T {\n\
+             \tpart a : A; part b : A; part c : A;\n\
+             \tflow a.o to b.o; flow a.o to c.o; bind a.v = b.v; bind a.v = c.v;\n\
+             }\n",
+        );
+        let owner = ws
+            .named_elements()
+            .find(|(_, name)| *name == "T")
+            .map(|(id, _)| id)
+            .unwrap();
+        let svg = crate::render(
+            &crate::interconnection_diagram(ws.model(), owner),
+            &Style::default(),
+        );
+        let squares: Vec<f64> = svg
+            .lines()
+            .filter(|line| line.starts_with("<rect class=\"port\""))
+            .map(|line| anchor_tests::number(line, " y=\""))
+            .collect();
+        // two on `a`, and two each on `b` and on `c`
+        assert_eq!(squares.len(), 6, "{svg}");
+        // each line as its heights, in the order it walks them
+        let walked: Vec<Vec<f64>> = svg
+            .lines()
+            .filter(|line| line.starts_with("<path class=\"edge\""))
+            .map(|line| {
+                line.split(['V', '"'])
+                    .skip(1)
+                    .filter_map(|run| run.split_whitespace().next()?.parse().ok())
+                    .collect()
+            })
+            .collect();
+        // the two drawn round to a square run at heights of their own
+        let (flow, bind) = (walked[1][0], walked[3][0]);
+        assert!((flow - bind).abs() > 1.0, "{walked:?}");
+        // and an arrowhead stops at the square it points at, not under it
+        for line in &walked[..2] {
+            assert!(squares.contains(line.last().unwrap()), "{walked:?}");
+        }
     }
 }

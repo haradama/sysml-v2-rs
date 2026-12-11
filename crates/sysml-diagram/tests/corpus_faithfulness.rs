@@ -155,6 +155,11 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
                     node.name
                 );
             }
+            // a package nothing drawn is in, under the name its tab says
+            Shape::Package => {
+                assert!(model.kind(node.id).is_a(ElementKind::Package), "{where_}");
+                assert_eq!(model.name(node.id), Some(&*node.name), "{where_}");
+            }
             // a note carries what a comment, a `doc` or a `rep` says or
             // what a metadata usage was declared as, and nothing else has
             // one
@@ -272,12 +277,18 @@ fn definition_diagrams_are_faithful_to_their_models() {
 
         // every box is a named classifier of this file or a usage drawn
         // beside them, and nothing else is -- a note stands for the
-        // comment or metadata it holds, and a dot for the n-ary
-        // dependency or connection its links meet at
+        // comment or metadata it holds, a dot for the n-ary dependency or
+        // connection its links meet at, and a folder for an empty package
+        // something is said of
         let boxes: Vec<ElementId> = diagram
             .nodes
             .iter()
-            .filter(|node| !matches!(node.shape, Shape::Note | Shape::ConnectionDot))
+            .filter(|node| {
+                !matches!(
+                    node.shape,
+                    Shape::Note | Shape::ConnectionDot | Shape::Package
+                )
+            })
             .map(|node| node.id)
             .collect();
         let (drawn, usages): (Vec<ElementId>, Vec<ElementId>) = boxes

@@ -240,6 +240,12 @@ pub(crate) fn box_size(node: &Node, style: &Style) -> (f64, f64) {
         Shape::Bar => return (3.0 * style.line_height, 0.3 * style.line_height),
         Shape::Diamond => return (1.6 * style.line_height, 1.6 * style.line_height),
         Shape::Cross => return (style.line_height, style.line_height),
+        Shape::Package => {
+            return (
+                style.name_width(&node.name) + 3.0 * style.padding + style.package_slant(),
+                style.package_tab() + 2.0 * style.line_height,
+            )
+        }
         // a note is sized by the text it holds, like a box with one line
         Shape::Note | Shape::Box => {}
     }
@@ -332,23 +338,22 @@ fn heading(node: &Node, style: &Style) -> f64 {
 /// it is in, or the label of a line from it to itself, which is set beside
 /// the loop.
 fn slots(node: &Node, sizes: &[(f64, f64)], style: &Style) -> Vec<f64> {
-    sizes
+    let mut wide: Vec<f64> = sizes
         .iter()
-        .enumerate()
-        .map(|(at, &(width, _))| {
-            let title = node.children[at]
-                .heading
-                .map_or(0.0, |title| style.text_width(title));
-            let beside = node
-                .links
-                .iter()
-                .filter(|link| link.from == at && link.to == at)
-                .filter_map(|link| link.label.as_ref())
-                .map(|label| 2.0 * (SELF_REACH + 2.0 * style.padding + style.text_width(label)))
-                .fold(0.0f64, f64::max);
-            width.max(title).max(beside)
+        .zip(&node.children)
+        .map(|(&(width, _), child)| {
+            let title = child.heading.map_or(0.0, |title| style.text_width(title));
+            width.max(title)
         })
-        .collect()
+        .collect();
+    // (the lines once over, and not once over for every part)
+    for link in node.links.iter().filter(|link| link.from == link.to) {
+        if let (Some(label), Some(wide)) = (&link.label, wide.get_mut(link.from)) {
+            let beside = 2.0 * (SELF_REACH + 2.0 * style.padding + style.text_width(label));
+            *wide = wide.max(beside);
+        }
+    }
+    wide
 }
 
 /// How far either side of the middle of a part a line from it to itself
@@ -376,29 +381,27 @@ pub(crate) fn band(style: &Style) -> f64 {
 /// one another and over both borders. So the gap holds them, the widest
 /// line's worth -- lines between one pair are drawn one above another.
 fn gaps(node: &Node, style: &Style) -> Vec<f64> {
-    (1..node.children.len())
-        .map(|right| {
-            node.links
-                .iter()
-                .filter(|link| link.from.max(link.to) == right && !skips(link))
-                .map(|link| {
-                    let words: Vec<&String> = [&link.ends.0, &link.ends.1, &link.label]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    let said: f64 = words.iter().map(|word| style.text_width(word)).sum();
-                    (said + (words.len() + 1) as f64 * style.padding).max(style.h_gap)
-                })
-                .fold(
-                    // two bodies of an `if` have a rule between them
-                    match node.children[right - 1].heading == node.children[right].heading {
-                        true => style.padding,
-                        false => 2.0 * style.padding,
-                    },
-                    f64::max,
-                )
+    let mut gaps: Vec<f64> = node
+        .children
+        .windows(2)
+        // two bodies of an `if` have a rule between them
+        .map(|pair| match pair[0].heading == pair[1].heading {
+            true => style.padding,
+            false => 2.0 * style.padding,
         })
-        .collect()
+        .collect();
+    for link in node.links.iter().filter(|link| !skips(link)) {
+        let words: Vec<&String> = [&link.ends.0, &link.ends.1, &link.label]
+            .into_iter()
+            .flatten()
+            .collect();
+        let said: f64 = words.iter().map(|word| style.text_width(word)).sum();
+        let room = (said + (words.len() + 1) as f64 * style.padding).max(style.h_gap);
+        if let Some(gap) = gaps.get_mut(link.from.min(link.to)) {
+            *gap = gap.max(room);
+        }
+    }
+    gaps
 }
 
 fn child_sizes(node: &Node, style: &Style) -> Vec<(f64, f64)> {

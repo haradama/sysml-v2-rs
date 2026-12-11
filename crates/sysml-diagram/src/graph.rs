@@ -141,6 +141,9 @@ pub enum Shape {
     Cross,
     /// The folded-corner note a comment is written in (`comment-node`).
     Note,
+    /// The folder of a package nothing drawn is in, where a line ends at
+    /// it. One that holds anything is a [`Group`].
+    Package,
 }
 
 /// The shape the standard draws an action- or state-flow node with. The
@@ -218,34 +221,53 @@ pub struct Inside {
 /// the canvas, and `first start; then a; ... then done;` was drawn as
 /// a flow with neither a beginning nor an end.
 ///
-/// And the definition's own ports, which a connection inside it runs to
-/// when it delegates through one: `connect p to a.q;` in `part def Sys {
-/// port p; part a; }`. A port is no box, so the port on the boundary was
-/// on the canvas nowhere, and every such connection would be dropped in
-/// silence.
+/// And the definition's own features that are no box of the view, where a
+/// line ends at one: the port a connection delegates through (`connect p
+/// to a.q;` in `part def Sys { port p; part a; }`), and the parameter a
+/// flow comes from or goes to (`flow-end-node = parameter | proxy`). Each
+/// was on the canvas nowhere, and every such line dropped in silence.
 #[derive(Default)]
 struct EndsOfFlow {
     start: Option<usize>,
     done: Option<usize>,
-    ports: HashMap<ElementId, usize>,
+    /// By name: a feature declared again nearer is the one feature.
+    features: HashMap<String, usize>,
 }
 
 impl EndsOfFlow {
     /// The node `target` is drawn as, where it is `start`, `done` or one of
-    /// the definition's own ports.
+    /// the definition's own features.
     fn at(
         &mut self,
         model: &Model,
         members: &[ElementId],
         target: ElementId,
+        control: bool,
         nodes: &mut Vec<Node>,
     ) -> Option<usize> {
-        if model.kind(target).is_a(ElementKind::PortUsage) && members.contains(&target) {
-            return Some(*self.ports.entry(target).or_insert_with(|| {
-                let name = model.effective_name(target).unwrap_or_default();
+        let target = members
+            .iter()
+            .copied()
+            .find(|&it| !is_box(model, it) && redefined(model, it).any(|gone| gone == target))
+            .unwrap_or(target);
+        let kind = model.kind(target);
+        let name = model.effective_name(target)?;
+        let own = members.contains(&target)
+            && !kind.is_a(ElementKind::Connector)
+            && !kind.is_a(ElementKind::TransitionUsage)
+            // a flow of control is between things that happen
+            && (!control || kind.is_a(ElementKind::OccurrenceUsage))
+            && !library_feature(model, target);
+        if own {
+            return Some(*self.features.entry(name.to_string()).or_insert_with(|| {
                 nodes.push(Node {
                     id: target,
-                    keyword: box_keyword(model, target),
+                    keyword: match (direction_of(model, target), box_keyword(model, target)) {
+                        (None, keyword) => keyword,
+                        // a bare parameter is no more than its direction
+                        (Some(way), _) if kind == ElementKind::ReferenceUsage => way.to_string(),
+                        (Some(way), keyword) => format!("{way} {keyword}"),
+                    },
                     name: box_label(model, target, name),
                     compartments: Vec::new(),
                     is_abstract: is_abstract(model, target),
@@ -260,7 +282,7 @@ impl EndsOfFlow {
                 nodes.len() - 1
             }));
         }
-        let (slot, shape) = match model.name(target)? {
+        let (slot, shape) = match name {
             "start" => (&mut self.start, Shape::Initial),
             "done" => (&mut self.done, Shape::Final),
             _ => return None,
@@ -790,6 +812,81 @@ pub struct Diagram {
     /// view is partitioned by, empty where nothing says who performs
     /// what. A node in no lane is drawn in the view alongside them.
     pub lanes: Vec<Lane>,
+    /// What the model says between things of which one at least is not on
+    /// the canvas, each in a few words: `dependency from A to Integer`.
+    /// The view leaves the line out, and whoever draws it can say so.
+    pub not_drawn: Vec<String>,
+}
+
+/// Where one end of a line is drawn: a box, or a part drawn inside it, or
+/// a package, which is a frame or a box once every box is known.
+#[derive(Clone, PartialEq)]
+enum Spot {
+    Box(usize, Option<Inside>),
+    Package(ElementId),
+}
+
+/// What is left to settle of the lines drawn so far.
+#[derive(Default)]
+struct Loose {
+    /// The ends that are packages: which edge, whether it is the end the
+    /// line reaches, and the package.
+    packages: Vec<(usize, bool, ElementId)>,
+    /// [`Diagram::not_drawn`].
+    not_drawn: Vec<String>,
+}
+
+/// Draw a line between two spots, and say whether there was one to draw.
+/// Two parts of one box are joined inside it, where it is drawn.
+fn join(
+    (from, to): (&Spot, &Spot),
+    relation: Relation,
+    label: Option<String>,
+    nodes: &mut [Node],
+    edges: &mut Vec<Edge>,
+    loose: &mut Loose,
+) {
+    let mut edge = Edge {
+        from: 0,
+        to: 0,
+        relation,
+        roles: (None, None),
+        frames: (None, None),
+        inside: (None, None),
+        ends: (None, None),
+        label,
+    };
+    match (from, to) {
+        (Spot::Box(at, Some(one)), Spot::Box(other, Some(two))) if at == other => {
+            (edge.from, edge.to) = (one.child, two.child);
+            nodes[*at].links.push(edge);
+            return;
+        }
+        _ => {}
+    }
+    for (spot, second) in [(from, false), (to, true)] {
+        let (at, within) = match second {
+            false => (&mut edge.from, &mut edge.inside.0),
+            true => (&mut edge.to, &mut edge.inside.1),
+        };
+        match spot {
+            Spot::Box(node, inside) => (*at, *within) = (*node, inside.clone()),
+            Spot::Package(package) => loose.packages.push((edges.len(), second, *package)),
+        }
+    }
+    edges.push(edge);
+}
+
+/// What an element is called where the drawing says it left it out:
+/// `A::m` for a feature, which no box of its own names.
+fn mentioned(model: &Model, element: ElementId) -> String {
+    let name = called(model, element).map_or_else(|| keyword(model.kind(element)), spelled);
+    let owner = model.owner(element);
+    let owner = owner.filter(|&owner| model.kind(owner).is_a(ElementKind::Type));
+    match owner.and_then(|owner| called(model, owner)) {
+        Some(owner) => format!("{}::{name}", spelled(owner)),
+        None => name,
+    }
 }
 
 /// Collect every named definition owned (directly or transitively) by one of
@@ -1147,9 +1244,17 @@ pub fn definition_diagram_with_imports(
     }
     say_who_satisfies(model, &mut nodes, &index);
     // most dependencies are written in a package rather than inside a
-    // definition, and a package is not one of the boxes
+    // definition, and may be between packages
+    let mut loose = Loose::default();
+    let place = |id: ElementId| match index.get(&id) {
+        Some(&at) => Some(Spot::Box(at, None)),
+        None => (model.kind(id).is_a(ElementKind::Package)
+            && model.name(id).is_some()
+            && seen.contains(&id))
+        .then_some(Spot::Package(id)),
+    };
     for &id in &scope {
-        dependencies_of(model, id, &index, &mut nodes, &mut edges);
+        dependencies_of(model, id, &place, &mut nodes, &mut edges, &mut loose);
     }
     // What a definition relates to that is not on the canvas is said in
     // words rather than left unsaid: `relationships-compartment-element =
@@ -1191,25 +1296,59 @@ pub fn definition_diagram_with_imports(
     }
     // a comment is a node of the drawing too, joined to what it is about
     for &id in &scope {
-        notes_of(model, id, &index, &mut nodes, &mut edges);
+        let spots = (&index, &place as Place);
+        notes_of(model, id, spots, &mut nodes, &mut edges, &mut loose);
     }
     // What a package documents about itself is a `documentation-node`
     // inside it: a package is a frame and has no compartment to write
     // prose in. Only a package that is drawn has an inside to hold one.
+    // So is a comment or an annotation that names nothing it is about,
+    // which is about the package it is written in.
+    let round = |node: &Node| {
+        enclosing_packages(model, node.id)
+            .into_iter()
+            .map(|it| it.0)
+    };
     let framed: HashSet<ElementId> = nodes
         .iter()
-        .flat_map(|node| enclosing_packages(model, node.id))
-        .map(|(package, _)| package)
+        .flat_map(round)
+        .chain(loose.packages.iter().map(|it| it.2))
         .collect();
     for &id in &scope {
-        let documents = model.kind(id) == ElementKind::Documentation
-            && model.owner(id).is_some_and(|owner| framed.contains(&owner));
-        if let Some(note) = note_of(model, id).filter(|_| documents) {
-            nodes.push(note);
+        let about = model.owner(id).filter(|owner| framed.contains(owner));
+        if about.is_some() && annotated(model, id).is_empty() {
+            nodes.extend(note_of(model, id));
         }
+    }
+    // A package that a line ends at and nothing drawn is in is the figure
+    // of a package with nothing in it. The innermost first, since one
+    // drawn inside another makes a frame of that.
+    let mut empty: Vec<ElementId> = loose.packages.iter().map(|it| it.2).collect();
+    empty.sort_by_key(|&package| std::cmp::Reverse(enclosing_packages(model, package).len()));
+    for package in empty {
+        let framed = nodes.iter().flat_map(round).any(|it| it == package);
+        if framed || nodes.iter().any(|node| node.id == package) {
+            continue;
+        }
+        let mut node = initial_node(package);
+        node.name = model.name(package).unwrap_or_default().to_string();
+        node.shape = Shape::Package;
+        index.insert(package, nodes.len());
+        nodes.push(node);
     }
 
     let (groups, framed) = packages_of(model, &nodes);
+    let drawn = |package| drawn_as(package, &index, (&groups, &framed));
+    let spots = loose.packages.into_iter();
+    for (at, second, (held, frame)) in
+        spots.filter_map(|(at, second, package)| Some((at, second, drawn(package)?)))
+    {
+        let edge = &mut edges[at];
+        match second {
+            false => (edge.from, edge.frames.0) = (held, frame),
+            true => (edge.to, edge.frames.1) = (held, frame),
+        }
+    }
     imports_of(
         model,
         &scope,
@@ -1224,7 +1363,27 @@ pub fn definition_diagram_with_imports(
         edges,
         groups,
         lanes: Vec::new(),
+        not_drawn: loose.not_drawn,
     }
+}
+
+/// What an element of a general view is drawn as: a box, or a frame and a
+/// box inside it for whoever follows only boxes.
+fn drawn_as(
+    element: ElementId,
+    index: &HashMap<ElementId, usize>,
+    (groups, framed): (&[Group], &[ElementId]),
+) -> Option<(usize, Option<usize>)> {
+    if let Some(&at) = index.get(&element) {
+        return Some((at, None));
+    }
+    let frame = framed.iter().position(|&package| package == element)?;
+    let held = groups[frame..]
+        .iter()
+        .enumerate()
+        .take_while(|(below, group)| *below == 0 || group.depth > groups[frame].depth)
+        .find_map(|(_, group)| group.nodes.first().copied())?;
+    Some((held, Some(frame)))
 }
 
 /// The imports and the exposes written in `scope`, each as the dashed
@@ -1244,19 +1403,7 @@ fn imports_of(
     (groups, framed): (&[Group], &[ElementId]),
     edges: &mut Vec<Edge>,
 ) {
-    // a box, or a frame and a box inside it for whoever follows only boxes
-    let drawn_as = |element: ElementId| -> Option<(usize, Option<usize>)> {
-        if let Some(&at) = index.get(&element) {
-            return Some((at, None));
-        }
-        let frame = framed.iter().position(|&package| package == element)?;
-        let held = groups[frame..]
-            .iter()
-            .enumerate()
-            .take_while(|(below, group)| *below == 0 || group.depth > groups[frame].depth)
-            .find_map(|(_, group)| group.nodes.first().copied())?;
-        Some((held, Some(frame)))
-    };
+    let drawn_as = |element| drawn_as(element, index, (groups, framed));
     for &id in scope {
         let kind = model.kind(id);
         if !kind.is_a(ElementKind::Import) {
@@ -1367,7 +1514,10 @@ fn is_usage_node(model: &Model, usage: ElementId, index: &HashMap<ElementId, usi
         && !kind.is_a(ElementKind::TransitionUsage)
         && !kind.is_a(ElementKind::SatisfyRequirementUsage)
         && !kind.is_a(ElementKind::MetadataFeature);
-    let packaged = node && model.kind(owner).is_a(ElementKind::Package);
+    // (a file that writes no `package` has its members in the namespace
+    // at the root of it, which is no type either)
+    let holder = model.kind(owner);
+    let packaged = node && holder.is_a(ElementKind::Namespace) && !holder.is_a(ElementKind::Type);
     // what a drawn type owns as a feature of it, and nothing a keyworded
     // line already joins to it (`perform action a : A;`)
     //
@@ -1554,8 +1704,8 @@ fn enclosing_packages(model: &Model, element: ElementId) -> Vec<(ElementId, &str
 ///
 /// The same shape serves a `part def`, a `state def` and an `action def`,
 /// because all three are children of the definition related by a two-ended
-/// statement. Edges whose ends leave the definition, and self-edges
-/// between two features of one box, are left undrawn.
+/// statement. A line with an end that leaves the definition is not
+/// drawn, and is listed in [`Diagram::not_drawn`].
 pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<ElementId, usize> = HashMap::new();
@@ -1570,7 +1720,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         .flat_map(|&member| redefined(model, member).map(move |gone| (gone, member)))
         .collect();
     for &child in &members {
-        if !is_box(model, child) {
+        if !is_box(model, child) && !is_held(model, child) {
             continue;
         }
         if let Some(&at) = redefiners.get(&child).and_then(|by| index.get(by)) {
@@ -1642,11 +1792,12 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             features.retain(|(label, _)| *label != EXPRESSION);
         }
         // whatever became a box inside is not also a compartment line
-        let nested: HashSet<&str> = children
+        let nested: HashSet<String> = children
             .iter()
             .filter_map(|child| model.effective_name(child.id))
+            .map(spelled)
             .collect();
-        features.retain(|(_, feature)| !nested.contains(feature.name.as_str()));
+        features.retain(|(_, feature)| !nested.contains(&feature.name));
         index.insert(child, nodes.len());
         nodes.push(Node {
             id: child,
@@ -1680,8 +1831,11 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
     // drawn as is made once and every one of them leaves it.
     let mut entry: Option<usize> = None;
     let mut ends_of_flow = EndsOfFlow::default();
+    let mut loose = Loose::default();
     for &child in &members {
-        if let Some(&at) = index.get(&child) {
+        // (an item declared among the steps is no step, nor a parameter)
+        let step = is_box(model, child) || model.kind(child) == ElementKind::OccurrenceUsage;
+        if let Some(&at) = index.get(&child).filter(|_| step) {
             previous = Some(at);
         }
         if model.kind(child).is_a(ElementKind::SatisfyRequirementUsage) {
@@ -1690,6 +1844,20 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         }
 
         let ends = connector_ends(model, child);
+        // what a statement of the model's own leaves out of the drawing
+        let dropped = || {
+            let kind = model.kind(child);
+            let ends: Vec<String> = ends
+                .iter()
+                .map(|end| {
+                    let chain = [&[end.target][..], &end.beyond[..]].concat();
+                    path(model, &chain)
+                })
+                .collect();
+            (kind.is_a(ElementKind::Connector) || kind.is_a(ElementKind::TransitionUsage))
+                .then(|| format!("{} {}", keyword(kind), ends.join(" to ")))
+                .filter(|_| !library_feature(model, child))
+        };
         // `then J;` names only where the flow goes. Its source is whatever
         // stands before it, and when nothing does -- `entry; then off;` --
         // it is the filled circle a machine starts at.
@@ -1701,7 +1869,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                 let to = index
                     .get(&only.target)
                     .copied()
-                    .or_else(|| ends_of_flow.at(model, &members, only.target, &mut nodes));
+                    .or_else(|| ends_of_flow.at(model, &members, only.target, true, &mut nodes));
                 if let Some(to) = to {
                     let from = previous.or(entry).unwrap_or_else(|| {
                         nodes.push(initial_node(child));
@@ -1740,6 +1908,15 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         // would say that end relates the others, which is not what an
         // n-ary connection means.
         if ends.len() > 2 && !directed {
+            for end in &ends {
+                if index.contains_key(&end.target) {
+                    continue;
+                }
+                match ends_of_flow.at(model, &members, end.target, false, &mut nodes) {
+                    Some(at) => drop(index.insert(end.target, at)),
+                    None => loose.not_drawn.extend(dropped()),
+                }
+            }
             push_n_ary(
                 model, child, &ends, &index, relation, &mut nodes, &mut edges,
             );
@@ -1751,7 +1928,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         let from = match index
             .get(&first.target)
             .copied()
-            .or_else(|| ends_of_flow.at(model, &members, first.target, &mut nodes))
+            .or_else(|| ends_of_flow.at(model, &members, first.target, directed, &mut nodes))
         {
             Some(at) => at,
             // `entry; then off;` runs from the empty action an `entry`
@@ -1762,14 +1939,18 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                     nodes.push(initial_node(child));
                     nodes.len() - 1
                 }),
-            None => continue,
+            None => {
+                loose.not_drawn.extend(dropped());
+                continue;
+            }
         };
         for second in rest {
             let Some(to) = index
                 .get(&second.target)
                 .copied()
-                .or_else(|| ends_of_flow.at(model, &members, second.target, &mut nodes))
+                .or_else(|| ends_of_flow.at(model, &members, second.target, directed, &mut nodes))
             else {
+                loose.not_drawn.extend(dropped());
                 continue;
             };
             // A state that handles an event and stays where it is is the
@@ -1777,14 +1958,48 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             // was never handled. Anything else joining a box to itself is
             // a box standing for two declarations that redefine one
             // another, which is no line to draw.
-            let inside = (
+            let mut inside = (
                 part_inside(&within, from, first, directed),
                 part_inside(&within, to, second, directed),
             );
+            // two ends in one box are joined there, however far into its
+            // parts each of them reaches
+            if from == to && !directed {
+                inside = (
+                    deep_inside(model, &within, from, first),
+                    deep_inside(model, &within, to, second),
+                );
+            }
+            let child_of = |end: &Option<Inside>| end.as_ref().map(|it| it.child);
             if from == to
-                && inside == (None, None)
+                && child_of(&inside.0) == child_of(&inside.1)
                 && !model.kind(child).is_a(ElementKind::TransitionUsage)
             {
+                loose.not_drawn.extend(dropped());
+                continue;
+            }
+            // `off_to_on / send action`, after the UML convention of
+            // naming the step and then what it does
+            let label = connector_label(model, child, relation);
+            // a transition names its states twice over; only a
+            // connection's port labels add anything
+            let roles = match directed {
+                true => (None, None),
+                false => (end_role(first), end_role(second)),
+            };
+            // between two parts of the box it is a line of the box's own,
+            // as one written inside it would be
+            if let (true, Some(one), Some(other)) = (from == to, &inside.0, &inside.1) {
+                nodes[from].links.push(Edge {
+                    from: one.child,
+                    to: other.child,
+                    relation,
+                    roles,
+                    frames: (None, None),
+                    inside: (None, None),
+                    ends: (one.port.clone(), other.port.clone()),
+                    label,
+                });
                 continue;
             }
             // an end that runs on to the part itself names no feature of
@@ -1800,21 +2015,16 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
                 from,
                 to,
                 relation,
-                // a transition names its states twice over; only a
-                // connection's port labels add anything
-                roles: if directed {
-                    (None, None)
-                } else {
-                    (end_role(first), end_role(second))
-                },
+                roles,
                 frames: (None, None),
                 inside,
                 ends,
-                // `off_to_on / send action`, after the UML convention of
-                // naming the step and then what it does
-                label: connector_label(model, child, relation),
+                label,
             });
         }
+    }
+    for &at in ends_of_flow.features.values() {
+        index.insert(nodes[at].id, at);
     }
     edges.extend(across_borders(model, &nodes, &index, &within));
     for (at, node) in nodes.iter_mut().enumerate() {
@@ -1894,12 +2104,32 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
     // as a general view does: a comment written in the definition about
     // one of its parts, or inside one of them, is a note of this view.
     // One about the definition itself is about the page and has no box to
-    // be joined to.
+    // be joined to. So are the dependencies between the parts, written in
+    // the definition or beside it.
+    let place = |id: ElementId| match index.get(&id) {
+        Some(&at) => Some(Spot::Box(at, None)),
+        // a part two boxes are each drawn with is neither one's
+        None => {
+            let mut held = within.iter().enumerate().filter_map(|(at, parts)| {
+                let child = *parts.get(&id)?;
+                Some(Spot::Box(at, Some(Inside { child, port: None })))
+            });
+            held.next().filter(|_| held.next().is_none())
+        }
+    };
+    let spots = (&index, &place as Place);
     for scope in nesting_owners(model, definition)
         .into_iter()
         .chain(members.iter().copied())
     {
-        notes_of(model, scope, &index, &mut nodes, &mut edges);
+        dependencies_of(model, scope, &place, &mut nodes, &mut edges, &mut loose);
+        notes_of(model, scope, spots, &mut nodes, &mut edges, &mut loose);
+    }
+    // (what is written beside the definition is mostly not about it, and is
+    // no loss to its view)
+    if let Some(beside) = model.owner(definition) {
+        let mut apart = Loose::default();
+        dependencies_of(model, beside, &place, &mut nodes, &mut edges, &mut apart);
     }
     // `perform-actions-swimlanes = (swimlane)*`: the view is partitioned
     // by who carries each node out, in the order the performers first
@@ -1923,6 +2153,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         edges,
         groups: Vec::new(),
         lanes,
+        not_drawn: loose.not_drawn,
     }
 }
 
@@ -1948,6 +2179,20 @@ fn part_inside(
     Some(Inside { child, port: None })
 }
 
+/// [`part_inside`], of an end that may reach past the part: what it reaches
+/// there is a port of it.
+fn deep_inside(
+    model: &Model,
+    within: &[HashMap<ElementId, usize>],
+    at: usize,
+    end: &End,
+) -> Option<Inside> {
+    let (next, deeper) = end.beyond.split_first()?;
+    let child = *within.get(at)?.get(next)?;
+    let port = (!deeper.is_empty()).then(|| path(model, deeper));
+    Some(Inside { child, port })
+}
+
 /// The lines a box declares between a part drawn inside it and something
 /// that is not: a state beside it, the box itself, or a port on its border.
 ///
@@ -1967,13 +2212,13 @@ fn across_borders(
             continue;
         }
         let on_border = |target: ElementId| {
-            let name = model.effective_name(target)?;
+            let name = spelled(model.effective_name(target)?);
             node.compartments
                 .iter()
                 .filter(|held| matches!(held.label, "ports" | "parameters"))
                 .flat_map(|held| &held.lines)
                 .any(|line| line.name == name)
-                .then(|| name.to_string())
+                .then_some(name)
         };
         let owners = nesting_owners(model, node.id);
         for child in owners.iter().flat_map(|&owner| model.owned(owner)) {
@@ -2141,7 +2386,8 @@ fn push_n_ary(
 /// attaches to the whole of `tank`, and a square labelled `tank` on the
 /// box already labelled `tank` says nothing twice.
 fn rolename(model: &Model, end: &End) -> Option<String> {
-    let named = !end.role.is_empty() && model.effective_name(end.target) != Some(&end.role);
+    let target = model.effective_name(end.target).map(spelled);
+    let named = !end.role.is_empty() && target.as_ref() != Some(&end.role);
     named.then(|| end.role.clone())
 }
 
@@ -2153,8 +2399,9 @@ fn rolename(model: &Model, end: &End) -> Option<String> {
 /// name nor anything after one writes nothing.
 fn end_role(end: &End) -> Option<String> {
     // an end declared with a type lends its name to the line already
-    let name = end.name.as_deref().filter(|&name| name != end.role);
-    let written = format!("{}{}", name.map(spelled).unwrap_or_default(), end.adornment);
+    let name = end.name.as_deref().map(spelled);
+    let name = name.filter(|name| *name != end.role).unwrap_or_default();
+    let written = format!("{name}{}", end.adornment);
     let written = written.trim();
     (!written.is_empty()).then(|| written.to_string())
 }
@@ -2572,8 +2819,9 @@ fn typed_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
     std::iter::once(end)
         .chain(model.owned(end).iter().copied())
         .find_map(|feature| {
-            let target = model.type_of(feature)?;
-            Some((target, model.name(feature).unwrap_or_default().to_string()))
+            // `end p2 : ~PD;` is joined to the `PD` it conjugates
+            let target = original_port(model, model.type_of(feature)?);
+            Some((target, model.name(feature).map(spelled).unwrap_or_default()))
         })
 }
 
@@ -2594,6 +2842,21 @@ fn is_box(model: &Model, element: ElementId) -> bool {
             .is_none_or(|satisfied| satisfied == element);
     }
     is_structure_box(kind)
+}
+
+/// Whether an element is one of the items or the occurrences an
+/// interconnection view holds beside the parts (`interconnection-element
+/// =| item | item-ref`). One with a direction is a parameter, and a portion
+/// is the thing itself at some time of it.
+fn is_held(model: &Model, element: ElementId) -> bool {
+    matches!(
+        model.kind(element),
+        ElementKind::ItemUsage | ElementKind::OccurrenceUsage
+    ) && direction_of(model, element).is_none()
+        && portion_kind(model, element).is_none()
+        && model.member_role(element).is_none()
+        && !model.flag(element, "isEnd")
+        && !library_feature(model, element)
 }
 
 /// Whether a usage is one of the things a definition is composed of,
@@ -2650,10 +2913,7 @@ fn connector_ends(model: &Model, connector: ElementId) -> Vec<End> {
             let (target, role) = chained_end(model, end).or_else(|| typed_end(model, end))?;
             Some(End {
                 target,
-                beyond: sysml_model::end_reaches(model, end)
-                    .into_iter()
-                    .skip(1)
-                    .collect(),
+                beyond: end_reaches(model, end).into_iter().skip(1).collect(),
                 role,
                 name: model.name(end).map(str::to_string),
                 adornment: end_adornment(model, end),
@@ -2735,19 +2995,50 @@ fn end_adornment(model: &Model, end: ElementId) -> String {
     out
 }
 
+/// [`sysml_model::end_reaches`], of a model read from a document as well:
+/// one writes `chainingFeature` out, empty, on an end that is no chain, and
+/// what the end refers to is then still to be read.
+pub(crate) fn end_reaches(model: &Model, end: ElementId) -> Vec<ElementId> {
+    let mut reached = sysml_model::end_reaches(model, end);
+    let chain_of = |it| match model.maybe(it, "chainingFeature") {
+        Some(Value::RefList(chain)) => Some(chain.clone()),
+        _ => None,
+    };
+    if chain_of(end).is_some_and(|chain| chain.is_empty()) {
+        // what a flow's end is said to redefine by being one is nothing
+        // the flow reaches
+        reached.retain(|&it| model.owner(it).is_some() && !library_feature(model, it));
+        let named = model.owned(end).iter().find_map(|&rel| {
+            (model.kind(rel) == ElementKind::ReferenceSubsetting)
+                .then(|| model.get(rel, "referencedFeature")?.as_id())
+                .flatten()
+        });
+        let chain = named.and_then(chain_of).filter(|chain| !chain.is_empty());
+        reached.splice(0..0, chain.unwrap_or_else(|| named.into_iter().collect()));
+    }
+    reached
+}
+
 /// An end written inline, as `connect w.hub to a.mount`.
 fn chained_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
-    let chain = sysml_model::end_reaches(model, end);
+    let chain = end_reaches(model, end);
     let (part, reached) = chain.split_first()?;
     // `connect w.hub.pin to ...` reaches past the box's own features, and
     // the standard stands a proxy in for what it reached: `proxy-label =
     // '.'? FeatureChainMember`, the chain itself. Naming only its last
     // step would say `w` declares a `pin`.
-    let named: Vec<&str> = reached
+    Some((*part, path(model, reached)))
+}
+
+/// The names of a chain's steps as the notation writes them, `x.'data in'`:
+/// what a compartment calls each, so that a line finds the port it ends at.
+fn path(model: &Model, steps: &[ElementId]) -> String {
+    let named: Vec<String> = steps
         .iter()
-        .filter_map(|&step| model.name(step))
+        .filter_map(|&step| model.effective_name(step))
+        .map(spelled)
         .collect();
-    Some((*part, named.join(".")))
+    named.join(".")
 }
 
 /// One edge per client-supplier pair of every `dependency` in scope.
@@ -2759,104 +3050,85 @@ fn chained_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
 fn dependencies_of(
     model: &Model,
     scope: ElementId,
-    index: &HashMap<ElementId, usize>,
+    place: Place,
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
+    loose: &mut Loose,
 ) {
     for &child in model.owned(scope) {
         if model.kind(child) != ElementKind::Dependency {
             continue;
         }
-        let drawn = |property| match model.maybe(child, property) {
+        let named = |property| match model.maybe(child, property) {
             // a dependency whose names went unresolved has neither list
-            Some(Value::RefList(ends)) => ends
-                .iter()
-                .filter_map(|end| index.get(end).copied())
-                .collect(),
+            Some(Value::RefList(ends)) => ends.clone(),
             _ => Vec::new(),
         };
-        let (clients, suppliers): (Vec<usize>, Vec<usize>) = (drawn("client"), drawn("supplier"));
-        let named = model.name(child).map(str::to_string);
+        let (clients, suppliers) = (named("client"), named("supplier"));
+        let drawn = |ends: &[ElementId]| -> Vec<Spot> {
+            ends.iter().filter_map(|&end| place(end)).collect()
+        };
+        // the ends off the canvas, after the word that says which they are
+        let left_out = |word: &str, ends: &[ElementId]| {
+            let names: Vec<String> = ends
+                .iter()
+                .filter(|&&end| place(end).is_none())
+                .map(|&end| mentioned(model, end))
+                .collect();
+            (!names.is_empty()).then(|| format!("{word} {}", names.join(", ")))
+        };
+        let off_canvas = || {
+            left_out("from", &clients)
+                .into_iter()
+                .chain(left_out("to", &suppliers))
+        };
+        let (from, to) = (drawn(&clients), drawn(&suppliers));
+        let name = model.name(child).map(str::to_string);
         // `n-ary-dependency = &n-ary-association-dot (link &element-node)+`,
         // and the standard's note has it: two or more of either end makes
         // it n-ary, and then the links meet at a dot rather than crossing
         // pairwise.
-        if clients.len() > 1 || suppliers.len() > 1 {
+        if from.len() > 1 || to.len() > 1 {
             // An end off the canvas is named beside the dot: `dependency
             // from A, B to ScalarValues::Integer` drawn as a dot joining
             // `A` and `B` and nothing else reads as a relationship between
             // the two clients.
-            let off_canvas = |property, word: &str| match model.maybe(child, property) {
-                Some(Value::RefList(ends)) => {
-                    let names: Vec<&str> = ends
-                        .iter()
-                        .filter(|end| !index.contains_key(end))
-                        .filter_map(|&end| called(model, end))
-                        .collect();
-                    (!names.is_empty()).then(|| format!("{word} {}", names.join(", ")))
-                }
-                _ => None,
-            };
-            let said: Vec<String> = named
-                .into_iter()
-                .chain(off_canvas("client", "from"))
-                .chain(off_canvas("supplier", "to"))
-                .collect();
-            let dot = nodes.len();
-            nodes.push(Node {
-                id: child,
-                name: said.join(" "),
-                keyword: String::new(),
-                compartments: Vec::new(),
-                is_abstract: false,
-                rounded: false,
-                dashed: false,
-                shape: Shape::ConnectionDot,
-                children: Vec::new(),
-                links: Vec::new(),
-                heading: None,
-                doors: 0,
-            });
-            for (at, relation) in clients
-                .into_iter()
-                .map(|at| (at, Relation::Client))
-                .chain(suppliers.into_iter().map(|at| (at, Relation::Dependency)))
-            {
-                let (from, to) = match relation {
-                    Relation::Client => (at, dot),
-                    _ => (dot, at),
-                };
-                edges.push(Edge {
-                    from,
-                    to,
-                    relation,
-                    roles: (None, None),
-                    frames: (None, None),
-                    inside: (None, None),
-                    ends: (None, None),
-                    label: None,
-                });
+            let said: Vec<String> = name.into_iter().chain(off_canvas()).collect();
+            let dot = Spot::Box(nodes.len(), None);
+            let mut node = initial_node(child);
+            node.name = said.join(" ");
+            node.shape = Shape::ConnectionDot;
+            nodes.push(node);
+            for end in &from {
+                join((end, &dot), Relation::Client, None, nodes, edges, loose);
+            }
+            for end in &to {
+                join((&dot, end), Relation::Dependency, None, nodes, edges, loose);
             }
             continue;
         }
-        for &from in &clients {
-            for &to in &suppliers {
-                if from != to {
-                    edges.push(Edge {
-                        from,
-                        to,
-                        relation: Relation::Dependency,
-                        roles: (None, None),
-                        frames: (None, None),
-                        inside: (None, None),
-                        ends: (None, None),
-                        label: named.clone(),
-                    });
-                }
+        match (&from[..], &to[..]) {
+            ([from], [to]) if from != to => {
+                join((from, to), Relation::Dependency, name, nodes, edges, loose);
             }
+            _ => {}
+        }
+        // (one the standard library writes is none of the author's)
+        if off_canvas().next().is_some() && !library_feature(model, child) {
+            let all = |ends: &[ElementId]| -> Vec<String> {
+                ends.iter().map(|&end| mentioned(model, end)).collect()
+            };
+            loose.not_drawn.push(format!(
+                "dependency from {} to {}",
+                all(&clients).join(", "),
+                all(&suppliers).join(", ")
+            ));
         }
     }
 }
+
+/// Where a view draws an element, where it does.
+type Place<'a> = &'a dyn Fn(ElementId) -> Option<Spot>;
 
 /// One edge per thing a definition or usage asserts, assumes, requires,
 /// frames, performs, exhibits or includes.
@@ -3970,17 +4242,21 @@ fn features_except(
             .filter(|_| model.name(child).is_some())
             .map(spelled)
             .unwrap_or_default();
+        let prefix = usage_prefix(model, child);
+        // only the compartment that holds every kind has to say which kind
+        // a line is, and `ref r;` has said it
+        let keyword = match compartment {
+            "features" if !prefix.split(' ').any(|word| word == "ref") => {
+                keyword(model.kind(child))
+            }
+            _ => String::new(),
+        };
         out.push((
             compartment,
             Feature {
                 inherited: false,
-                prefix: usage_prefix(model, child),
-                // only the compartment that holds every kind has to say
-                // which kind a line is
-                keyword: match compartment {
-                    "features" => keyword(model.kind(child)),
-                    _ => String::new(),
-                },
+                prefix,
+                keyword,
                 redefines,
                 short_name,
                 name: spelled(name),
@@ -4106,6 +4382,11 @@ fn usage_prefix(model: &Model, usage: ElementId) -> String {
     }
     if model.flag(usage, "isVariation") {
         words.push("variation");
+    } else if model.kind(usage) == ElementKind::FlowUsage && model.flag(usage, "isAbstract") {
+        // being abstract is what makes a flow a message, and `message` is
+        // what the notation has for it: `flows-compartment-element = ...
+        // 'message' MessageDeclaration`
+        words.push("message");
     } else if model.flag(usage, "isAbstract") {
         words.push("abstract");
     }
@@ -4176,9 +4457,10 @@ fn is_until_argument(model: &Model, owner: ElementId, member: ElementId) -> bool
 fn notes_of(
     model: &Model,
     scope: ElementId,
-    index: &HashMap<ElementId, usize>,
+    (index, place): (&HashMap<ElementId, usize>, Place),
     nodes: &mut Vec<Node>,
     edges: &mut Vec<Edge>,
+    loose: &mut Loose,
 ) {
     // what an element documents about itself is its own
     // `documentation-compartment`, and no note beside it
@@ -4188,30 +4470,32 @@ fn notes_of(
         .filter(|&&child| model.kind(child) != ElementKind::Documentation)
         .filter_map(|&child| Some((child, note_of(model, child)?)));
     for (child, note) in written {
-        let named: Vec<ElementId> = model
-            .owned(child)
-            .iter()
-            .filter(|&&rel| model.kind(rel) == ElementKind::Annotation)
-            .filter_map(|&rel| model.get(rel, "annotatedElement")?.as_id())
-            .collect();
+        let named = annotated(model, child);
         // What a note is about is a box, or a line of one:
         // `annotation-link` may end on an
         // `element-inside-textual-compartment`, the feature where its
         // owner's box lists it. `comment about B::u` with `u` a line of
         // `B` is joined to that line and not left out for want of a box.
-        let mut about: Vec<(usize, Option<String>)> = named
-            .iter()
-            .filter_map(|target| match index.get(target) {
-                Some(&at) => Some((at, None)),
-                None => {
-                    let at = *index.get(&model.owner(*target)?)?;
-                    let line = spelled(model.effective_name(*target)?);
-                    lines(&nodes[at])
-                        .any(|listed| listed.name == line)
-                        .then_some((at, Some(line)))
-                }
-            })
-            .collect();
+        let line_of = |target: ElementId| {
+            let at = *index.get(&model.owner(target)?)?;
+            let line = spelled(model.effective_name(target)?);
+            lines(&nodes[at])
+                .any(|listed| listed.name == line)
+                .then_some((Spot::Box(at, None), Some(line)))
+        };
+        let mut about: Vec<(Spot, Option<String>)> = Vec::new();
+        for &target in &named {
+            let spot = place(target).map(|spot| (spot, None));
+            match spot.or_else(|| line_of(target)) {
+                Some(drawn) => about.push(drawn),
+                None if library_feature(model, child) => {}
+                None => loose.not_drawn.push(format!(
+                    "{} about {}",
+                    keyword(model.kind(child)),
+                    mentioned(model, target)
+                )),
+            }
+        }
         // `#Safety part def Boiler;` -- `PrefixMetadataAnnotation :
         // Annotation = '#' annotatingElement = PrefixMetadataUsage`, so
         // what a prefix annotates is whatever it stands before. Only
@@ -4220,31 +4504,41 @@ fn notes_of(
         // drawn, not about `A`.
         if named.is_empty() {
             let owner = model.owner(child).and_then(|owner| index.get(&owner));
-            about.extend(owner.map(|&at| (at, None)));
+            about.extend(owner.map(|&at| (Spot::Box(at, None), None)));
         }
         if about.is_empty() {
             continue;
         }
-        let from = nodes.len();
+        let from = Spot::Box(nodes.len(), None);
         nodes.push(note);
         // the line carries nothing: what the note was declared as is
         // written inside it, and `rel-name` is the name of an annotation,
         // which the notation has no way to give one
         for (to, line) in about {
-            edges.push(Edge {
-                from,
-                to,
-                relation: Relation::Annotation,
-                roles: (None, None),
-                frames: (None, None),
-                inside: (None, None),
-                // the line of the box the link stops at, where it is
-                // about one
-                ends: (None, line),
-                label: None,
-            });
+            join(
+                (&from, &to),
+                Relation::Annotation,
+                None,
+                nodes,
+                edges,
+                loose,
+            );
+            // the line of the box the link stops at, where it is about one
+            if let Some(edge) = edges.last_mut() {
+                edge.ends.1 = line;
+            }
         }
     }
+}
+
+/// What an annotating element names as what it is about.
+fn annotated(model: &Model, element: ElementId) -> Vec<ElementId> {
+    model
+        .owned(element)
+        .iter()
+        .filter(|&&rel| model.kind(rel) == ElementKind::Annotation)
+        .filter_map(|&rel| model.get(rel, "annotatedElement")?.as_id())
+        .collect()
 }
 
 /// The note an annotating element is drawn as, when it is one.
@@ -4645,7 +4939,8 @@ fn multiplicity_of(model: &Model, usage: ElementId) -> Option<String> {
         Some(expression_text(model, *bound))
     };
     match (bound("bound"), bound("lowerBound"), bound("upperBound")) {
-        (Some(only), _, _) => Some(format!("[{only}]")),
+        // (a document lists its bounds, and says which is the upper one)
+        (Some(only), _, _) | (None, None, Some(only)) => Some(format!("[{only}]")),
         (None, Some(lower), Some(upper)) => Some(format!("[{lower}..{upper}]")),
         _ => None,
     }
@@ -10187,5 +10482,204 @@ mod notation_tests {
             .map(|node| lines(node).map(Feature::label).collect())
             .unwrap();
         assert_eq!(ports, ["pIn : ~PwrPort", "q : ~'a b'"]);
+    }
+
+    #[test]
+    fn a_line_between_two_parts_of_one_box_is_drawn_inside_it_wherever_it_is_written() {
+        let diagram = internal(
+            "part def P {\n\
+             \tpart a { part x { port p; } part y { port q; } }\n\
+             \tpart b;\n\
+             \tconnect a.x to a.y;\n\
+             \tconnect a.x.p to a.y.q;\n\
+             \tconnect a to b;\n\
+             }\n",
+            "P",
+        );
+        let a = the_box(&diagram, "a");
+        let links: Vec<_> = a
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.from,
+                    link.to,
+                    link.ends.0.as_deref(),
+                    link.ends.1.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(links, [(0, 1, None, None), (0, 1, Some("p"), Some("q"))]);
+        assert_eq!(reaching(&diagram), [("a".to_string(), "b".to_string())]);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn a_port_whose_name_is_quoted_is_the_port_its_line_ends_at() {
+        let diagram = internal(
+            "part def T {\n\
+             \tpart a { port 'data in'; }\n\
+             \tpart b { port q; }\n\
+             \tconnect a.'data in' to b.q;\n\
+             }\n",
+            "T",
+        );
+        let a = the_box(&diagram, "a");
+        let listed: Vec<&str> = lines(a).map(|line| line.name.as_str()).collect();
+        assert_eq!(listed, ["'data in'"]);
+        assert_eq!(diagram.edges[0].ends.0.as_deref(), Some("'data in'"));
+    }
+
+    #[test]
+    fn a_usage_in_no_package_is_a_box_as_one_in_a_package_is() {
+        let usages = "attribute x;\nport pt;\noccurrence o;\nitem i;\n";
+        assert_eq!(names(&whole(usages)), ["x", "pt", "o", "i"]);
+        let packaged = whole(&format!("package P {{ {usages} }}\n"));
+        assert_eq!(names(&packaged), ["x", "pt", "o", "i"]);
+    }
+
+    #[test]
+    fn a_dependency_between_packages_joins_their_frames() {
+        let diagram = whole(
+            "package P { part def X; }\npackage Q { part def Y; }\n\
+             dependency from P to Q;\ndependency from P::X to Q;\n",
+        );
+        let frames: Vec<_> = diagram.edges.iter().map(|edge| edge.frames).collect();
+        assert_eq!(frames, [(Some(0), Some(1)), (None, Some(1))]);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn a_package_with_nothing_drawn_in_it_is_a_folder_where_a_line_ends() {
+        let diagram = whole(
+            "package Top { package A; package B; package Lonely; attribute z;\n\
+             \tdependency Use from A to B; }\n",
+        );
+        let shapes: Vec<_> = diagram
+            .nodes
+            .iter()
+            .map(|node| (node.name.as_str(), node.shape == Shape::Package))
+            .collect();
+        assert_eq!(shapes, [("z", false), ("A", true), ("B", true)]);
+        assert_eq!(
+            joined(&diagram),
+            [("A", "B", Relation::Dependency, Some("Use"))]
+        );
+        // and both are inside the package that holds them
+        assert_eq!(diagram.groups[0].nodes, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_comment_about_a_package_is_joined_to_its_frame() {
+        let diagram = whole("package Q { part def Z; }\ncomment about Q, Q::Z /* both */\n");
+        let ends: Vec<_> = diagram
+            .edges
+            .iter()
+            .map(|edge| (edge.relation, edge.frames))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                (Relation::Annotation, (None, Some(0))),
+                (Relation::Annotation, (None, None))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_to_what_is_not_drawn_is_counted_as_left_out() {
+        let diagram = whole(
+            "part def A { attribute m; }\npart def B;\n\
+             dependency from A::m to B;\ncomment c /* x */\ncomment about c /* y */\n",
+        );
+        assert_eq!(joined(&diagram), []);
+        assert_eq!(
+            diagram.not_drawn,
+            ["dependency from A::m to B", "comment about c"]
+        );
+    }
+
+    #[test]
+    fn a_dependency_between_two_parts_is_a_line_of_the_interconnection_view() {
+        let diagram = internal(
+            "part def T { part a; part b; dependency d from a to b; }\n",
+            "T",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [("a", "b", Relation::Dependency, Some("d"))]
+        );
+    }
+
+    #[test]
+    fn a_dependency_between_two_parts_of_one_box_is_drawn_inside_it() {
+        let diagram = internal(
+            "part def T { part a { part x; part y; } dependency from a::x to a::y; }\n",
+            "T",
+        );
+        assert!(diagram.edges.is_empty());
+        let links = &the_box(&diagram, "a").links;
+        assert_eq!((links[0].from, links[0].to), (0, 1));
+        assert_eq!(links[0].relation, Relation::Dependency);
+    }
+
+    #[test]
+    fn an_item_is_a_box_and_an_attribute_is_one_only_where_a_line_ends_at_it() {
+        let diagram = internal(
+            "part def P {\n\
+             \titem fuel; part tank; occurrence trip; attribute seen; attribute plain;\n\
+             \tconnect tank to fuel; connect trip to fuel; bind seen = tank;\n\
+             }\n",
+            "P",
+        );
+        let mut boxes = names(&diagram);
+        boxes.sort();
+        assert_eq!(boxes, ["fuel", "seen", "tank", "trip"]);
+        assert_eq!(diagram.edges.len(), 3);
+        assert!(diagram.not_drawn.is_empty());
+    }
+
+    #[test]
+    fn an_action_s_own_parameters_are_the_ends_of_the_lines_that_name_them() {
+        let diagram = internal(
+            "action def A {\n\
+             \tin a; out b; in unused;\n\
+             \taction s { in i; out o; }\n\
+             \tbind a = s.i;\n\
+             \tflow from s.o to b;\n\
+             }\n",
+            "A",
+        );
+        assert_eq!(
+            joined(&diagram),
+            [
+                ("a", "s", Relation::Binding, Some("=")),
+                ("s", "b", Relation::Flow, None)
+            ]
+        );
+        assert!(!names(&diagram).contains(&"unused"));
+    }
+
+    #[test]
+    fn an_interface_end_typed_by_a_conjugated_port_ends_on_the_port() {
+        for end in [
+            "end a : PD; end b : ~PD;",
+            "end port a : PD; end port b : ~PD;",
+        ] {
+            let diagram = whole(&format!("port def PD;\ninterface def I {{ {end} }}\n"));
+            let ends: Vec<_> = diagram
+                .edges
+                .iter()
+                .map(|edge| diagram.nodes[edge.to].name.as_str())
+                .collect();
+            assert_eq!(ends, ["PD", "PD"], "{end}");
+        }
+    }
+
+    #[test]
+    fn a_ref_says_so_once_and_a_message_is_a_message() {
+        let diagram = alone("part def D { ref r; ref part q; message m; }\n", "D");
+        let said: Vec<String> = lines(&diagram.nodes[0]).map(Feature::label).collect();
+        assert_eq!(said, ["ref r", "ref q", "message m"]);
     }
 }
