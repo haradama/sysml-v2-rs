@@ -44,6 +44,13 @@ usage at the end of the transition in `Actions::AcceptAction`).
   (breaking).
 - `xs->selectOne {in ref a { doc /* ... */ } ...}` keeps what the
   parameter's body says; the documentation was dropped.
+- `self` and `that` are names like any other where the library declares
+  them (`Base::Anything::self`, `Base::things::that`, and what redefines
+  them): `thisConnection = self` in `Flows::Message` names
+  `Actions::Action::self`, as the reference implementation's files have
+  it, and not the definition `Message`, which is no feature for a
+  feature reference to refer to. Without the library they still stand
+  for the type they are written in.
 - Ten sentences of the grammar's whose connector is left with one end
   when a name resolves to nothing are no longer checked: no text writes
   a connector with one end in its list, and they came back alike only

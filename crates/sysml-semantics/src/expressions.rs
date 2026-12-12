@@ -1146,6 +1146,22 @@ impl Workspace {
         if declared.is_some() {
             return declared;
         }
+        // KerML declares them: `Base::Anything::self` and `that`, which
+        // `Occurrence` and `Action` redefine. Each type has the one it
+        // inherits, and the name is read as any other, as the reference
+        // implementation's library files have `Flows::Message::
+        // thisConnection = self` name `Actions::Action::self`.
+        // One the model declares further out than the type is no `self`
+        // of the type's, which is why it is the library's alone that is
+        // taken.
+        if let Some(found) = self
+            .resolve_feature(elem, segments)
+            .filter(|&it| self.in_library(it))
+        {
+            return Some(found);
+        }
+        // Without the library there is none, and they stand for the type
+        // they are written in.
         let mut scope = self.model.owner(elem);
         while let Some(current) = scope {
             if self.model.kind(current).is_a(ElementKind::Type) {

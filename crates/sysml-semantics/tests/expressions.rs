@@ -590,3 +590,26 @@ fn a_metadata_access_names_the_element_it_reads() {
         checked.violations
     );
 }
+
+/// KerML declares `self`: `Base::Anything::self`, which `Occurrence`
+/// redefines, and `Part` again. With the library there, the name is read
+/// as any other and
+/// names the one the usage inherits -- as the reference implementation's
+/// library files have `Flows::Message::thisConnection = self` name
+/// `Actions::Action::self` -- and not the type it is written in.
+#[test]
+fn self_names_the_feature_the_library_declares() {
+    let mut ws = Workspace::new();
+    ws.load_dir(&sysml_corpus::library())
+        .expect("the library loads");
+    ws.add_file("m.sysml", "part def P { part q { ref part me = self; } }\n");
+    ws.resolve_all();
+    assert!(ws.unresolved().is_empty(), "{:?}", ws.unresolved());
+    let named: Vec<String> = ws
+        .references()
+        .iter()
+        .filter(|it| ws.qualified_name_of(it.from).starts_with("P::q::me"))
+        .map(|it| ws.qualified_name_of(it.target))
+        .collect();
+    assert_eq!(named, ["Parts::Part::self"]);
+}
