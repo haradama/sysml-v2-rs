@@ -383,6 +383,10 @@ pub struct Workspace {
     /// The declaration whose redefinition clause is being read, whose
     /// names are looked for in what its owner specializes.
     redefining: Option<ElementId>,
+    /// The declaration a name is read inside of rather than beside: the
+    /// local namespace of `satisfy r by p`'s `p` is the satisfaction,
+    /// which owns the subject parameter whose value it is.
+    read_inside: Option<ElementId>,
     /// Relationships by the element they name at the end their
     /// association owns -- the way `Feature::typing` is read -- with the
     /// size of the model they were indexed from. Read through
@@ -510,6 +514,7 @@ impl Clone for Workspace {
             declared: self.declared.clone(),
             expressions: self.expressions.clone(),
             redefining: None,
+            read_inside: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
             resolving: Vec::new(),
@@ -565,6 +570,7 @@ impl Workspace {
             declared: (0, HashMap::new()),
             expressions: Vec::new(),
             redefining: None,
+            read_inside: None,
             reverse: (0, HashMap::new()),
             in_progress: HashSet::new(),
             resolving: Vec::new(),

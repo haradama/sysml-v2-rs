@@ -1122,7 +1122,7 @@ impl Workspace {
         // has a `self` of its own, inherited, which a declaration further
         // out does not shadow.
         let mut scopes: Vec<ElementId> = Vec::new();
-        for scope in std::iter::successors(self.model.owner(elem), |&it| self.model.owner(it))
+        for scope in std::iter::successors(self.first_scope(elem), |&it| self.model.owner(it))
             .take_while(|&it| it != self.root)
         {
             scopes.push(scope);

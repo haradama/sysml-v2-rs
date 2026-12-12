@@ -51,6 +51,13 @@ usage at the end of the transition in `Actions::AcceptAction`).
   it, and not the definition `Message`, which is no feature for a
   feature reference to refer to. Without the library they still stand
   for the type they are written in.
+- `satisfy r by p` reads `p` inside the satisfaction, whose subject
+  parameter it is the value of, as the reference implementation does:
+  `satisfy requirement viewpointConformance by that` in `Views::View`
+  names `Base::things::that`, where it named the definition `View`.
+  The satisfied requirement's own subject is passed over -- the
+  satisfaction's subject redefines it -- so `by boiler` beside a
+  requirement with `subject boiler` still names the `boiler` beside.
 - Ten sentences of the grammar's whose connector is left with one end
   when a name resolves to nothing are no longer checked: no text writes
   a connector with one end in its list, and they came back alike only

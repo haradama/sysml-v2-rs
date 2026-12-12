@@ -450,7 +450,7 @@ impl Workspace {
                 return self.resolve_redefined(owner, name, exclude);
             }
         }
-        let mut scope = self.model.owner(elem);
+        let mut scope = self.first_scope(elem);
         while let Some(ns) = scope {
             // a relationship that is no namespace has no members: what
             // `import a::**[f] { step a; }` holds besides is no name the
@@ -467,6 +467,14 @@ impl Workspace {
             scope = self.model.owner(ns);
         }
         None
+    }
+    /// Where a name written on `elem` is first looked for: what `elem` is
+    /// written in, or `elem` itself where the name is read inside it.
+    pub(crate) fn first_scope(&self, elem: ElementId) -> Option<ElementId> {
+        match self.read_inside == Some(elem) {
+            true => Some(elem),
+            false => self.model.owner(elem),
+        }
     }
     /// The name a redefinition is written with, in each general type of
     /// the type owning the redefining feature, and then in what that type

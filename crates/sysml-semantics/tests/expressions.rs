@@ -593,10 +593,10 @@ fn a_metadata_access_names_the_element_it_reads() {
 
 /// KerML declares `self`: `Base::Anything::self`, which `Occurrence`
 /// redefines, and `Part` again. With the library there, the name is read
-/// as any other and
-/// names the one the usage inherits -- as the reference implementation's
-/// library files have `Flows::Message::thisConnection = self` name
-/// `Actions::Action::self` -- and not the type it is written in.
+/// as any other and names the one the usage inherits -- as the reference
+/// implementation's library files have `Flows::Message::thisConnection =
+/// self` name `Actions::Action::self` -- and not the type it is written
+/// in.
 #[test]
 fn self_names_the_feature_the_library_declares() {
     let mut ws = Workspace::new();
@@ -612,4 +612,70 @@ fn self_names_the_feature_the_library_declares() {
         .map(|it| ws.qualified_name_of(it.target))
         .collect();
     assert_eq!(named, ["Parts::Part::self"]);
+}
+
+/// `satisfy r by p`'s `p` is the value of the subject parameter the
+/// satisfaction owns, so it is read inside the satisfaction: `by that`
+/// names the `that` a requirement usage inherits, as the reference
+/// implementation's library files have `Views::View::
+/// viewpointConformance` name `Base::things::that`, and not the
+/// definition it is written in.
+#[test]
+fn what_satisfies_is_read_inside_the_satisfaction() {
+    let mut ws = Workspace::new();
+    ws.load_dir(&sysml_corpus::library())
+        .expect("the library loads");
+    ws.add_file(
+        "m.sysml",
+        "requirement def R;\npart def P { requirement r : R; satisfy r by that; }\n",
+    );
+    ws.resolve_all();
+    assert!(ws.unresolved().is_empty(), "{:?}", ws.unresolved());
+    let named: Vec<String> = ws
+        .references()
+        .iter()
+        .filter(|it| ws.qualified_name_of(it.from).starts_with("P::") && it.target != it.from)
+        .map(|it| ws.qualified_name_of(it.target))
+        .collect();
+    assert!(
+        named.iter().any(|it| it == "Base::things::that"),
+        "{named:?}"
+    );
+    assert!(!named.iter().any(|it| it == "P"), "{named:?}");
+}
+
+/// Without the library there is no `that` to name, and `satisfy r by
+/// that` stands for the definition it is written in, as `self` and
+/// `that` do everywhere then: what names it is a membership with no
+/// member, which the constraint on distinct names passes by rather
+/// than fails on.
+#[test]
+fn without_the_library_what_satisfies_is_the_type() {
+    use sysml_model::{ElementKind, Value};
+
+    let mut ws = Workspace::new();
+    let file = ws.add_file(
+        "m.sysml",
+        "package Q {\n\trequirement def R;\n\tpart def P {\n\t\trequirement r : R;\n\t\tsatisfy r by that;\n\t}\n}\n",
+    );
+    ws.resolve_all();
+    let model = ws.model();
+    let satisfaction = model
+        .ids()
+        .find(|&it| model.kind(it) == ElementKind::SatisfyRequirementUsage)
+        .expect("the satisfaction");
+    let by = model
+        .get(satisfaction, "satisfyingFeature")
+        .and_then(Value::as_id)
+        .expect("what satisfies it");
+    assert_eq!(ws.qualified_name_of(by), "Q::P");
+    let checked = ws.check_rules(&[file]);
+    // what the library would have supplied -- a result, a subject --
+    // is missing, and said so; the membership naming the type is not
+    assert!(
+        checked
+            .held
+            .contains(&"validateNamespaceDistinguishibility"),
+        "{checked:?}"
+    );
 }

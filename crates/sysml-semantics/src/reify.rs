@@ -1561,7 +1561,23 @@ impl Workspace {
         };
         let segments = operand_segments(&operand);
         let range = operand.text_range();
-        match self.resolve_value(id, &segments) {
+        // The name is the value of the subject parameter the satisfaction
+        // owns, so it is read inside the satisfaction: `by that` names
+        // the `that` a requirement usage inherits, as the reference
+        // implementation's library files have `Views::View::
+        // viewpointConformance` name `Base::things::that`.
+        // The satisfied requirement's subject is no answer: the
+        // satisfaction's own subject redefines it, and is the very
+        // parameter whose value the name is. `satisfy r : R by boiler;`
+        // where `R` has `subject boiler` names the `boiler` beside the
+        // satisfaction, read as if the requirement had no subject.
+        let outer = self.read_inside.replace(id);
+        let inside = self
+            .resolve_value(id, &segments)
+            .filter(|&it| self.model.member_role(it) != Some(sysml_model::Role::Subject));
+        self.read_inside = outer;
+        let found = inside.or_else(|| self.resolve_value(id, &segments));
+        match found {
             Some(target) => {
                 stats.resolved += 1;
                 self.record(id, file, range, range, &operand_ranges(&operand), target);
