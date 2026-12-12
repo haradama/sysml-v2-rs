@@ -4,6 +4,7 @@
 //! reads whatever the model holds -- no connections, no layering, no
 //! resolution required beyond what built the elements.
 
+use crate::Shown as _;
 use std::fmt::Write;
 
 use sysml_model::{ElementId, ElementKind, Model};
@@ -92,14 +93,11 @@ fn collect(model: &Model, element: ElementId, depth: usize, rows: &mut Vec<Row>)
 /// `attribute :>> mass = 5.0;` is the one it redefines, or the short name
 /// where that is all it declares, written `<S1>` as it was declared.
 fn row_name(model: &Model, element: ElementId) -> Option<String> {
-    model
-        .effective_name(element)
-        .map(str::to_string)
-        .or_else(|| {
-            model
-                .effective_short_name(element)
-                .map(|short| format!("<{short}>"))
-        })
+    model.shown_name(element).map(str::to_string).or_else(|| {
+        model
+            .effective_short_name(element)
+            .map(|short| format!("<{short}>"))
+    })
 }
 
 /// Render a browser view as a standalone SVG document.

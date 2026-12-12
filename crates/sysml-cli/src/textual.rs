@@ -1019,9 +1019,12 @@ impl Writer<'_> {
             {
                 continue;
             }
+            // what `about` says is owned after the body, wherever it is
+            // written
             let before_the_heading = owned[at + 1..].iter().any(|&later| {
                 !model.flag(later, "isImplied")
                     && !annotates(later)
+                    && model.kind(later) != K::Annotation
                     && (self.said_in_the_header(later)
                         // `#M flow of T;`: what a flow carries is said
                         // after its keyword
@@ -1469,6 +1472,13 @@ impl Writer<'_> {
             // writes its ends: `message m of T from a to b;`
             .filter(|&it| sysml_model::relates_through(model, it) && !model.flag(it, "isImplied"))
             .collect();
+        // a binding or a succession relates two in its statement, and any
+        // more are declared in its body: `bind b = a { end y; }`
+        let mut ends = ends;
+        let binary = kind.is_a(K::BindingConnector) || kind.is_a(K::Succession);
+        if binary && ends.len() > 2 && ends[2..].iter().all(|&end| model.name(end).is_some()) {
+            ends.truncate(2);
+        }
         // an end that says more than what it reaches -- `end :>> end1 ::>
         // d1;` -- is declared in the body, and so is every end of a SysML
         // one with more than two that names any, unless each has the
@@ -1619,6 +1629,7 @@ impl Writer<'_> {
                 let said = owned.iter().filter(|&&rel| !model.flag(rel, "isImplied"));
                 matches!(model.kind(it), K::Feature | K::ReferenceUsage)
                     || model.name(it).is_none()
+                        && model.kind(it) == model.kind(end)
                         && said.clone().count() > 0
                         && said
                             .into_iter()
@@ -3527,6 +3538,13 @@ impl Writer<'_> {
         let model = self.model;
         if depth > 8 || !seen.insert(namespace) {
             return false;
+        }
+        // a chain is what its last step is: `connector ~ c.b featured by
+        // x` inherits what `b` has
+        if let Some(&last) = model.chaining_feature(namespace).last() {
+            if self.declares_within(last, name, but, seen, depth + 1) {
+                return true;
+            }
         }
         for &member in model.owned(namespace) {
             if member == but || Some(member) == self.borrower.get() {

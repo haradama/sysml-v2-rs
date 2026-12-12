@@ -1,5 +1,6 @@
 //! Turning a resolved [`Model`] into the graph a diagram draws.
 
+use crate::Shown as _;
 use std::collections::{HashMap, HashSet};
 
 use crate::columns;
@@ -251,7 +252,7 @@ impl EndsOfFlow {
             .find(|&it| !is_box(model, it) && redefined(model, it).any(|gone| gone == target))
             .unwrap_or(target);
         let kind = model.kind(target);
-        let name = model.effective_name(target)?;
+        let name = model.shown_name(target)?;
         let own = members.contains(&target)
             && !kind.is_a(ElementKind::Connector)
             && !kind.is_a(ElementKind::TransitionUsage)
@@ -1748,10 +1749,10 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
             model.member_role(child),
             Some(Role::Entry | Role::Do | Role::Exit)
         ) && model.owner(child) == Some(definition)
-            && model.effective_name(child).is_none()
+            && model.shown_name(child).is_none()
             && model.kind(child) != ElementKind::ActionUsage;
         let Some(name) = model
-            .effective_name(child)
+            .shown_name(child)
             .or((anonymous || in_place).then_some(""))
         else {
             continue;
@@ -1794,7 +1795,7 @@ pub fn interconnection_diagram(model: &Model, definition: ElementId) -> Diagram 
         // whatever became a box inside is not also a compartment line
         let nested: HashSet<String> = children
             .iter()
-            .filter_map(|child| model.effective_name(child.id))
+            .filter_map(|child| model.shown_name(child.id))
             .map(spelled)
             .collect();
         features.retain(|(_, feature)| !nested.contains(&feature.name));
@@ -2212,7 +2213,7 @@ fn across_borders(
             continue;
         }
         let on_border = |target: ElementId| {
-            let name = spelled(model.effective_name(target)?);
+            let name = spelled(model.shown_name(target)?);
             node.compartments
                 .iter()
                 .filter(|held| matches!(held.label, "ports" | "parameters"))
@@ -2386,7 +2387,7 @@ fn push_n_ary(
 /// attaches to the whole of `tank`, and a square labelled `tank` on the
 /// box already labelled `tank` says nothing twice.
 fn rolename(model: &Model, end: &End) -> Option<String> {
-    let target = model.effective_name(end.target).map(spelled);
+    let target = model.shown_name(end.target).map(spelled);
     let named = !end.role.is_empty() && target.as_ref() != Some(&end.role);
     named.then(|| end.role.clone())
 }
@@ -2482,7 +2483,7 @@ fn carries(model: &Model, flow: ElementId) -> Option<String> {
 /// `Fuel[2]`, or `fuelCommand : FuelCommand` where the payload was
 /// declared and named.
 fn payload_label(model: &Model, payload: ElementId) -> Option<String> {
-    let mut written = match (model.effective_name(payload), type_name(model, payload)) {
+    let mut written = match (model.shown_name(payload), type_name(model, payload)) {
         (Some(name), Some(ty)) => format!("{name} : {ty}"),
         (Some(name), None) => name.to_string(),
         (None, Some(ty)) => ty,
@@ -3024,7 +3025,7 @@ fn chained_end(model: &Model, end: ElementId) -> Option<(ElementId, String)> {
 fn path(model: &Model, steps: &[ElementId]) -> String {
     let named: Vec<String> = steps
         .iter()
-        .filter_map(|&step| model.effective_name(step))
+        .filter_map(|&step| model.shown_name(step))
         .map(spelled)
         .collect();
     named.join(".")
@@ -3843,12 +3844,12 @@ fn boxes_inside(model: &Model, usage: ElementId, children: &[Node]) -> HashMap<E
             if at.contains_key(&part) || !is_structure_box(model.kind(part)) {
                 continue;
             }
-            let Some(name) = model.effective_name(part) else {
+            let Some(name) = model.shown_name(part) else {
                 continue;
             };
             if let Some(index) = children
                 .iter()
-                .position(|child| model.effective_name(child.id) == Some(name))
+                .position(|child| model.shown_name(child.id) == Some(name))
             {
                 at.insert(part, index);
             }
@@ -3953,8 +3954,8 @@ fn nested_parts(model: &Model, usage: ElementId) -> Vec<Node> {
                 && (owner == usage || bodies.contains(&owner))
                 && (unnamed_step_of_the_flow(model, owner, part)
                     || (structured && model.member_role(part).is_none()));
-            let nameless = model.effective_name(part).is_none() && (otherwise || step);
-            let Some(name) = model.effective_name(part).or(nameless.then_some("")) else {
+            let nameless = model.shown_name(part).is_none() && (otherwise || step);
+            let Some(name) = model.shown_name(part).or(nameless.then_some("")) else {
                 continue;
             };
             // what this one redefines is gone too, whether it is drawn or
@@ -4169,7 +4170,7 @@ fn features_except(
             _ => None,
         };
         if let Some(word) = state_action {
-            let declared = match model.effective_name(child) {
+            let declared = match model.shown_name(child) {
                 Some(name) => Some(match declared_type(model, child) {
                     Some(ty) => format!("{} : {ty}", spelled(name)),
                     None => spelled(name),
@@ -4204,7 +4205,7 @@ fn features_except(
                         .and_then(Value::as_str)
                         .map(|body| wrapped(body, PROSE)),
                     _ => model
-                        .effective_name(said)
+                        .shown_name(said)
                         .or_else(|| model.name(referenced_feature(model, said)?))
                         .map(|name| vec![spelled(name)]),
                 };
@@ -4216,14 +4217,9 @@ fn features_except(
             }
             continue;
         }
-        let Some(name) = model.effective_name(child).or_else(|| {
-            // `satisfy requirement1;` names the requirement through the
-            // assertion rather than by a reference of its own
-            called(
-                model,
-                single_reference(model, child, "satisfiedRequirement")?,
-            )
-        }) else {
+        // `satisfy requirement1;` is labelled with the requirement it
+        // refers to
+        let Some(name) = model.shown_name(child) else {
             out.extend(
                 nameless_lines(model, child)
                     .into_iter()
@@ -4474,7 +4470,7 @@ fn notes_of(
         // `B` is joined to that line and not left out for want of a box.
         let line_of = |target: ElementId| {
             let at = *index.get(&model.owner(target)?)?;
-            let line = spelled(model.effective_name(target)?);
+            let line = spelled(model.shown_name(target)?);
             lines(&nodes[at])
                 .any(|listed| listed.name == line)
                 .then_some((Spot::Box(at, None), Some(line)))
@@ -4608,7 +4604,7 @@ fn note_of(model: &Model, element: ElementId) -> Option<Node> {
         // typed by is the whole of its declaration
         ElementKind::MetadataUsage => (
             keyword(ElementKind::MetadataUsage),
-            match model.effective_name(element) {
+            match model.shown_name(element) {
                 Some(named) => box_label(model, element, named),
                 None => type_name(model, element)?,
             },
@@ -4686,7 +4682,7 @@ fn performers(model: &Model) -> HashMap<ElementId, Vec<String>> {
         // saying it is performed by its own owner says nothing
         // -- `perform flow.step;` performs the step at the end of the chain
         let performed = referenced_feature(model, id)?;
-        Some((performed, model.effective_name(model.owner(id)?)?))
+        Some((performed, model.shown_name(model.owner(id)?)?))
     });
     for (performed, name) in performances {
         let listed = out.entry(performed).or_default();
@@ -5060,7 +5056,7 @@ fn type_name(model: &Model, usage: ElementId) -> Option<String> {
 /// reading only the name left it out of every drawing.
 fn called(model: &Model, element: ElementId) -> Option<&str> {
     model
-        .effective_name(element)
+        .shown_name(element)
         .or_else(|| model.effective_short_name(element))
 }
 

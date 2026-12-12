@@ -636,6 +636,14 @@ fn build_node(
             // first as its else branch: `IfNodeParameterMember :
             // ParameterMembership = ownedRelatedElement += IfNode`. It is the
             // only statement the parser nests in another.
+            // `end x bind a = b;`: the connector the end is, which owns
+            // the cross feature written before its word
+            CONNECTOR_STMT | CONTROL_STMT if crossed.as_ref().is_some_and(|it| *it == child) => {
+                if let Some(end) = build_node(model, &child, owner, built) {
+                    model.set(end, "isEnd", Value::Bool(true));
+                    takes_the_cross_feature(model, end, id, node);
+                }
+            }
             CONTROL_STMT if kind == ElementKind::IfActionUsage => {
                 if let Some(branch) = build_node(model, &child, Some(id), built) {
                     model.set(branch, "direction", Value::EnumLit("in"));
@@ -678,7 +686,11 @@ fn build_node(
                 // and so is one written with no keyword at all: `first d
                 // ::> a then e ::> b;`, where `then action e ::> b;`
                 // declares a step beside it
-                let ends = kind.is_a(ElementKind::Connector)
+                // -- and the end a transition's succession runs to, `first a
+                // if g then x ::> b;`: `TransitionSuccession = ...
+                // ownedRelationship += ConnectorEndMember`
+                let transition = kind == ElementKind::TransitionUsage;
+                let ends = (kind.is_a(ElementKind::Connector) || transition)
                     && writes_an_end(&child)
                     && (crossing_clause(&child).is_some()
                         || !child
@@ -701,7 +713,7 @@ fn build_node(
                 // declaration is the end the connector relates through,
                 // and read as a member of it the connector related
                 // nothing at all.
-                if kind.is_a(ElementKind::Connector)
+                if (kind.is_a(ElementKind::Connector) || transition && ends)
                     && child.children().any(|it| it.kind() == REFERENCES)
                 {
                     if let Some(end) = made {
@@ -3545,8 +3557,16 @@ fn crossing_declaration(node: &SyntaxNode) -> Option<SyntaxNode> {
     {
         return None;
     }
-    node.children()
-        .find(|it| matches!(it.kind(), SyntaxKind::DEFINITION | SyntaxKind::USAGE))
+    // and `end x bind a = b;` is a binding with the cross feature `x`
+    node.children().find(|it| {
+        matches!(
+            it.kind(),
+            SyntaxKind::DEFINITION
+                | SyntaxKind::USAGE
+                | SyntaxKind::CONNECTOR_STMT
+                | SyntaxKind::CONTROL_STMT
+        )
+    })
 }
 
 /// Whether a node writes its flow in braces rather than in the

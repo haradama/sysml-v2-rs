@@ -698,7 +698,16 @@ impl Parser<'_> {
             L_PAREN | L_BRACKET => Ok(depth + 1),
             R_PAREN | R_BRACKET => Ok(depth.saturating_sub(1)),
             SEMICOLON | L_BRACE | R_BRACE | EQ | COLON_EQ | DEFAULT_KW if depth == 0 => Err(false),
-            found if depth == 0 && (found == REF_KW || found.is_def_kind_kw()) => Err(true),
+            // `end ref a bind b = c;`: the word of a connector is its kind
+            found
+                if depth == 0
+                    && (found == REF_KW
+                        || found.is_def_kind_kw()
+                        || self.dialect == crate::Dialect::SysML
+                            && matches!(found, BIND_KW | CONNECT_KW | ALLOCATE_KW | FIRST_KW)) =>
+            {
+                Err(true)
+            }
             _ => Ok(depth),
         });
         // what runs to the end of the text has no head that ends
@@ -3100,6 +3109,22 @@ impl Parser<'_> {
                     let before = self.pos;
                     self.opt_accepted_type();
                     operand = self.pos != before;
+                }
+                // `end x bind a = b;`: the `x` is the cross feature of an
+                // end that is a binding -- `BindingConnectorAsUsage =
+                // UsagePrefix ( 'binding' UsageDeclaration )? 'bind' ...`,
+                // where `UsagePrefix` may be `'end' OwnedCrossFeatureMember`
+                // -- and so of the other connectors written by their word
+                BIND_KW | CONNECT_KW | ALLOCATE_KW | FIRST_KW
+                    if crossing && self.dialect == crate::Dialect::SysML =>
+                {
+                    let nested = self.checkpoint();
+                    let node = match here {
+                        FIRST_KW => CONTROL_STMT,
+                        _ => CONNECTOR_STMT,
+                    };
+                    self.lead_stmt(nested, node);
+                    return;
                 }
                 // `first a then;`, `flow a to;`, `connection c connect;`:
                 // each of these words is there to have something follow

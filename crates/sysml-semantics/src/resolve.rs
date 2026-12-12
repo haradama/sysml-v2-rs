@@ -421,13 +421,6 @@ impl Workspace {
                     self.resolve_expression(id, &written, &mut stats);
                 }
             }
-            // `part wheels : Wheel[count];` -- a bound that names
-            // something was built as the expression it is written as,
-            // and its names are looked up from where it stands, like a
-            // value's
-            for (bound, written) in self.bounds_written_as_expressions(id) {
-                self.resolve_expression(bound, &written, &mut stats);
-            }
             let is_definition = node.kind() == SyntaxKind::DEFINITION;
             self.resolve_declaration(id, is_definition, &node, &mut stats);
             self.resolve_adapted(id, &node, &mut stats);
@@ -441,6 +434,16 @@ impl Workspace {
                 || self.model.kind(id).is_a(ElementKind::TransitionUsage)
             {
                 self.resolve_connector_ends(id, &node, &mut stats);
+            }
+            // `part wheels : Wheel[count];` -- a bound that names
+            // something was built as the expression it is written as,
+            // and its names are looked up from where it stands, like a
+            // value's --
+            // after the ends, which a connector's bound may name: `connector
+            // [b] from x to b;` names the end that reaches `b`, as `connector
+            // [b] (x, b);` does
+            for (bound, written) in self.bounds_written_as_expressions(id) {
+                self.resolve_expression(bound, &written, &mut stats);
             }
             if self
                 .model

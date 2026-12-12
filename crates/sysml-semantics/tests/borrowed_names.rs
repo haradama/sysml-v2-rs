@@ -87,21 +87,29 @@ fn a_name_nothing_borrows_is_answered_by_nothing() {
     assert_eq!(ws.named_after(named(&ws, "P::Base::alone")), []);
 }
 
-/// `::>` borrows a name the same way `:>>` does: a feature that says
-/// what it refers to and declares no name of its own goes by the name of
-/// what it refers to.
+/// `::>` borrows no name, as `:>>` does: KerML's `namingFeature()` is
+/// what a feature redefines, and SysML adds what a variant, a perform and
+/// a constraint a requirement holds reference -- and nothing else. A
+/// variant that references `hub` answers to its name.
 #[test]
-fn a_reference_subsetting_borrows_the_name_too() {
+fn only_a_variant_s_reference_borrows_the_name() {
     let ws = resolved(
         "package P {\n\
          \tpart def Wheel;\n\
          \tpart def Car { part hub : Wheel; ref part ::> hub; }\n\
+         \tpart def Choice { part hub : Wheel; variation part v : Wheel { variant ::> hub; } }\n\
          }\n",
     );
     let hub = named(&ws, "P::Car::hub");
     assert_eq!(
-        ws.named_after(hub).len(),
+        ws.named_after(hub),
+        [],
+        "the reference that refers to `hub` answers to no name"
+    );
+    let chosen = named(&ws, "P::Choice::hub");
+    assert_eq!(
+        ws.named_after(chosen).len(),
         1,
-        "the reference that refers to `hub` answers to its name"
+        "the variant that refers to `hub` answers to its name"
     );
 }

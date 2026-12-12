@@ -10,6 +10,34 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### Names, ends and order, as the standard says
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`,
+`sysmlv2-diagram`
+
+- A feature that declares no name is named after what it redefines, and
+  after what it references only where SysML says so: a variant, a
+  perform, and a constraint a requirement assumes, requires, frames or
+  verifies. `ref part ::> hub;` and the unnamed end of `connector [b]
+  (x, c ::> b);` answer to no name, so that `[b]` is the `b` outside,
+  whichever way the connector is written. A diagram still labels such a
+  usage with what it refers to.
+- A relationship that is no namespace has no members to look a name up
+  in: the `a::**` of `import a::**[f] { step a; }` is not the `step a`
+  beside it.
+- `end x bind a = b;` is a binding whose cross feature is `x`, as
+  `UsagePrefix` has it, and so are `end x connect`, `end x first` and
+  `end ref x bind`. The `bind a` was dropped without a word. A binding
+  with more ends than two declares the rest in its body, and is written
+  back that way.
+- `first a if g then x ::> b;` makes `x` the end its succession runs to,
+  where it stood beside the transition, and names the source on the
+  transition as any other guarded succession does.
+- Written back from JSON: the anonymous `member` of an end is no longer
+  taken for its cross feature; metadata in a body that `about` follows
+  stays in the body; a flow's value stands before its ends; and an end
+  is no longer placed at a name the heading wrote before it.
+
 ### How many a subset is, as the standard says
 
 `sysmlv2-rust`

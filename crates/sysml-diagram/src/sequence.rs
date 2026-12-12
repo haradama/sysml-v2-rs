@@ -6,6 +6,7 @@
 //! hanging from each, and one arrow per message or succession between
 //! them, in the order the model says they happen.
 
+use crate::Shown as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -186,7 +187,7 @@ fn step(model: &Model, within: &[ElementId], chain: &[ElementId]) -> Step {
 fn named(model: &Model, chain: &[ElementId]) -> String {
     let names: Vec<&str> = chain
         .iter()
-        .filter_map(|&step| model.effective_name(step))
+        .filter_map(|&step| model.shown_name(step))
         .collect();
     names.join(".")
 }

@@ -51,6 +51,30 @@ pub use sequence::{sequence_view, Lifeline, Moment, Sequence};
 pub use skin::{Colour, Palette, Skin, SkinError, Tint};
 pub use svg::to_svg;
 
+/// The name a diagram labels an element with: its effective name, or --
+/// for a usage that declares none and is named after nothing, as `part
+/// ::> v;` and `assert pos1;` are not -- the name of what it refers to.
+/// The notation draws `assert-constraints-compartment-element` as
+/// `( 'not' )? QualifiedName`, the constraint referred to; only the label
+/// borrows it, and the element still answers to no name.
+pub(crate) trait Shown {
+    fn shown_name(&self, id: sysml_model::ElementId) -> Option<&str>;
+}
+
+impl Shown for sysml_model::Model {
+    fn shown_name(&self, id: sysml_model::ElementId) -> Option<&str> {
+        self.effective_name(id).or_else(|| {
+            let referenced = self.owned(id).iter().find_map(|&rel| {
+                (self.kind(rel) == sysml_model::ElementKind::ReferenceSubsetting
+                    && !self.flag(rel, "isImplied"))
+                .then(|| self.referenced_feature(rel))
+                .flatten()
+            })?;
+            self.effective_name(referenced)
+        })
+    }
+}
+
 /// Sizes and spacing shared by the layout and the renderer, and the
 /// skin the drawing is painted in.
 #[derive(Clone, Debug, PartialEq)]

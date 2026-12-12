@@ -600,7 +600,9 @@ impl Workspace {
         let leaves = holder != id;
         // (both ends or neither: one that resolved to nothing leaves
         // which of the two this is unsaid)
-        let both = leaves && reached.len() == 2;
+        // -- the end it runs to may be one the source declared, `first a
+        // if g then x ::> b;`
+        let both = leaves && !reached.is_empty() && reached.len() + declared.len() == 2;
         if let (true, Some(Reached::Written(segments, steps, _))) = (both, reached.first()) {
             let (segments, steps) = (segments.clone(), steps.clone());
             self.names_its_source(id, &segments, &steps);

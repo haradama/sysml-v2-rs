@@ -633,6 +633,21 @@ pub struct Multiplicity {
     pub upper: Option<Bound>,
 }
 
+/// Whether a feature is named after what it references, where it declares
+/// no name: SysML's `namingFeature()` for a variant (`Usage`), a perform
+/// (`PerformActionUsage`), and a constraint held by a
+/// `RequirementConstraintMembership` (`ConstraintUsage`) -- which is
+/// what a requirement assumes, requires, frames or verifies. KerML's
+/// names a feature after what it redefines alone.
+pub fn named_by_reference(model: &Model, feature: ElementId) -> bool {
+    let held_by = model.member_role(feature).map(membership_of);
+    let kind = model.kind(feature);
+    held_by == Some(ElementKind::VariantMembership)
+        || kind.is_a(ElementKind::PerformActionUsage)
+        || kind.is_a(ElementKind::ConstraintUsage)
+            && held_by.is_some_and(|it| it.is_a(ElementKind::RequirementConstraintMembership))
+}
+
 /// The declared multiplicity of a usage, or nothing where none was
 /// written -- which the specification reads as what the usage subsets or
 /// redefines has, or as one of the thing where it names neither (SysML
@@ -1245,9 +1260,9 @@ impl Model {
     /// something, and a chain that comes back round names nothing.
     ///
     /// KerML names a feature after what it redefines; SysML adds what it
-    /// references, for a variant, a requirement's `assume`/`require`, and a
-    /// `perform`. This follows any reference subsetting rather than those
-    /// three cases, which is what the whole corpus resolves under.
+    /// references, for a variant, a requirement's `assume`/`require` (and
+    /// what it frames or verifies), and a `perform`. Those cases and no
+    /// other reference subsetting.
     ///
     /// It reads the reified `Redefinition` and `ReferenceSubsetting`, so it
     /// answers only once those are resolved. The interchange, the diagram and
@@ -1306,12 +1321,18 @@ impl Model {
             if !self.kind(at).is_a(ElementKind::Feature) {
                 return None;
             }
-            let satisfies = self.kind(at).is_a(ElementKind::SatisfyRequirementUsage);
+            // and by what it references only where SysML says so: a
+            // variant (`Usage::namingFeature`), a perform
+            // (`PerformActionUsage`), and a constraint a requirement
+            // assumes, requires, frames or verifies
+            // (`ConstraintUsage`, under a `RequirementConstraintMembership`)
+            // -- not the unnamed end of `connector (x, c ::> b);`
+            let referenced_names = named_by_reference(self, at);
             let of = at;
             at = self.owned(at).iter().find_map(|&rel| {
                 let (target, specific) = match self.kind(rel) {
                     ElementKind::Redefinition => ("redefinedFeature", "redefiningFeature"),
-                    ElementKind::ReferenceSubsetting if !satisfies => {
+                    ElementKind::ReferenceSubsetting if referenced_names => {
                         ("referencedFeature", "referencingFeature")
                     }
                     _ => return None,
@@ -1581,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_feature_answers_to_the_name_of_what_it_redefines_or_references() {
+    fn an_unnamed_feature_answers_to_the_name_of_what_it_redefines_or_a_variant_references() {
         let mut model = Model::new();
         let mass = named_feature(&mut model, "mass");
         model.set(mass, "declaredShortName", Value::String("m".into()));
@@ -1598,13 +1619,18 @@ mod tests {
         assert_eq!(model.effective_name(redefining), Some("mass"));
         assert_eq!(model.effective_short_name(redefining), Some("m"));
 
-        // `ref ::> <the redefining one>` -- a chain, through a reference
+        // `ref ::> <the redefining one>` -- a reference names nothing:
+        // KerML's `namingFeature()` is what a feature redefines
         let referencing = borrowing(
             &mut model,
             ElementKind::ReferenceSubsetting,
             "referencedFeature",
             redefining,
         );
+        assert_eq!(model.effective_name(referencing), None);
+        // but a variant is named after what it references, SysML's
+        // `Usage::namingFeature()` -- a chain, through a reference
+        model.set_member_role(referencing, Role::Variant);
         assert_eq!(model.effective_name(referencing), Some("mass"));
 
         // a redefinition whose target never resolved names nothing

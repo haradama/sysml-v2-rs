@@ -43,12 +43,27 @@ fn spelled(name: &str) -> String {
 /// The `Identification` a name compartment begins with: `<short> name`,
 /// either half alone where that is all there is, and nothing for an
 /// element that answers to no name.
+/// The name a box is labelled with: the effective name, or for a usage
+/// named after nothing, what it refers to -- `assert mc { ... }` is drawn
+/// as the `mc` it asserts, though the specification names it nothing.
+fn shown_name(model: &Model, id: ElementId) -> Option<&str> {
+    model.effective_name(id).or_else(|| {
+        let referenced = model.owned(id).iter().find_map(|&rel| {
+            (model.kind(rel) == sysml_model::ElementKind::ReferenceSubsetting
+                && !model.flag(rel, "isImplied"))
+            .then(|| model.referenced_feature(rel))
+            .flatten()
+        })?;
+        model.effective_name(referenced)
+    })
+}
+
 fn identification(model: &Model, id: ElementId) -> String {
     let short = model
         .maybe(id, "declaredShortName")
         .and_then(Value::as_str)
         .map(|short| format!("<{}>", spelled(short)));
-    let name = model.effective_name(id).map(spelled);
+    let name = shown_name(model, id).map(spelled);
     match (short, name) {
         (Some(short), Some(name)) if model.name(id).is_some() => format!("{short} {name}"),
         (Some(short), _) => short,
@@ -78,7 +93,7 @@ fn check_shape(diagram: &Diagram, model: &Model, where_: &str) {
                 // -- and so is a step of a flow written without one, `then
                 // assign ...`, `then send ...`, `then action { ... }` --
                 // but nothing that has a name may be drawn without it
-                let may_be_nameless = model.effective_name(node.id).is_none();
+                let may_be_nameless = shown_name(model, node.id).is_none();
                 assert!(
                     !node.name.is_empty() || may_be_nameless,
                     "{where_}: a box with no name"

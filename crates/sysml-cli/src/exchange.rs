@@ -154,7 +154,11 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                         // the order written, and a name the same target
                         // has earlier -- a step of `~ a.b`, which the
                         // chain owns -- is no place of one after them
-                        let skip = match said && !implied {
+                        // -- nor is it the place of an end, which the
+                        // grammar writes after all of the heading: the
+                        // `c` of `connector ~ c.b featured by f from x to c`
+                        let end = model.flag(child, "isEnd");
+                        let skip = match (said || end) && !implied {
                             true => places[(*nth).min(places.len())..]
                                 .iter()
                                 .take_while(|&&place| place < last_related)
@@ -259,6 +263,21 @@ fn as_the_grammar_has_it(model: &sysml_model::Model, owner: ElementId, order: &m
         order.retain(|&other| other != it);
         order.insert(at.min(order.len()), it);
     };
+    // `FlowDeclaration = FeatureDeclaration ValuePart? ... ( 'from' ...
+    // 'to' ... )?`: the value of a flow before what it runs between, where
+    // a name in the value or the heading gave an end an earlier place
+    if kind.is_a(ElementKind::Connector) {
+        let first_end = order.iter().position(|&it| model.flag(it, "isEnd"));
+        let value = order
+            .iter()
+            .position(|&it| model.kind(it).is_a(ElementKind::FeatureValue));
+        if let (Some(end), Some(at)) = (first_end, value) {
+            if at > end {
+                let value = order[at];
+                to(order, value, end);
+            }
+        }
+    }
     // `ConnectorEnd : Feature = ( ownedRelationship +=
     // OwnedCrossMultiplicityMember )? ( declaredName = NAME REFERENCES )?
     // ownedRelationship += OwnedReferenceSubsetting`, and `end [1] item a :

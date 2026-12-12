@@ -452,8 +452,15 @@ impl Workspace {
         }
         let mut scope = self.model.owner(elem);
         while let Some(ns) = scope {
-            if let Some(hit) =
-                self.lookup(ns, name, Reach::all(Access::Internal).excluding(exclude))
+            // a relationship that is no namespace has no members: what
+            // `import a::**[f] { step a; }` holds besides is no name the
+            // filter package's `a::**` could mean
+            let kind = self.model.kind(ns);
+            let namespace =
+                !kind.is_a(ElementKind::Relationship) || kind.is_a(ElementKind::Namespace);
+            if let Some(hit) = namespace
+                .then(|| self.lookup(ns, name, Reach::all(Access::Internal).excluding(exclude)))
+                .flatten()
             {
                 return Some(hit);
             }
@@ -1093,8 +1100,16 @@ impl Workspace {
         } else if node.kind() != SyntaxKind::USAGE {
             return None;
         }
+        // KerML's `namingFeature()` is what a feature redefines; SysML
+        // adds what a variant, a perform, and a constraint a requirement
+        // holds reference -- and no other `::>`: the unnamed end of
+        // `connector [b] (x, c ::> b);` answers to nothing, and the `b`
+        // its multiplicity names is the `b` outside
+        let referenced_names = sysml_model::named_by_reference(&self.model, elem);
         for (part, targets) in relationship_parts(node) {
-            if matches!(part, SyntaxKind::REDEFINITION | SyntaxKind::REFERENCES) {
+            if part == SyntaxKind::REDEFINITION
+                || referenced_names && part == SyntaxKind::REFERENCES
+            {
                 if let Some(target) = targets.first() {
                     return target.segments.last().cloned();
                 }

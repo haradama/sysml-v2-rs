@@ -867,13 +867,14 @@ fn an_event_written_through_a_message_references_the_chain() {
         .expect("the event references a chain");
     assert_eq!(chained.len(), 2);
     assert_eq!(chained[0], m);
-    // and the event still answers to the name of the feature the chain
-    // ends at, as a reference to `e` alone did
+    // and the event answers to no name, as a reference to `e` alone does:
+    // no `namingFeature()` of the standard's reaches an event occurrence
+    // by what it references
     let event = model
         .ids()
         .find(|&id| model.kind(id) == ElementKind::EventOccurrenceUsage && model.name(id).is_none())
         .unwrap();
-    assert_eq!(model.effective_name(event), Some("e"));
+    assert_eq!(model.effective_name(event), None);
 }
 
 /// `self` and `that` stand for the type an expression is written in --

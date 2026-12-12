@@ -1,3 +1,16 @@
+alias < d > y for a::b::c { inout portion const expr < Bar > y { } @ a about a , Foo , Foo { metadata : a::b::c . Foo . Foo::'two words' ; } }
+const end # a . a # a . Foo # a::b::c connector [ b ] ordered :> b crosses Foo::Bar => Foo::Bar ( Foo ::> b , a::b::c . b ) ;
+inout derived abstract composite # Foo connector < Bar > ~ a::b::c . b featured by Foo , Foo::'two words' featured by b ( x references b , a::b::c ) ;
+private import a :: ** [ Foo::'two words' meta Foo::Bar ] [ Foo meta a ] { portion const step a ~ b . Foo::Bar . a inverse of a default null { } }
+protected end # Foo . Foo::Bar connector ( b , [ Foo::'two words' ] Foo::'two words' . Foo ) ;
+protected end flow all conjugates a::b::c . a = Foo::'two words' meta Foo::Bar and 0 . b . a % all Foo::'two words' from a to a::b::c { private import a ; }
+protected import all a::b::c [ ( ) ] { inout var inv true Foo ; language "s" /* note */ }
+public const end binding a . Foo::'two words' = a . Foo::'two words' { member abstract bool [ "s" ] ; }
+public import all a { out derived abstract composite var succession flow b inverse of a::b::c featured by b , b , b , a::b::c from a to a . b ; }
+end binding a = b { member abstract bool [ "s" ] ; }
+package Q { @ a about a { metadata : Foo ; } }
+connector [ b ] from x ::> c to a . b ;
+connector [ b ] ( x ::> c , a . b ) ;
 feature { redefinition b redefines a ; }
 type T { specialization subtype T specializes Foo ; feature z : Bar ; }
 end # a binding all of [ Foo::'two words' ] a ::> Foo::Bar = [ b ] d ::> Foo::Bar . Foo ;
@@ -160,7 +173,6 @@ protected alias for b { }
 private import all a [ Foo::'two words' meta Foo ] { }
 protected # Foo . b . a::b::c datatype all [ b ] ;
 in derived abstract const succession all ;
-conjugate Foo::'two words' ~ a::b::c { multiplicity < d > a :> Foo { } }
 alias < d > for a ;
 derived abstract inv true nonunique crosses a::b::c ::> Foo::Bar :> Foo::'two words' . a . a { }
 conjugate a conjugates Foo::Bar ;

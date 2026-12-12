@@ -1,3 +1,13 @@
+out derived individual action 'two words' default Foo::'two words' . metadata { public first Foo . Foo::Bar if null then x ::> b ; }
+protected end constant < Bar > bind a::b::c . Foo . a::b::c . Foo::'two words' = a { end # Foo::Bar # Foo x ordered nonunique ; }
+part q { end x bind b = a ; }
+part q { end constant x bind b = a { end y ; } }
+part q { end x first b then a ; }
+part q { end x connect b to a ; }
+part q { end derived ref x bind b = a ; }
+part q { bind b = a { end y ; } }
+action w { first a if null then x ::> b ; }
+public end derived variation ref a bind b = Foo::Bar . Foo::Bar . a . b { in variation constant < d > ; end # b e1 ; }
 interface def W { end [ 1 .. * ] port p : Foo { port h : Foo ; } }
 part q { connection { end a ::> b ; end x ::> c ; end y ::> d ; } }
 part p { ref : Foo :>> a ; }
