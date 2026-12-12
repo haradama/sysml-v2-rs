@@ -27,7 +27,6 @@ abstract class all < x > ~ Foo::'two words' . a . Foo::'two words' { }
 abstract class d specializes a::b::c ;
 abstract classifier < y > ;
 abstract composite bool ~ Foo::'two words' inverse of Foo::'two words' featured by Foo::'two words' , Foo { }
-abstract connector subsets Foo::Bar typed by b ( [ 1 .. b ] a , Foo::'two words' . Foo::Bar ) ;
 abstract const conjugates Foo { }
 abstract const feature default = b @@ a::b::c and @ Foo { }
 abstract datatype ;
@@ -139,7 +138,6 @@ end # Foo::'two words' binding ;
 end # Foo::'two words' inv all x := Foo::'two words' meta a { }
 end # Foo::'two words' succession all a ::> Foo::'two words' then b ;
 end # Foo::Bar expr ~ a . Foo chains Foo::'two words' { private return end inv all c ; return const end connector { } }
-end # a binding all of [ Foo::'two words' ] a ::> Foo::Bar = [ b ] d ::> Foo::Bar . Foo ;
 end # a succession flow < x > := @ a::b::c ?? null ^ all Foo::Bar ?? null from a::b::c to Foo::Bar { }
 end # b expr all conjugates Foo::Bar { not + null }
 end # b succession all references a::b::c ::> Foo::'two words' references Foo::'two words' first Foo then Foo::'two words' ;

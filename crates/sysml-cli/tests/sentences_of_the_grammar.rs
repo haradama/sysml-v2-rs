@@ -42,6 +42,36 @@ class Foo { feature Bar : Foo; feature 'two words' : Foo; feature a : Foo; featu
 feature a : Foo { feature b : Foo { feature c : Foo; } }\n\
 feature b : Foo;\n\n";
 
+/// Every name the sentences use, as a feature typed by the one type, both
+/// within that type and around it: what is asked of these is whether a
+/// sentence whose names all reach something survives, and with the few
+/// names above most of them reached nothing, which the interchange
+/// document cannot carry.
+const SYSML_NAMED: &str = "\
+part def Foo { part Foo : Foo; part Bar : Foo; part 'two words' : Foo; part a : Foo; part b : Foo; part c : Foo; part d : Foo; part e1 : Foo; part x : Foo; part y : Foo; }\n\
+part Bar : Foo;\n\
+part 'two words' : Foo;\n\
+part a : Foo;\n\
+part b : Foo;\n\
+part c : Foo;\n\
+part d : Foo;\n\
+part e1 : Foo;\n\
+part x : Foo;\n\
+part y : Foo;\n\n";
+
+/// The same of KerML.
+const KERML_NAMED: &str = "\
+class Foo { feature Foo : Foo; feature Bar : Foo; feature 'two words' : Foo; feature a : Foo; feature b : Foo; feature c : Foo; feature d : Foo; feature e1 : Foo; feature x : Foo; feature y : Foo; }\n\
+feature Bar : Foo;\n\
+feature 'two words' : Foo;\n\
+feature a : Foo;\n\
+feature b : Foo;\n\
+feature c : Foo;\n\
+feature d : Foo;\n\
+feature e1 : Foo;\n\
+feature x : Foo;\n\
+feature y : Foo;\n\n";
+
 fn document(file: &str, text: &str) -> Vec<Value> {
     let mut ws = sysml_semantics::Workspace::new();
     ws.add_file(file, text);
@@ -164,6 +194,27 @@ fn of_sysml() {
 #[test]
 fn of_kerml() {
     all_kept("m.kerml", KERML, include_str!("sentences/kerml.txt"));
+}
+
+/// More of them, where every name they use reaches a feature: the first
+/// of each file are what an end, a chain, a connector's list of ends, a
+/// `then` and a `return` once lost on the way back.
+#[test]
+fn of_sysml_with_every_name_defined() {
+    all_kept(
+        "m.sysml",
+        SYSML_NAMED,
+        include_str!("sentences/sysml-named.txt"),
+    );
+}
+
+#[test]
+fn of_kerml_with_every_name_defined() {
+    all_kept(
+        "m.kerml",
+        KERML_NAMED,
+        include_str!("sentences/kerml-named.txt"),
+    );
 }
 
 /// And what people write: the whole model of a vehicle the specification

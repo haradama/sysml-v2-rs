@@ -1,0 +1,521 @@
+interface def W { end [ 1 .. * ] port p : Foo { port h : Foo ; } }
+part q { connection { end a ::> b ; end x ::> c ; end y ::> d ; } }
+part p { ref : Foo :>> a ; }
+flow of [ 1 ] Foo from a to b ;
+message of [ 1 ] Foo ;
+constant interface ( [ Foo::'two words' .. a::b::c ] a . Foo::Bar . Foo , a . b ) ;
+ref interface [ 0.25 ] a::b::c to Foo::'two words' . Foo::'two words' ;
+private end derived nonunique # Foo::Bar . Foo::Bar bind a::b::c = d ::> a::b::c { }
+private end inout constant < Bar > e1 crosses Foo::'two words' . Foo::Bar . a::b::c bind [ a::b::c ] a::b::c . Foo::Bar = c ::> b ;
+public end in abstract constant < y > ordered # Foo::'two words' # Foo::'two words' bind x references a::b::c = y references a::b::c { }
+out individual # Foo # Foo::'two words' # Foo::Bar connect ( Foo ::> b , b ) { }
+variation constant ref individual snapshot allocate ( b , Foo references Foo::Bar ) { }
+abstract ref individual interface ( Foo::Bar , [ * .. 0.25 ] a . b . a ) ;
+ref < a > { then in abstract individual include Foo::Bar . Foo::'two words' nonunique ordered { } }
+derived # b := a::b::c { then inout derived variation ref individual timeslice verification 'two words' ; }
+verification def { then abstract # Foo viewpoint < Bar > ; subject < e1 > ; protected subject # a # a::b::c . Foo::Bar . b # Foo::Bar . Foo := all b ; }
+inout crosses a::b::c crosses a subsets a , Foo . b , b ::> Foo::Bar . Foo . Foo::Bar crosses Foo::'two words' . Foo::Bar { then derived ref message ; }
+private end derived 'two words' binding bind b = Foo ::> a { }
+private end derived ref # Foo::Bar . Foo::Bar < e1 > ordered subsets a , a::b::c : Foo . a . Foo . b ;
+# a verification def Bar { constant snapshot accept b . Foo . Foo::Bar ; }
+public ref snapshot # b succession flow of [ b .. Foo::'two words' ] a::b::c . b { }
+individual verification def < e1 > e1 ;
+derived ref verification ;
+private filter @ Foo::'two words' as Foo ;
+public case def < y > c specializes a::b::c { }
+alias < 'two words' > for b { doc < y > 'two words' locale "s" /* note */ }
+alias < d > 'two words' for b { }
+protected filter all Foo::'two words' @ Foo::Bar ;
+alias Foo for a::b::c { }
+private alias < e1 > for Foo { }
+protected import all Foo::'two words' { }
+alias < Foo > for b { }
+protected alias c for Foo::Bar ;
+filter a meta Foo and all Foo::Bar ;
+abstract metadata def y ;
+alias < y > Bar for Foo ;
+private import Foo::Bar :: ** [ all a ] { metadata b . Foo::'two words' ; # Foo::Bar metadata a . a . a ; }
+private filter ~ b meta Foo::'two words' ;
+alias < c > for Foo { rep < c > d language "s" /* note */ comment y about Foo::'two words' /* note */ }
+filter hastype Foo::Bar * b ( ) or b @@ a::b::c ;
+alias Bar for Foo::'two words' ;
+protected filter ~ all Foo::'two words' hastype a or - a::b::c @@ a::b::c ;
+private import Foo { doc x /* note */ /* note */ }
+alias < a > c for a ;
+protected import Foo::Bar { doc /* note */ language "s" /* note */ }
+alias for b { language "s" /* note */ locale "s" /* note */ }
+filter all Foo::Bar ** a @@ b ;
+public alias < Foo > for b { }
+public alias < 'two words' > for Foo::'two words' { }
+protected import all Foo::Bar :: * :: ** ;
+alias < a > x for Foo::Bar { }
+protected import all Foo :: * :: ** { metadata Foo about Foo { alias < y > for Foo::'two words' ; } }
+protected import all Foo::Bar [ all a::b::c ] { language "s" /* note */ }
+private filter Foo meta Foo::'two words' and 1 ;
+alias < Bar > Foo for b { language "s" /* note */ }
+filter all Foo implies - all b ;
+alias < 'two words' > d for a::b::c ;
+protected import Foo { doc d locale "s" /* note */ }
+connection def d specializes b ;
+filter { } . b ;
+private import Foo :: * :: ** ;
+derived abstract ref attribute Bar := "s" .. hastype Foo { private variant variation # b attribute ; protected import all b :: ** ; }
+protected filter b meta a::b::c ;
+alias for a { metadata a::b::c about b , Foo::Bar , a::b::c , Foo { } /* note */ }
+protected import a [ as a::b::c ] [ a::b::c or ( ) ] [ new a::b::c ( ) and as b ] [ ~ all Foo and - as Foo::Bar ] { }
+individual # Foo::Bar state def Foo specializes Foo::Bar , a , Foo::'two words' { }
+protected import Foo::'two words' [ a . metadata ] ;
+public filter not as Foo::Bar ;
+filter + a::b::c meta Foo ;
+alias d for Foo::'two words' { metadata : b { } }
+protected import all Foo::'two words' :: ** [ all b ] ;
+protected import a { comment c about Foo /* note */ doc d /* note */ }
+public alias < y > for Foo::'two words' { doc d /* note */ }
+filter - a::b::c ( ) # ( istype Foo::Bar , istype b ) or istype Foo::'two words' and hastype a::b::c ;
+private alias c for b ;
+alias a for b { @ b typed by a::b::c . Foo::Bar . Foo::'two words' . b ; }
+protected filter not Foo meta a ;
+public import all Foo :: * { }
+alias < b > Bar for Foo::'two words' { doc < Foo > /* note */ }
+protected import Foo::Bar ;
+alias < a > for Foo { }
+public # a case def ;
+filter Foo::'two words' meta Foo::'two words' ;
+protected alias < a > for a { }
+public filter istype a::b::c ;
+protected filter Foo::Bar ;
+private import Foo::'two words' :: * { }
+variation port < Foo > { }
+individual concern def < 'two words' > :> Foo::'two words' ;
+private import b :: * :: ** [ all Foo::Bar implies ( ) ] ;
+private import all Foo::Bar :: ** [ all Foo::Bar ] ;
+private alias < b > for Foo::'two words' { }
+in binding redefines a::b::c [ "s" ] bind [ 1.0E3 ] y references Foo::'two words' . Foo::Bar = [ 0 ] Foo . Foo ;
+filter if a meta Foo::Bar ? @ a else istype Foo::'two words' ;
+filter + Foo::'two words' @@ Foo ;
+public import Foo::Bar :: ** { doc /* note */ }
+variation timeslice state := if Foo meta Foo::Bar ? all a else all Foo ;
+filter if + not all a ? not all a else if all a::b::c >= Foo . metadata ? not null else b @@ a <= not a meta Foo::'two words' ** all a::b::c ;
+alias < x > a for b { }
+protected import a::b::c :: ** [ istype a::b::c ] { comment about b /* note */ }
+in constant < a > b ;
+protected filter + Foo meta Foo::'two words' ;
+protected alias < Foo > for Foo::Bar ;
+out variation allocation e1 ordered { }
+public import all b :: ** ;
+private import all Foo [ all Foo::Bar ] ;
+filter null @ Foo::Bar ;
+protected out constant snapshot # a::b::c # Foo::Bar # b . a . Foo::Bar view ;
+alias < d > d for Foo::'two words' { }
+alias for a { }
+protected alias for a { language "s" /* note */ }
+end first y references Foo::'two words' then a::b::c { alias for Foo { } }
+standard library # Foo . Foo::Bar # a::b::c package { alias y for b { language "s" /* note */ } }
+out derived variation snapshot c ordered nonunique ;
+derived variation constant a ordered nonunique { }
+protected abstract individual action def d specializes Foo { alias < b > Foo for a { } }
+private import Foo :: * { }
+abstract ref snapshot connection b ;
+public filter a::b::c @@ Foo::Bar ;
+alias < e1 > b for b ;
+variation # Foo::Bar . Foo::Bar { }
+protected import Foo::'two words' :: * [ not @ Foo::'two words' ] { # Foo @ Foo::Bar about Foo::Bar , Foo::Bar ; }
+protected import a::b::c :: * [ all Foo::Bar ] [ not 0 ] { doc < Bar > locale "s" /* note */ }
+individual case def < d > specializes b , a::b::c ;
+out derived abstract ref individual timeslice item { public import all Foo :: ** ; # Foo # Foo # a enum def :> b , Foo::'two words' ; }
+public import Foo::'two words' [ all Foo::Bar ] { }
+private # Foo::Bar verification def ;
+protected import all b ;
+protected alias < b > Foo for Foo ;
+protected import all Foo { comment 'two words' locale "s" /* note */ doc < Bar > d /* note */ }
+private import all a :: * [ all a::b::c ] [ all a::b::c ] [ - all a ] [ if not null ? hastype Foo::'two words' else a @@ Foo ] [ ~ all Foo ] ;
+alias < c > a for a::b::c { doc /* note */ }
+alias Foo for Foo::Bar { }
+filter if ~ "s" ? all a::b::c else Foo::Bar . metadata ;
+private inout derived ref snapshot # Foo occurrence ;
+public import Foo::Bar :: * :: ** { }
+public filter Foo ;
+alias < b > for Foo { /* note */ }
+alias < a > for a ;
+public import b :: * :: ** ;
+public import a :: * :: ** { @ Foo::Bar about Foo::Bar , Foo::'two words' ; doc < 'two words' > /* note */ comment about a::b::c locale "s" /* note */ }
+individual # a connection def :> b { public alias for Foo::'two words' ; }
+public alias for a { }
+protected import all Foo :: ** ;
+public filter not + ( ) <= ( ) and Foo::Bar meta Foo::'two words' or all Foo hastype Foo::Bar ;
+private import a::b::c [ new a::b::c ( ) implies all Foo ] [ if a::b::c @@ b ? as a::b::c else as Foo ] { }
+filter null . Foo . a::b::c . b ;
+public import all Foo::Bar :: * :: ** ;
+private derived variation ref snapshot # a requirement < 'two words' > [ Foo::Bar ] nonunique { }
+public filter a::b::c meta Foo::Bar ;
+part def a ;
+abstract # Foo attribute def ;
+private import all b :: * :: ** ;
+private abstract snapshot ordered ;
+end succession first [ 1 .. 42 ] a . a then [ 1.0E3 ] d ::> a::b::c ;
+protected ref rendering a ;
+alias for a { language "s" /* note */ /* note */ comment < d > b /* note */ }
+protected alias < Bar > for Foo::'two words' { }
+alias < a > Foo for a::b::c ;
+filter a::b::c @@ b ;
+variation calc def { }
+filter null / ( ) ;
+attribute def :> a { }
+public individual # Foo::Bar connection def c ;
+filter if Foo::Bar meta Foo and not "s" ? Foo::Bar @@ a else 42 . Foo::'two words' . a ;
+private filter Foo::'two words' meta a ;
+private filter + Foo @@ a::b::c ;
+protected alias < a > for a::b::c { }
+alias < x > 'two words' for Foo::'two words' ;
+end ref < Foo > := b meta a::b::c { private inout < a > nonunique { } }
+private import all Foo { /* note */ rep a language "s" /* note */ }
+private filter a::b::c @@ Foo and as a ;
+protected filter null & null ;
+filter not a::b::c ** Foo::'two words' meta Foo::'two words' ;
+constant ref individual concern e1 subsets a ordered nonunique ;
+private import Foo::'two words' { }
+protected filter { } . b . a . a . Foo ;
+filter not all Foo::Bar * hastype Foo::Bar ;
+public import a { # b . b . a::b::c . Foo::'two words' @ Foo::Bar about a::b::c , a::b::c { protected alias 'two words' for a::b::c { } } }
+private filter not b @@ a::b::c ;
+private alias < Foo > a for a { doc x locale "s" /* note */ }
+public filter null . b . a . a . { ~ ( ) } implies not null > ( ) or Foo @@ a::b::c ** as b ;
+private alias y for Foo::'two words' ;
+filter all b implies as a ;
+derived succession < e1 > 'two words' first [ true .. Foo ] e1 references Foo::Bar . a::b::c . a::b::c . b then a . a::b::c ;
+alias < x > e1 for a { }
+filter ( null ) . Foo::'two words' . b ;
+derived variation # a enum { }
+filter as Foo::'two words' and as a::b::c ;
+public filter ( ) * ( ) or Foo::'two words' ;
+filter as a ?? if all Foo::Bar ? as Foo::Bar else hastype b !== all b ;
+# a::b::c # Foo . Foo::Bar package < Foo > ;
+protected # Foo::Bar . b . a::b::c attribute def x specializes Foo::Bar ;
+protected import all a [ - all Foo ] [ all Foo::Bar ?? null ] { doc /* note */ }
+filter + as b or Foo . a::b::c . a::b::c . a . b .. all a ** not ( ) . a . a::b::c . Foo and Foo::'two words' @@ b == null . a::b::c . a . Foo::Bar . a::b::c ;
+filter if if 0 * hastype Foo ? all Foo::Bar else b meta Foo::'two words' ? Foo meta Foo::Bar else a meta a ;
+filter not not ( ) . a::b::c implies a @@ b - all Foo or as b ;
+# Foo::'two words' . Foo::'two words' def specializes Foo::Bar { variant ref first b . Foo::Bar then Foo::Bar . a::b::c { } }
+derived constant := Foo::Bar @@ Foo { }
+private first c references Foo::Bar then Foo::'two words' . Foo::Bar . Foo::'two words' . b { }
+protected filter a::b::c meta Foo ;
+private alias Foo for Foo ;
+protected package Bar { }
+protected import a :: * :: ** [ a::b::c meta a ] ;
+individual item def < a > Bar ;
+alias x for Foo::Bar { }
+public import Foo { comment /* note */ }
+protected alias y for a::b::c { language "s" /* note */ }
+public # Foo::Bar # Foo . Foo::Bar x ;
+public end # Foo # a::b::c . Foo::Bar # Foo::'two words' enum < x > = if + ( ) ? Foo::Bar @@ b else a::b::c @@ Foo::'two words' { }
+public filter if Foo::'two words' @@ b ? Foo @@ a else a meta Foo ;
+public individual constraint def < y > ;
+alias < Foo > Bar for b ;
+private import all a :: ** [ Foo::Bar meta Foo::Bar or a::b::c . metadata or Foo::'two words' . metadata or null ] ;
+variation use case def ;
+public filter istype b / "s" ;
+protected import Foo::'two words' :: ** [ @ b ] [ as a::b::c ] { }
+private filter - all a ;
+private filter Foo::'two words' meta a::b::c ;
+private filter Foo::Bar @@ Foo::'two words' ;
+private filter 1 ;
+alias d for Foo::Bar { }
+private variation occurrence def :> a::b::c { }
+public alias < c > a for Foo { }
+private filter a @@ b ;
+alias < a > y for Foo { }
+filter - all b === null . b ;
+alias < b > x for Foo::'two words' { }
+filter Foo::Bar @@ Foo and all a ;
+private import a :: ** { metadata : Foo . Foo::'two words' { protected # Foo::Bar . b . a::b::c . Foo::Bar concern def ; } doc /* note */ }
+end derived # a::b::c enum d { }
+alias for Foo::'two words' ;
+out derived abstract constant { }
+protected in derived < Bar > := not all a::b::c as Foo::'two words' ;
+alias < Bar > for a { rep language "s" /* note */ comment < d > about a /* note */ }
+alias d for Foo ;
+# Foo # Foo::Bar . a # b . b . Foo . b c { }
+protected import a :: * :: ** [ null ] [ ( ) ] [ ( ) ] { locale "s" /* note */ metadata a::b::c . Foo { } }
+protected filter all a ?? as Foo::Bar ;
+alias c for Foo::Bar { }
+private alias < d > a for Foo::Bar { language "s" /* note */ }
+protected variation # b def c ;
+abstract # b . Foo::'two words' # a::b::c . Foo::'two words' # a::b::c port [ 0.25 .. Foo ] nonunique ;
+alias < c > for Foo::Bar ;
+filter Foo::Bar . metadata . Foo::Bar . b ;
+protected variation constant individual # a::b::c use case ;
+private alias for Foo::Bar { doc /* note */ doc e1 /* note */ }
+derived ref # Foo::'two words' # a . a exhibit Foo::Bar . a::b::c . Foo = - all b ;
+public alias < c > c for Foo::'two words' { }
+filter if all Foo::Bar ? Foo @@ a::b::c else Foo::Bar meta b ;
+port def < 'two words' > :> a::b::c ;
+protected individual # Foo::Bar . Foo . a::b::c . b constraint def :> a::b::c , Foo { + ( ) < null }
+private alias < d > for Foo::Bar { language "s" /* note */ rep language "s" /* note */ }
+private inout derived variation constant ref < a > { }
+alias for b { doc < y > Foo locale "s" /* note */ }
+alias for Foo::Bar { rep < 'two words' > language "s" /* note */ }
+protected abstract bind e1 ::> b = Bar references a::b::c . Foo::'two words' . a ;
+private import b :: * ;
+private variation constant # b [ b .. a ] redefines a , b . Foo::'two words' . Foo::'two words' . a ;
+protected # Foo::Bar # Foo . Foo::'two words' . a::b::c # a . Foo::Bar viewpoint def < y > ;
+individual action def < Bar > { }
+alias < y > 'two words' for a::b::c { }
+derived abstract ref # Foo::Bar port ;
+alias c for b { }
+public variation part def < Bar > x ;
+out ref < e1 > ordered ;
+public individual occurrence def specializes a::b::c ;
+filter if if all b ? ( ) else null ? ( ) >= ( ) else @ Foo ;
+private standard library # b . Foo::'two words' package ;
+public import Foo::'two words' :: * [ ( ) ] [ a::b::c @@ Foo::Bar ] ;
+end bind e1 references Foo::'two words' = Bar ::> Foo . Foo . a::b::c . a ;
+protected attribute def { }
+abstract # Foo::'two words' . b . a::b::c . Foo # Foo # b port def < b > b ;
+filter Foo::'two words' @@ a::b::c ;
+protected filter 0 . a::b::c ;
+private alias < b > for Foo::Bar ;
+derived constant ref enum < a > nonunique ;
+public import Foo [ { } .. Foo::Bar @@ a::b::c or as Foo or ( ) ] [ if b meta a::b::c ? ~ all Foo else * and null ] { doc < c > /* note */ }
+protected filter if Foo ( ) . Foo ? if as Foo::'two words' ? ( ) else ( ) else not all Foo ;
+abstract calc def :> Foo::Bar ;
+standard library # a::b::c package < y > { protected alias < x > for a::b::c { comment < x > /* note */ } }
+protected filter 0 . Foo::Bar . Foo::Bar . b . a::b::c . Foo . Foo::'two words' ;
+flow def specializes Foo::Bar ;
+public alias c for Foo::'two words' { }
+alias Bar for Foo::'two words' { }
+public import Foo::'two words' { language "s" /* note */ comment Foo locale "s" /* note */ }
+filter if b meta b ? all a else if if all a::b::c hastype a ? all a else Foo::'two words' @@ a ? a . metadata . { alias for b { } } else as Foo::'two words' ;
+protected derived abstract individual < x > ;
+private alias < x > for Foo::Bar { rep < y > c language "s" /* note */ }
+end ref a [ "s" ] { }
+private abstract view def < 'two words' > y { filter all a::b::c ?? ( ) or ( ) xor ( ) ; }
+variation individual # Foo . a::b::c # b # Foo::Bar concern def :> Foo::'two words' , Foo::Bar ;
+filter all Foo::'two words' and all Foo::Bar ;
+protected filter Foo::Bar meta a::b::c ;
+protected filter hastype a + new Foo::'two words' ( ) | all b + as a::b::c ;
+variation snapshot # a # a::b::c concern < c > ;
+protected alias < x > for Foo { }
+inout derived ref a = if all Foo::'two words' ? ( ) else ( ) ;
+public alias < d > for a ;
+filter all Foo::'two words' or a @@ Foo ;
+protected variation # a . a::b::c # a::b::c port def < Foo > b ;
+standard library package < 'two words' > { }
+filter 1 . Foo . b . a::b::c . Foo . Foo . Foo . Foo::Bar . a ;
+filter false . Foo::Bar . Foo::Bar . Foo::'two words' ;
+private filter a meta Foo and all Foo::'two words' ;
+public individual def < e1 > { }
+filter all a ^ ~ ( ) as Foo implies Foo @@ Foo ;
+filter Foo . metadata ;
+protected constraint def y { }
+protected alias < 'two words' > for a::b::c ;
+private abstract state x ;
+public import all b { }
+abstract constant ref timeslice use case < y > Foo : ~ Foo::Bar ordered ;
+abstract constant ;
+filter not as Foo::'two words' ;
+private individual flow def < b > { }
+filter if b ( ) ? all Foo else * ;
+filter - null | Foo::Bar @@ b ;
+public import Foo::'two words' :: * [ if as a::b::c ? ( ) else null ?? ~ ( ) ] { language "s" /* note */ }
+protected individual interface def ;
+package 'two words' ;
+private import all Foo :: * :: ** { }
+public import all a :: ** { doc 'two words' /* note */ }
+private # Foo::'two words' metadata b . a::b::c . Foo::Bar . b ;
+private alias < d > y for Foo::Bar ;
+alias < e1 > y for a::b::c ;
+filter all Foo ?? all Foo as a::b::c ;
+alias c for b { /* note */ }
+filter all a as Foo::Bar ;
+private in derived variation individual occurrence ;
+filter @ Foo::'two words' ;
+occurrence def { }
+filter Foo::'two words' @@ Foo ;
+private verification def Bar specializes Foo::'two words' , Foo::'two words' { }
+public abstract individual flow def ;
+protected ref # Foo . a::b::c attribute < b > Foo { }
+# Foo . a::b::c interface def < c > { }
+private variation # Foo # b action def c { private import b :: * ; }
+public derived first [ Foo::'two words' .. "s" ] b . Foo::Bar then [ Foo::'two words' .. b ] a::b::c . Foo::Bar . a::b::c . Foo::'two words' { }
+out variation ref < b > ordered nonunique ;
+public alias c for a::b::c { }
+alias < x > for a::b::c { doc locale "s" /* note */ doc < y > /* note */ /* note */ }
+public filter + a::b::c . metadata ;
+alias for a::b::c { locale "s" /* note */ doc Bar /* note */ }
+private end ref Bar ;
+view def < a > :> a { protected filter new Foo::'two words' ( ) ; }
+public import a::b::c { }
+public variation ref use case < e1 > ;
+filter Foo ( ) .? { } [ + all Foo::'two words' ] . b . Foo . b ;
+private snapshot # Foo::'two words' . Foo . Foo . b event occurrence ;
+filter + * and new Foo::Bar ( ) ;
+private import Foo::Bar :: ** [ if b meta a ? Foo::'two words' @@ a else Foo::'two words' @@ a::b::c ] [ + null ?? Foo::Bar meta b ] { }
+public alias < d > d for Foo::'two words' ;
+inout variation individual snapshot interface ;
+alias < y > a for Foo::Bar { doc < 'two words' > /* note */ doc < Foo > a /* note */ }
+public import all a :: * { # Foo::Bar # a @ 'two words' : Foo ; language "s" /* note */ }
+private filter Foo . metadata . Foo::'two words' .? { } ;
+private import all b :: * { metadata a . Foo . Foo { alias < 'two words' > x for Foo { } } }
+private filter a::b::c ( ) ;
+public item def b ;
+alias < x > for a::b::c { }
+public import all a { doc Bar /* note */ language "s" /* note */ comment /* note */ }
+end # b . Foo::'two words' . a::b::c attribute references Foo::'two words' . Foo defined by ~ a::b::c := a @@ Foo::'two words' ;
+enum def a specializes a::b::c , Foo::'two words' { }
+alias y for Foo::'two words' ;
+abstract connection def ;
+derived variation # Foo::'two words' . a::b::c # Foo::'two words' . a::b::c ;
+protected import all a::b::c :: * { @ x typed by Foo::Bar about a::b::c , a ; }
+private import b :: * :: ** [ ( ) ] [ all a::b::c ] [ ~ * ] [ * . Foo::Bar . Foo ] ;
+public end # a::b::c . b # Foo . Foo::'two words' attribute < Bar > a ;
+derived constant port < 'two words' > { }
+protected standard library # Foo::Bar package a ;
+protected import b :: * :: ** { /* note */ }
+private inout variation # b . b . Foo::'two words' . Foo::'two words' bind b = [ a::b::c ] Foo . a . Foo::Bar ;
+public end ref { }
+private # a . Foo verification def specializes Foo ;
+end # Foo::'two words' # a::b::c . a { private variant individual occurrence < 'two words' > 'two words' { } }
+protected filter not all a != - not if as b ? as a else as b ;
+protected filter not all Foo ;
+calc def c ;
+< x > 'two words' ;
+# a::b::c . a # Foo . a::b::c . Foo calc def < Bar > specializes a::b::c , b ;
+public import all a::b::c :: * [ a::b::c ( ) ] { rep x language "s" /* note */ /* note */ }
+public alias y for Foo::'two words' { }
+alias d for Foo { }
+protected filter - @ Foo ;
+public variation individual rendering def { alias < x > for Foo::Bar ; public alias for a { } }
+constraint def < 'two words' > d ;
+private import Foo::Bar :: ** [ as a ] [ all Foo::'two words' and null ] { }
+filter 0 == as b ;
+filter Foo::Bar meta a::b::c .. all Foo::Bar <= { } or ~ all b xor as a ;
+abstract constant < a > { }
+filter if all Foo::'two words' or ( ) ? as Foo else ( ) >= null ;
+filter a . metadata . b . Foo::'two words' . a . a as Foo::Bar ;
+filter ~ all Foo::'two words' ;
+protected alias < e1 > for Foo::'two words' ;
+filter hastype Foo::'two words' | ( ) as a::b::c ;
+variation # Foo::'two words' viewpoint def < y > y specializes Foo ;
+protected import all Foo::Bar { rep e1 language "s" /* note */ }
+inout abstract # a::b::c . a::b::c Bar := hastype Foo { }
+filter if b ( ) [ a @@ Foo::'two words' ] and all Foo ? if new Foo::Bar ( ) * a::b::c @@ a ? a::b::c meta b else not 42 else as a ;
+protected filter if as Foo::Bar implies if istype a ? istype Foo::Bar else a @@ b ? as a else Foo::'two words' @@ a::b::c ;
+alias < a > for a { locale "s" /* note */ }
+private abstract analysis def Foo { }
+private import all a::b::c :: * :: ** ;
+public filter - if all Foo ? Foo::Bar meta Foo::'two words' else ( ) as Foo ;
+protected import all Foo::Bar :: * :: ** { }
+protected connection def specializes a ;
+private import Foo :: * [ b meta Foo::'two words' ] ;
+protected alias < e1 > for b { }
+calc def < Foo > e1 ;
+protected filter Foo::Bar @@ Foo ;
+derived variation constant # Foo::'two words' . Foo::Bar . a::b::c . a # Foo::Bar # Foo::'two words' . b 'two words' { }
+protected filter "s" .? { } . Foo . Foo::Bar . b . b ;
+protected alias for Foo::'two words' { }
+# b . Foo::Bar . a::b::c . a::b::c requirement def < Bar > x { }
+private import a :: ** [ ( ) ] ;
+variation individual viewpoint { }
+filter + hastype a !== + all b ;
+protected out constant individual # b # a::b::c . b . b case default new Foo ( ) { protected all Foo }
+# Foo::'two words' . Foo::'two words' # Foo::Bar . b . Foo::'two words' requirement def < b > ;
+variation individual view def { }
+derived ref individual view b ;
+filter ( ) ** as a::b::c ;
+dependency b to Foo::'two words' ;
+private individual view def < d > :> a , a::b::c ;
+public # a enum def < d > ;
+public import all a { metadata a::b::c { alias < e1 > for Foo::Bar ; alias for a::b::c { } } comment < e1 > /* note */ }
+alias for a::b::c { }
+protected import Foo { /* note */ }
+alias < a > x for Foo::Bar ;
+public filter not ~ all Foo::Bar ;
+protected filter Foo::'two words' @@ Foo::Bar implies a meta b or a meta Foo ;
+protected import Foo [ a . metadata ] [ @ Foo ] ;
+private verification def ;
+alias e1 for a ;
+alias < Foo > for a ;
+filter - hastype Foo ;
+filter not Foo::'two words' meta a ;
+action def < d > c { }
+variation individual # Foo::'two words' # Foo::Bar occurrence def e1 ;
+alias a for b { locale "s" /* note */ doc locale "s" /* note */ language "s" /* note */ }
+protected alias c for a { }
+private import all Foo::Bar :: * :: ** [ istype a ] [ as Foo::'two words' ] { }
+protected import Foo::Bar :: * :: ** { /* note */ }
+state def < c > c ;
+alias < b > Foo for a ;
+private import a::b::c :: * { /* note */ doc /* note */ }
+inout # a ;
+protected use case def < 'two words' > b ;
+protected alias Foo for Foo ;
+protected inout abstract constant # Foo::Bar . Foo item < y > ;
+protected alias for a { }
+filter Foo . metadata . a . a ;
+public import Foo::'two words' :: * [ null ] ;
+filter not a ( ) . a::b::c implies all b ;
+private import all Foo::Bar :: * ;
+protected alias d for Foo::'two words' ;
+protected filter a meta Foo::'two words' % a . metadata ;
+public import Foo::Bar :: ** { metadata : a about Foo::'two words' , a::b::c { } }
+protected enum def < x > specializes Foo::Bar , b { }
+filter if b . a::b::c . a ? @ Foo xor all a::b::c else if all Foo ? null else ( ) ;
+protected import Foo::'two words' :: ** [ all a::b::c ] ;
+filter Foo meta a or all Foo::Bar ;
+private import all Foo :: * [ null ] [ ( ) . a::b::c . a ] ;
+constant ref individual part ;
+private filter null ;
+alias for b { comment < 'two words' > x locale "s" /* note */ }
+private import a { language "s" /* note */ metadata : Foo { alias < d > for Foo { } } }
+individual def ;
+alias < d > Bar for a::b::c { doc y /* note */ }
+public filter all a::b::c ;
+private import Foo::'two words' :: ** { rep language "s" /* note */ language "s" /* note */ }
+filter a . metadata . a::b::c . a . Foo::'two words' . Foo . a::b::c ;
+public filter all Foo::'two words' == Foo::Bar @@ a ;
+in derived constant ref individual default as a::b::c != all a { }
+alias for b { doc < d > /* note */ doc /* note */ rep language "s" /* note */ }
+variation item def x { }
+end # Foo . Foo::'two words' # b . b # Foo::Bar [ 1 ] ;
+public import all Foo::'two words' { doc locale "s" /* note */ }
+public alias d for a::b::c ;
+public filter + - ( ) .. null xor null ;
+private alias < x > Bar for b ;
+derived abstract < 'two words' > nonunique ordered ;
+filter if all a ? istype a else as b ;
+constant ref individual snapshot # Foo . b calc b ;
+private import b ;
+filter a::b::c meta a::b::c or Foo::'two words' meta Foo ;
+public variation # Foo requirement def { }
+private filter Foo::'two words' meta b implies Foo ( ) . Foo . a . b . Foo . Foo::Bar . a::b::c ;
+protected abstract # Foo # Foo::Bar # a requirement def Foo { }
+end derived constant ref a { }
+public filter a::b::c @@ Foo ;
+filter all Foo::Bar < ~ a . metadata ;
+private import Foo::Bar :: * ;
+protected alias y for a::b::c { }
+private filter all a::b::c ;
+out constant individual snapshot # Foo . Foo . Foo rendering ;
+private import Foo :: * { doc a /* note */ }
+filter 1.5 . { } . b . Foo::'two words' . a ;
+private alias 'two words' for a::b::c { }
+individual interface def x { then abstract constant occurrence { } variation ref individual part < Foo > { } }
+alias Bar for a::b::c ;
+public import all a :: * { locale "s" /* note */ }
+private alias < e1 > for a { # a::b::c # a::b::c . b metadata Foo . a about Foo , a , b ; }
+# b . a::b::c # a::b::c # Foo . Foo def < x > { protected import a::b::c :: ** { doc < e1 > /* note */ } protected variant ref individual event occurrence ; }
+out # b enum < Bar > ;
+protected import Foo :: * { }
+private import all a::b::c :: * :: ** { comment about b /* note */ }
+private import a :: ** { locale "s" /* note */ doc /* note */ language "s" /* note */ }
+public import a :: ** ;
+# b # b item def < c > { }
+private dependency a to a::b::c { }
+inout ref timeslice # Foo . a . Foo # Foo . Foo::Bar . b # b . Foo view ;
+protected constant ref succession flow Foo . Foo . a . a::b::c to Foo::'two words' { }
+public abstract individual connection def specializes Foo::'two words' ;
+filter ~ if - as a ? Foo::Bar . metadata . a . Foo . b . a else - @ Foo @ a ;
+protected alias for a::b::c ;
+alias < b > e1 for Foo::'two words' { # Foo::Bar @ Foo . b { } }
+alias for Foo::Bar { /* note */ }
+filter all a::b::c or - null ;

@@ -38,6 +38,19 @@ Read and looked up:
   `connector d ::> x to y;` too.
 - A unit in a guard, the name in `featuring f by T;`, and the bounds in
   `multiplicity m [n];` are looked up.
+- What stands between `end` and the kind of an end is its cross feature:
+  `end in var all y expr e;`, `end derived ref #M x;`, `end abstract flow
+  f ...`. `all` after an end's prefixes, `first` after `succession all`,
+  and `connect`, `bind`, `first` or `allocate` after the keyword of a
+  connector are no longer said to be names.
+- `end bind a = d ::> b;` binds as `bind a = d ::> b;` does; KerML's
+  `connector : T ([1] a, b);` lists its ends after its declaration, where
+  they were read as parameters; and `return end binding all y of a = b;`
+  and `return end #M x;` declare what they return.
+- `then in individual include u;`, `then abstract #M viewpoint v;`,
+  `then viewpoint <v>;` and `accept b.c;` are read whole.
+- The relationships a declaration writes are in the model in the order
+  they are written, `featured by A intersects B featured by C` among them.
 
 Written back from JSON:
 
@@ -55,6 +68,13 @@ Written back from JSON:
   about, and its `featureTarget` was `N::f`.
 - A relationship of which one side resolves to nothing is said not to be
   written. It came back as a relationship of the other side to itself.
+- More of a declaration comes back as written: a typing before what a
+  feature specializes after a keyword, `chains` in two clauses, a named
+  end in a list of ends, the word after an end's cross feature, a feature
+  of another kind that an end owns, prefix metadata named from what it
+  annotates and before `flow of T`, `of [1] T`, `return` before a
+  connector, a `then` with no step before it or after a value, and
+  `then message m;`.
 
 Generated Rust and plans:
 

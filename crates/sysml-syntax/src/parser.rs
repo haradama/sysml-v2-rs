@@ -87,6 +87,7 @@ pub fn parse_dialect(text: &str, dialect: crate::Dialect) -> Parse {
         clauses: Clauses::Any,
         is_state: false,
         opens_on_ends: false,
+        lists_ends_after: false,
         opens_body: BodyOf::Other,
         within: BodyOf::Package,
         in_loop: false,
@@ -209,6 +210,10 @@ struct Parser<'t> {
     /// of the things it relates: `flow a.b to c.d`, `succession a then b`,
     /// `transition a then b`.
     opens_on_ends: bool,
+    /// That declaration is KerML's connector, whose ends may follow all of
+    /// it: `NaryConnectorDeclaration = FeatureDeclaration? '('
+    /// ConnectorEndMember ...`, as in `connector : T ([1] a, b);`.
+    lists_ends_after: bool,
     /// What the body about to be opened is the body of.
     opens_body: BodyOf,
     /// What the members being read are members of.
@@ -683,27 +688,21 @@ impl Parser<'_> {
         self.text[self.current_range()].to_string()
     }
 
-    /// Whether `kind` is written before this statement ends, outside any
-    /// parentheses.
     /// Whether a kind keyword, or a `ref`, is still to come in the
     /// statement's head, before its value or body.
     fn kind_ahead(&self) -> bool {
-        let mut depth = 0usize;
-        for token in self.tokens[self.pos..]
+        let mut tokens = self.tokens[self.pos..]
             .iter()
-            .filter(|t| !t.kind.is_trivia())
-        {
-            match token.kind {
-                L_PAREN | L_BRACKET => depth += 1,
-                R_PAREN | R_BRACKET => depth = depth.saturating_sub(1),
-                SEMICOLON | L_BRACE | R_BRACE | EQ | COLON_EQ | DEFAULT_KW if depth == 0 => {
-                    return false
-                }
-                found if depth == 0 && (found == REF_KW || found.is_def_kind_kw()) => return true,
-                _ => {}
-            }
-        }
-        false
+            .filter(|t| !t.kind.is_trivia());
+        let found = tokens.try_fold(0usize, |depth, token| match token.kind {
+            L_PAREN | L_BRACKET => Ok(depth + 1),
+            R_PAREN | R_BRACKET => Ok(depth.saturating_sub(1)),
+            SEMICOLON | L_BRACE | R_BRACE | EQ | COLON_EQ | DEFAULT_KW if depth == 0 => Err(false),
+            found if depth == 0 && (found == REF_KW || found.is_def_kind_kw()) => Err(true),
+            _ => Ok(depth),
+        });
+        // what runs to the end of the text has no head that ends
+        found.err().unwrap_or(false)
     }
 
     fn statement_has(&self, kind: SyntaxKind) -> bool {
@@ -909,7 +908,6 @@ impl Parser<'_> {
                 | EQ
                 | COLON_EQ
                 | DEFAULT_KW
-                | DOT
                 // `accept sig after 10[s]` names the payload a trigger
                 // gives a value: `Identification ... TriggerValuePart`
                 | WHEN_KW
@@ -934,6 +932,8 @@ impl Parser<'_> {
             }
             return;
         }
+        // `accept b.c;` types it by a chain: `OwnedFeatureTyping = type =
+        // [QualifiedName] | type = OwnedFeatureChain`
         if self.nth_starts_qualified(0) && !names_the_payload {
             self.start_node(TYPING);
             self.type_ref();
@@ -943,7 +943,7 @@ impl Parser<'_> {
             if self.at(L_BRACKET) {
                 self.multiplicity();
             }
-        } else if self.nth(1) != DOT {
+        } else {
             // `accept s : Sig` declares the payload `s`: `PayloadFeature =
             // Identification PayloadFeatureSpecializationPart ...`. Read as
             // a reference, it was a name that resolved to nothing standing
@@ -1322,6 +1322,28 @@ impl Parser<'_> {
             && tokens.next().is_some_and(|t| t.kind == THEN_KW)
     }
 
+    /// Whether the prefix keywords here lead a usage that adapts another:
+    /// `perform`, `include` and the rest after them.
+    fn adapts_after_prefixes(&self) -> bool {
+        let mut at = 0;
+        while self.nth(at).is_modifier_kw() {
+            at += 1;
+        }
+        matches!(
+            self.nth(at),
+            PERFORM_KW
+                | EXHIBIT_KW
+                | EVENT_KW
+                | INCLUDE_KW
+                | SATISFY_KW
+                | ASSERT_KW
+                | ASSUME_KW
+                | REQUIRE_KW
+                | VERIFY_KW
+                | FRAME_KW
+        )
+    }
+
     /// Whether the prefix keywords here lead a declaration: a kind
     /// keyword after them, or the name a kind-less usage declares.
     fn declares_after_prefixes(&self) -> bool {
@@ -1329,7 +1351,9 @@ impl Parser<'_> {
         while self.nth(at).is_modifier_kw() {
             at += 1;
         }
-        self.nth(at).is_def_kind_kw() || self.nth_is_name(at)
+        // `then abstract #M viewpoint v;`: the metadata in front of what
+        // is declared comes after its other prefixes
+        self.nth(at).is_def_kind_kw() || self.nth_is_name(at) || self.nth(at) == HASH
     }
 
     /// How many prefix keywords lead a statement here, where the word
@@ -1943,8 +1967,27 @@ impl Parser<'_> {
         // already is. Left to this statement, the name after them was a
         // reference, and what was declared had none.
         // `variant message m;` too: a message is read there alone
+        // And a connector, which reads its ends as no other declaration
+        // does: `return end binding all y of a = y references b;`
+        let connects = |kind: SyntaxKind| {
+            matches!(
+                kind,
+                BINDING_KW
+                    | CONNECTOR_KW
+                    | SUCCESSION_KW
+                    | FLOW_KW
+                    | CONNECTION_KW
+                    | INTERFACE_KW
+                    | ALLOCATION_KW
+            )
+        };
+        let mut at = 0;
+        while self.nth(at).is_modifier_kw() {
+            at += 1;
+        }
         if matches!(led, RETURN_KW | VARIANT_KW)
             && (self.at(MESSAGE_KW)
+                || connects(self.nth(at))
                 || (self.current().is_modifier_kw()
                     && !matches!(self.current(), END_KW | VARIANT_KW | MEMBER_KW)
                     && self.declares_after_prefixes()))
@@ -2003,6 +2046,9 @@ impl Parser<'_> {
                 }
                 self.bump();
             }
+            // `return end #M x;`: `FeaturePrefix = ( EndFeaturePrefix ...
+            // ) PrefixMetadataMember*`, the metadata after the prefixes
+            self.opt_prefix_metadata();
             if self.current().is_def_kind_kw() {
                 self.def_kind_keywords();
                 self.opt_prefix_metadata();
@@ -2508,6 +2554,7 @@ impl Parser<'_> {
         };
         self.is_state = kind_kw == STATE_KW;
         self.opens_on_ends = connects || carries;
+        self.lists_ends_after = is_connector;
         self.opens_body = match kind_kw {
             VIEW_KW => BodyOf::View,
             PART_KW | ITEM_KW | ATTRIBUTE_KW | PORT_KW => BodyOf::Structure,
@@ -2653,10 +2700,16 @@ impl Parser<'_> {
         let clauses = std::mem::take(&mut self.clauses);
         let is_state = std::mem::take(&mut self.is_state);
         let opens_on_ends = std::mem::take(&mut self.opens_on_ends);
+        let lists_ends_after = std::mem::take(&mut self.lists_ends_after);
+        // and that they have been: what comes after is no second list
+        let mut ended_ends = false;
         // whether the statement sends, whose `to` and `via` are handed
         // expressions: `send x via p to q.r#(1)`
         let mut sends = led == SEND_KW;
         let mut assigns = led == ASSIGN_KW;
+        // whether a `bind` has come: `end bind a = d ::> b;` binds as `bind
+        // a = d ::> b;` does, whatever stands before the word
+        let mut binds = led == BIND_KW;
         // whether a transition has come to what it does on the way
         let mut effects = false;
         // `if c action t { }` and `while c action b { }` hand the node its
@@ -2726,6 +2779,7 @@ impl Parser<'_> {
         let mut related = false;
         loop {
             let here = self.current();
+            binds |= here == BIND_KW;
             self.in_loop |= matches!(here, WHILE_KW | LOOP_KW);
             // `ClassifierDeclaration = ( isSufficient ?= 'all' )?
             // Identification ( ownedRelationship += OwnedMultiplicity )? (
@@ -2991,7 +3045,7 @@ impl Parser<'_> {
                     self.multiplicity();
                 }
                 // `bind a = e ::> b;`: the end after the `=` names itself
-                EQ if (opens_on_ends || led == BIND_KW)
+                EQ if (opens_on_ends || binds)
                     && self.nth_is_name(1)
                     && matches!(self.nth(2), COLON_COLON_GT | REFERENCES_KW) =>
                 {
@@ -3006,6 +3060,10 @@ impl Parser<'_> {
                 L_PAREN
                     if after_connect && (self.at_param_list() || self.lists_connector_ends()) =>
                 {
+                    self.connector_ends()
+                }
+                L_PAREN if lists_ends_after && !ended_ends => {
+                    ended_ends = true;
                     self.connector_ends()
                 }
                 L_PAREN if self.at_param_list() => self.param_list(),
@@ -3224,7 +3282,7 @@ impl Parser<'_> {
                     && k.is_def_kind_kw()
                     && (crossing
                         || self.nth_is_name(1)
-                        || (after_flow && self.nth(1) == L_BRACE)
+                        || (after_flow && matches!(self.nth(1), L_BRACE | LT))
                         // `end a succession flow f from x to y;`
                         || (k == SUCCESSION_KW && self.nth(1) == FLOW_KW)
                         // `accept s do action { ... } then b;`: the
@@ -3270,6 +3328,16 @@ impl Parser<'_> {
                 // statement, `ref` and `abstract` were said of the
                 // succession, and a usage with no kind keyword after them
                 // was not declared at all.
+                // `then in individual include u;`: the prefixes of the step
+                // the flow runs into, before the word that adapts it
+                k if after_flow && k.is_modifier_kw() && self.adapts_after_prefixes() => {
+                    let nested = self.checkpoint();
+                    while self.current().is_modifier_kw() {
+                        self.bump();
+                    }
+                    self.adapter_usage(nested);
+                    return;
+                }
                 k if after_flow
                     && k.is_modifier_kw()
                     && !matches!(k, SNAPSHOT_KW | TIMESLICE_KW | END_KW | VARIANT_KW)

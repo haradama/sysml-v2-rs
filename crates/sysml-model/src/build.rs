@@ -3536,6 +3536,15 @@ fn crossing_declaration(node: &SyntaxNode) -> Option<SyntaxNode> {
     if node.kind() != SyntaxKind::USAGE || !has_token(node, SyntaxKind::END_KW) {
         return None;
     }
+    // `end connector from e ::> a to b;` is an end of its own kind, and
+    // `e` one of its ends
+    if node
+        .children_with_tokens()
+        .filter_map(|it| it.into_token())
+        .any(|it| it.kind().is_def_kind_kw())
+    {
+        return None;
+    }
     node.children()
         .find(|it| matches!(it.kind(), SyntaxKind::DEFINITION | SyntaxKind::USAGE))
 }

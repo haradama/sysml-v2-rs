@@ -102,6 +102,9 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         // where the last thing placed was written, and the last of what a
         // declaration says before its body
         let (mut last, mut last_said) = (0u32, 0u32);
+        // and the last relationship among those the heading says, which
+        // name resolution makes in the order written
+        let mut last_related = 0u32;
         let mut keyed: Vec<(Place, ElementId)> = Vec::with_capacity(children.len());
         let mut values: Vec<usize> = Vec::new();
         // where the step of a chain before this one was written
@@ -109,6 +112,23 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
         for (index, &child) in children.iter().enumerate() {
             let kind = model.kind(child);
             let implied = model.flag(child, "isImplied");
+            // What a declaration says of itself before its body opens. One
+            // of these with no place of its own -- a chain it redefines,
+            // which no single name wrote -- stays with the others rather
+            // than behind the body the builder made first.
+            let said = [
+                ElementKind::Specialization,
+                ElementKind::Conjugation,
+                ElementKind::Disjoining,
+                ElementKind::Unioning,
+                ElementKind::Intersecting,
+                ElementKind::Differencing,
+                ElementKind::FeatureChaining,
+                ElementKind::FeatureInverting,
+                ElementKind::TypeFeaturing,
+            ]
+            .iter()
+            .any(|&heading| kind.is_a(heading));
             let written = ws
                 .element_ranges(child)
                 .map(|(whole, _)| whole.start().into());
@@ -130,6 +150,18 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                         let key = (owner, target);
                         let places = named.get(&key)?;
                         let nth = taken.entry(key).or_default();
+                        // the clauses of a heading are in the model in
+                        // the order written, and a name the same target
+                        // has earlier -- a step of `~ a.b`, which the
+                        // chain owns -- is no place of one after them
+                        let skip = match said && !implied {
+                            true => places[(*nth).min(places.len())..]
+                                .iter()
+                                .take_while(|&&place| place < last_related)
+                                .count(),
+                            false => 0,
+                        };
+                        *nth += skip;
                         let place = places.get(*nth).copied();
                         *nth += 1;
                         place
@@ -148,23 +180,6 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                 }
                 _ => place,
             };
-            // What a declaration says of itself before its body opens. One
-            // of these with no place of its own -- a chain it redefines,
-            // which no single name wrote -- stays with the others rather
-            // than behind the body the builder made first.
-            let said = [
-                ElementKind::Specialization,
-                ElementKind::Conjugation,
-                ElementKind::Disjoining,
-                ElementKind::Unioning,
-                ElementKind::Intersecting,
-                ElementKind::Differencing,
-                ElementKind::FeatureChaining,
-                ElementKind::FeatureInverting,
-                ElementKind::TypeFeaturing,
-            ]
-            .iter()
-            .any(|&heading| kind.is_a(heading));
             // `= 1` comes after all of that and before the body, and a
             // literal keeps no syntax to say where
             // -- and so does what `satisfy r by s { ... }` satisfies it by
@@ -179,6 +194,11 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                     last = place;
                     if said || kind.is_a(ElementKind::Multiplicity) {
                         last_said = last_said.max(place);
+                    }
+                    // a statement in the body is written there, with
+                    // syntax of its own, and says nothing of the heading
+                    if said && written.is_none() {
+                        last_related = last_related.max(place);
                     }
                     place
                 }
@@ -248,6 +268,25 @@ fn as_the_grammar_has_it(model: &sysml_model::Model, owner: ElementId, order: &m
             if order.contains(&cross) && !model.flag(cross, "isImplied") {
                 to(order, cross, 0);
             }
+        }
+        // and the multiplicity of one that an end has unwritten after what
+        // it reaches: name resolution gives it there to an end that is a
+        // name, and the builder before it to one that is a declaration, so
+        // `connect (d ::> b, b)` and `connect d ::> b to b` held the second
+        // end's two in two orders
+        let counted = order
+            .iter()
+            .copied()
+            .find(|&it| model.kind(it) == ElementKind::Multiplicity);
+        let reached = order.iter().position(|&it| {
+            model.kind(it) == ElementKind::ReferenceSubsetting && !model.flag(it, "isImplied")
+        });
+        if let (Some(it), Some(at)) = (counted, reached) {
+            let at = match order.iter().position(|&other| other == it) {
+                Some(was) if was < at => at,
+                _ => at + 1,
+            };
+            to(order, it, at);
         }
     }
     // `PortDefinition = DefinitionPrefix 'port' 'def' Definition

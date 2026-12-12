@@ -111,6 +111,19 @@ fn continues_a_declaration(
                 | CONNECTOR_KW
                 | BINDING_KW
                 | FLOW_KW
+                // `end all :> b inv x;` and `derived all :> b;`: the
+                // prefixes and then the declaration, `( EndFeaturePrefix |
+                // BasicFeaturePrefix ) FeatureDeclaration`
+                | END_KW
+                | IN_KW
+                | OUT_KW
+                | INOUT_KW
+                | DERIVED_KW
+                | ABSTRACT_KW
+                | COMPOSITE_KW
+                | PORTION_KW
+                | VAR_KW
+                | CONST_KW
         )
     {
         return true;
@@ -119,6 +132,23 @@ fn continues_a_declaration(
     // isSufficient ?= 'all' )? ( 'of' ConnectorEndMember '='
     // ConnectorEndMember )?`, an end opening with its multiplicity
     if word == OF_KW && matches!(before, BINDING_KW | ALL_KW) {
+        return true;
+    }
+    // `succession all first [1] a then b;`: `( isSufficient ?= 'all' )? (
+    // 'first'? ConnectorEndMember 'then' ConnectorEndMember )?`
+    if word == FIRST_KW && before == ALL_KW {
+        return true;
+    }
+    // and the word that opens the ends, before the cross multiplicity of
+    // the first: `interface connect [1] a to b;`, `binding bind [1] a = b;`,
+    // `succession first [1] a then b;`, `allocation allocate [1] a to b;`
+    if matches!(
+        (before, word),
+        (INTERFACE_KW | CONNECTION_KW, CONNECT_KW)
+            | (BINDING_KW, BIND_KW)
+            | (SUCCESSION_KW, FIRST_KW)
+            | (ALLOCATION_KW, ALLOCATE_KW)
+    ) {
         return true;
     }
     // `inv true { ... }`, `inv false { ... }`: KerML's `'inv' ( 'true' |

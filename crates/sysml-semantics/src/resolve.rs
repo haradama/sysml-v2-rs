@@ -473,6 +473,10 @@ impl Workspace {
         let mut chain = Vec::new();
         let mut through = Vec::new();
         let mut stood = Vec::new();
+        // what each clause made, in the order the text has them: one that
+        // resolves on a later pass is made after the others, and the order
+        // of `ownedRelationship` is the model's
+        let mut made = Vec::new();
         for (part_kind, targets) in relationship_parts(node) {
             for mut t in targets {
                 // a step is a feature of the one before it, whichever
@@ -530,7 +534,7 @@ impl Workspace {
                             // and never through the package
                             for &depth in &t.chain {
                                 if let Some(step) = self.resolve_from(id, &t.segments[..depth]) {
-                                    self.reify(id, is_definition, part_kind, step);
+                                    made.push(self.reify(id, is_definition, part_kind, step));
                                     chain.push(step);
                                 }
                             }
@@ -567,7 +571,7 @@ impl Workspace {
                                 | SyntaxKind::TYPING
                         ) || part_kind == SyntaxKind::SUBSETTING
                             && !is_definition;
-                        match names_a_chain {
+                        made.push(match names_a_chain {
                             true => self.reify_through(
                                 id,
                                 is_definition,
@@ -576,7 +580,7 @@ impl Workspace {
                                 target,
                             ),
                             false => self.reify(id, is_definition, part_kind, target),
-                        }
+                        });
                     }
                     None => {
                         let file = self.file_of(id);
@@ -585,6 +589,7 @@ impl Workspace {
                 }
             }
         }
+        self.model.reorder_owned(id, &made);
     }
     /// What a connector relates, where it wrote its ends as declarations of
     /// their own.

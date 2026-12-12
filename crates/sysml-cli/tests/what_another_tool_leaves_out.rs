@@ -87,8 +87,9 @@ fn what_is_said_before_a_connector_and_after_an_unnamed_declaration_is_kept() {
     says(&of, "feature f : a.b;");
     says(&of, "type U :> T;");
     says(&of, "multiplicity <s> k :> m;");
-    // a declaration of no name begins with what it subsets
-    says(&of, "feature :> a : A;");
+    // and is written in the order it was declared in: after the keyword a
+    // typing begins a declaration as well as anything
+    says(&of, "feature : A :> a;");
     says(&of, "derived const connector c from a to g;");
     says(&of, "portion connector d from a to g;");
     says(&of, "flow from a.b.y to a.b.b;");

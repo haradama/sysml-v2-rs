@@ -770,13 +770,30 @@ impl Writer<'_> {
         } else if kind == K::OccurrenceUsage && self.portion(elem).is_some() {
             // `timeslice t;` is an occurrence of no other word, and
             // `snapshot part p;` a part
-        } else if kind == K::ReferenceUsage && (direction.is_some() || parameter || tagged) {
+        } else if kind == K::ReferenceUsage
+            && (direction.is_some() || parameter || tagged)
+            // `end derived ref #M x;`: after the cross feature of an end the
+            // word says where the end's own declaration begins, before the
+            // metadata of the end
+            && !sysml_model::owned_cross_feature(model, elem).is_some_and(|it| prefixed.contains(&it))
+        {
+        } else if kind == K::ReferenceUsage && tagged {
+            let at = words
+                .iter()
+                .position(|it| it.starts_with('#'))
+                .unwrap_or(words.len());
+            words.insert(at, "ref".to_string());
             // `in x : T;` -- a parameter is a reference, and the word
             // that would say so is not written; nor is it between the
             // metadata in front of a usage and what it declares, `#M x;`
-        } else if kind == K::ReferenceUsage && self.declared(elem).is_none() && self.redefines(elem)
+        } else if kind == K::ReferenceUsage
+            && self.declared(elem).is_none()
+            && self.redefines(elem)
+            && !self.typed_first(elem)
         {
-            // `:>> m = 2;` is a reference of no keyword
+            // `:>> m = 2;` is a reference of no keyword -- unless its type
+            // is said first, `ref : Real :>> m;`, since `: Real` begins
+            // nothing
         } else {
             // a role written alone stands for a reference: `subject v :
             // V;`, but `return attribute r : R;` says what it is
@@ -842,6 +859,16 @@ impl Writer<'_> {
             return;
         }
         self.finish(line, elem, depth, &prefixed);
+    }
+
+    /// Whether the first thing a declaration says of itself is its type.
+    fn typed_first(&self, elem: ElementId) -> bool {
+        let model = self.model;
+        let said = model.owned(elem).iter().copied().find(|&it| {
+            !model.flag(it, "isImplied")
+                && (model.kind(it).is_a(K::Specialization) || model.kind(it) == K::Conjugation)
+        });
+        said.is_some_and(|it| model.kind(it).is_a(K::FeatureTyping))
     }
 
     /// Whether a type owns a feature without its being a feature of it.
@@ -996,6 +1023,9 @@ impl Writer<'_> {
                 !model.flag(later, "isImplied")
                     && !annotates(later)
                     && (self.said_in_the_header(later)
+                        // `#M flow of T;`: what a flow carries is said
+                        // after its keyword
+                        || model.kind(later) == K::PayloadFeature
                         || model.kind(elem).is_a(K::Type)
                             && sysml_model::relates_through(model, later))
             });
@@ -1011,7 +1041,7 @@ impl Writer<'_> {
             // the metadata is a member of what it annotates, and its
             // type is found from there: `#X feature f { doc X /* */ }`
             // finds the `doc`
-            let saved = std::mem::replace(&mut self.scope, Some(elem));
+            let saved = self.scope.replace(elem);
             let named = typed.and_then(|ty| self.typed_by(ty));
             self.scope = saved;
             if let Some(named) = named {
@@ -1190,7 +1220,8 @@ impl Writer<'_> {
                 Some((last, names)) if *last == part => names.push(name),
                 _ => said.push((part, vec![name])),
             };
-        let mut chains = false;
+        let mut chains = 0;
+        let mut missed_a_step = false;
         let mut multiplicity = None;
         let mut value = None;
         for &rel in model.owned(elem) {
@@ -1259,11 +1290,39 @@ impl Writer<'_> {
                 }
                 // `feature bf chains b.f;` -- a declared feature that is a
                 // chain, which its first step says the whole of
-                K::FeatureChaining if !std::mem::replace(&mut chains, true) => {
-                    let chain = self
-                        .chained(elem)
-                        .unwrap_or_else(|| self.missing("FeatureChaining", elem));
-                    say(&mut said, Said::Related("chains"), chain);
+                //
+                // and `chains b inverse of b chains a` says the steps in
+                // two clauses, which the model holds in that order
+                K::FeatureChaining => {
+                    let steps = self.chain(elem);
+                    let name = steps.get(chains).and_then(|&step| match chains {
+                        0 => self.name_of(step),
+                        _ => self
+                            .simple_name(step)
+                            .map(|name| sysml_syntax::quote(&name)),
+                    });
+                    chains += 1;
+                    // a chain with a step that cannot be named is said to
+                    // be missing once, and none of it is written
+                    if missed_a_step {
+                        continue;
+                    }
+                    let Some(name) = name else {
+                        missed_a_step = true;
+                        let missing = self.missing("FeatureChaining", elem);
+                        said.retain(|(part, _)| *part != Said::Related("chains"));
+                        said.push((Said::Related("chains"), vec![missing]));
+                        continue;
+                    };
+                    match said.last_mut() {
+                        Some((Said::Related("chains"), names)) if chains > 1 => {
+                            if let Some(last) = names.last_mut() {
+                                last.push('.');
+                                last.push_str(&name);
+                            }
+                        }
+                        _ => said.push((Said::Related("chains"), vec![name])),
+                    }
                 }
                 K::Subsetting => {
                     if let Some(name) = target("subsettedFeature").and_then(|t| self.feature_ref(t))
@@ -1339,19 +1398,6 @@ impl Writer<'_> {
                 }
             }
         }
-        let anonymous =
-            self.declared(elem).is_none() && model.maybe(elem, "declaredShortName").is_none();
-        // a declaration of no name begins with what it specializes rather
-        // than its type: `:>> num : Real`, since `: Real` begins nothing
-        if anonymous && said.first().is_some_and(|(part, _)| *part == Said::Typed) {
-            let after = said.iter().position(|(part, _)| {
-                matches!(part, Said::Specialized | Said::Redefined | Said::Referenced)
-            });
-            if let Some(after) = after {
-                let typing = said.remove(0);
-                said.insert(after, typing);
-            }
-        }
         // `class A [1] specializes B` -- a type that is no feature is
         // counted before anything else is said of it
         if !model.kind(elem).is_a(K::Feature) {
@@ -1424,14 +1470,17 @@ impl Writer<'_> {
             .filter(|&it| sysml_model::relates_through(model, it) && !model.flag(it, "isImplied"))
             .collect();
         // an end that says more than what it reaches -- `end :>> end1 ::>
-        // d1;` -- is declared in the body, and so is every end of one
-        // with more than two that names any
+        // d1;` -- is declared in the body, and so is every end of a SysML
+        // one with more than two that names any, unless each has the
+        // multiplicity a list gives it; KerML writes one that names itself
+        // in the list as anywhere, `ConnectorEnd = ... ( declaredName =
+        // NAME REFERENCES )? ownedReferenceSubsetting`
         let named = ends.iter().any(|&end| model.name(end).is_some());
-        // unless each has the multiplicity only a list gives it
-        let listed = ends.iter().all(|&end| {
-            let mut owned = model.owned(end).iter();
-            owned.any(|&it| model.kind(it) == K::Multiplicity)
-        });
+        let listed = kerml_only(kind)
+            || ends.iter().all(|&end| {
+                let mut owned = model.owned(end).iter();
+                owned.any(|&it| model.kind(it) == K::Multiplicity)
+            });
         if ends.len() < 2
             || (named && ends.len() > 2 && !listed)
             || ends.iter().any(|&end| self.declares_more(end))
@@ -1466,13 +1515,23 @@ impl Writer<'_> {
         if model.member_role(elem) == Some(Role::Variant) {
             line.push_str("variant ");
         }
+        // `return binding of a = b;`: the result of a function, whose
+        // role says its direction
+        let returned = model.member_role(elem) == Some(Role::Return);
+        if returned {
+            line.push_str("return ");
+        }
         // what stands before any usage or feature stands before a
         // connector: `var connector vc from a to b;`
-        let (words, said_before) = self.before_the_keyword(elem, true);
+        let (words, said_before) = self.before_the_keyword(elem, !returned);
         for word in words {
             line.push_str(&word);
             line.push(' ');
         }
+        // `end derived x binding bind a = b;`: after the cross feature of an
+        // end, the word says where the connector's own declaration begins
+        let crossed = sysml_model::owned_cross_feature(model, elem)
+            .is_some_and(|cross| said_before.contains(&cross));
         skip.extend(said_before);
         // `connector all a to b;` -- KerML's alone
         let mut head = String::new();
@@ -1525,7 +1584,12 @@ impl Writer<'_> {
                 .map(|it| format!(" of {it}"))
                 .unwrap_or_default();
             let _ = write!(line, "{keyword}{head}{carried} {lead}{ends}");
-        } else if head.trim().is_empty() && payload.is_none() && connects.alone && !message {
+        } else if head.trim().is_empty()
+            && payload.is_none()
+            && connects.alone
+            && !message
+            && !crossed
+        {
             line.push_str(&clause);
         } else {
             let _ = write!(line, "{keyword}{head} {clause}");
@@ -1544,7 +1608,22 @@ impl Writer<'_> {
             .filter(|&it| !model.flag(it, "isImplied") && self.chain(it).is_empty())
             // what is written in the end's body, as a variant is, is there
             .filter(|&it| model.member_role(it).is_none())
-            .filter(|&it| self.body_of(it, &[]).is_empty())?;
+            .filter(|&it| self.body_of(it, &[]).is_empty())
+            // and so is a member of any other kind: `OwnedCrossFeature :
+            // Feature = BasicFeaturePrefix FeatureDeclaration` declares a
+            // feature, and SysML's a reference, with no word of a kind --
+            // but for the one that only counts, which `end [1..*] port p`
+            // makes of the end's kind
+            .filter(|&it| {
+                let owned = model.owned(it);
+                let said = owned.iter().filter(|&&rel| !model.flag(rel, "isImplied"));
+                matches!(model.kind(it), K::Feature | K::ReferenceUsage)
+                    || model.name(it).is_none()
+                        && said.clone().count() > 0
+                        && said
+                            .into_iter()
+                            .all(|&rel| model.kind(rel) == K::MultiplicityRange)
+            })?;
         let (mut words, _) = self.before_the_keyword(cross, true);
         // `end all x feature y;`: `FeatureDeclaration = ( isSufficient
         // ?= 'all' )? ...`
@@ -1697,22 +1776,11 @@ impl Writer<'_> {
         let line = line.strip_prefix(": ").unwrap_or(line);
         // and `of [1] T`: `OwnedMultiplicity OwnedFeatureTyping`, where
         // `of [1] : T` types the flow
-        if let Some(rest) = line.strip_prefix('[') {
-            let mut depth = 1;
-            let close = rest.char_indices().find_map(|(at, it)| {
-                depth += match it {
-                    '[' => 1,
-                    ']' => -1,
-                    _ => 0,
-                };
-                (depth == 0).then_some(at)
-            });
-            if let Some(close) = close {
-                let (bounds, after) = rest.split_at(close + 1);
-                if let Some(typed) = after.strip_prefix(" : ") {
-                    return Some(format!("[{bounds} {typed}"));
-                }
-            }
+        if let Some((bounds, typed)) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once("] : "))
+        {
+            return Some(format!("[{bounds}] {typed}"));
         }
         (!line.is_empty()).then(|| line.to_string())
     }
@@ -1764,6 +1832,10 @@ impl Writer<'_> {
             }
             if kind.is_a(K::ConnectorAsUsage) {
                 return model.related_feature(member).last().copied();
+            }
+            // the value `ref x := a { then b; }` gives is no step
+            if kind.is_a(K::FeatureValue) {
+                continue;
             }
             if kind.is_a(K::Membership) {
                 if let Some(Value::Ref(named)) = model.maybe(member, "memberElement") {
@@ -1821,7 +1893,7 @@ impl Writer<'_> {
 
     /// What a succession runs to from an end that refers to nothing:
     /// `then b;` with no step before it.
-    fn from_nothing(&self, succession: ElementId) -> Option<ElementId> {
+    fn runs_from_nothing(&self, succession: ElementId) -> Option<ElementId> {
         let model = self.model;
         let ends: Vec<ElementId> = model
             .owned(succession)
@@ -1840,14 +1912,14 @@ impl Writer<'_> {
         if !empty || model.name(*target).is_some() {
             return None;
         }
-        model.owned(*target).iter().find_map(|&it| {
-            match (model.kind(it), model.maybe(it, "referencedFeature")) {
-                (K::ReferenceSubsetting, Some(Value::Ref(to))) if model.owner(*to) != Some(it) => {
-                    Some(*to)
-                }
-                _ => None,
-            }
-        })
+        model
+            .owned(*target)
+            .iter()
+            .filter(|&&it| model.kind(it) == K::ReferenceSubsetting)
+            .find_map(|&it| {
+                let to = model.maybe(it, "referencedFeature")?.as_id()?;
+                (model.owner(to) != Some(it)).then_some(to)
+            })
     }
 
     /// Whether a declaration says nothing of its own: no name, no type, no
@@ -1874,7 +1946,7 @@ impl Writer<'_> {
         let Some((source, target)) = self
             .ends_of(elem)
             .map(|(source, target)| (Some(source), target))
-            .or_else(|| self.from_nothing(elem).map(|target| (None, target)))
+            .or_else(|| self.runs_from_nothing(elem).map(|target| (None, target)))
         else {
             return false;
         };
@@ -1915,7 +1987,9 @@ impl Writer<'_> {
         });
         let declares = next == Some(target)
             && model.kind(target).is_a(K::OccurrenceUsage)
-            && !model.kind(target).is_a(K::ConnectorAsUsage)
+            // a message is declared after it as anything is: `then message
+            // m;`, where `then flow ...` runs to no step
+            && (!model.kind(target).is_a(K::ConnectorAsUsage) || self.message(target))
             && model.member_role(target).is_none()
             // `then b;` names what it runs to, and `then state b;` refers
             // to it without a word -- which a document of another tool

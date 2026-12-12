@@ -106,7 +106,7 @@ impl Workspace {
         is_definition: bool,
         part: SyntaxKind,
         target: ElementId,
-    ) {
+    ) -> ElementId {
         // `port pt : ~PD;` types the port by the conjugate `PD`
         // owns, and the grammar writes that typing as a metaclass of
         // its own: `ConjugatedPortTyping : ConjugatedPortTyping = '~'
@@ -120,7 +120,7 @@ impl Workspace {
         if kind == ElementKind::FeatureTyping
             && self.model.kind(target) == ElementKind::ConjugatedPortDefinition
         {
-            self.reified(
+            return self.reified(
                 elem,
                 ElementKind::ConjugatedPortTyping,
                 &[
@@ -129,7 +129,6 @@ impl Workspace {
                     ("conjugatedPortDefinition", Value::Ref(target)),
                 ],
             );
-            return;
         }
         self.reified(
             elem,
@@ -138,7 +137,7 @@ impl Workspace {
                 (source_prop, Value::Ref(elem)),
                 (target_prop, Value::Ref(target)),
             ],
-        );
+        )
     }
     /// What a dotted operand names: the chain, not the feature at the end.
     ///
@@ -182,7 +181,7 @@ impl Workspace {
         part: SyntaxKind,
         written: (&[String], &[usize]),
         target: ElementId,
-    ) {
+    ) -> ElementId {
         let (segments, steps) = written;
         if steps.len() < 2 {
             return self.reify(elem, is_definition, part, target);
@@ -191,7 +190,7 @@ impl Workspace {
         // inside the relationship that will hold them
         let chain = self.chain_steps(elem, part, segments, steps);
         let relationship = relationship_for(part, self.declares(elem, is_definition));
-        self.refers_through_chain(elem, relationship, chain);
+        self.refers_through_chain(elem, relationship, chain)
     }
     /// [`Workspace::reify_through`], of a chain already resolved: the
     /// relationship `elem` owns, and the chain it owns in turn.
