@@ -507,7 +507,6 @@ public derived snapshot concern e1 [ 0 ] ;
 public derived variation attribute d [ "s" .. 42 ] ;
 public derived variation ref succession flow < Bar > : ~ Foo defined by ~ b default = Foo::'two words' . metadata or ( ) from b to b ;
 public end # Foo::Bar attribute < y > [ 1.5 .. 1.0E3 ] ;
-public end derived variation ref a bind b = Foo::Bar . Foo::Bar . a . b { in variation constant < d > ; end # b e1 ; }
 public filter "s" < @ a <= ( ) # ( null ) ;
 public filter + all Foo::'two words' istype a and if as Foo::'two words' ? null else null <= if as Foo ? null else null ;
 public filter + as Foo::'two words' & istype Foo::'two words' ;

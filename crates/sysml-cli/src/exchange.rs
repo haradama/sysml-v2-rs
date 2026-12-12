@@ -81,7 +81,9 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
     let model = ws.model();
     // where each name an element wrote was written, by what it reached
     let mut named: HashMap<(ElementId, ElementId), Vec<u32>> = HashMap::new();
-    for reference in ws.references() {
+    // -- but not of a namespace a qualified name passes through: the `a`
+    // of `event a::b::c crosses a` is where `c` is written, not `a`
+    for reference in ws.references().iter().filter(|it| !ws.qualifies(it)) {
         named
             .entry((reference.from, reference.target))
             .or_default()

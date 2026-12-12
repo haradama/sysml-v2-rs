@@ -713,9 +713,10 @@ fn build_node(
                 // declaration is the end the connector relates through,
                 // and read as a member of it the connector related
                 // nothing at all.
-                if (kind.is_a(ElementKind::Connector) || transition && ends)
-                    && child.children().any(|it| it.kind() == REFERENCES)
-                {
+                // -- and only that: `then individual requirement r ::> q;`
+                // declares a step beside the succession, as `then action
+                // b;` does, for `ConnectorEnd` writes no kind
+                if ends && child.children().any(|it| it.kind() == REFERENCES) {
                     if let Some(end) = made {
                         takes_the_end_role(model, end);
                     }
@@ -2300,7 +2301,12 @@ fn reify_guard(model: &mut Model, node: &SyntaxNode, transition: ElementId, buil
         .find(|child| child.kind() == SyntaxKind::COND_EXPR)
     {
         Some(condition) => asked_after_if(&condition),
-        None if tokens(node).next() == Some(SyntaxKind::IF_KW) => asked_after_if(node),
+        // after its visibility, if any: `protected if g then b;`
+        None if tokens(node).find(|it| !it.is_trivia() && !it.is_visibility_kw())
+            == Some(SyntaxKind::IF_KW) =>
+        {
+            asked_after_if(node)
+        }
         None => return,
     };
     let guard = written_or_kept(model, transition, &text, asked, built);

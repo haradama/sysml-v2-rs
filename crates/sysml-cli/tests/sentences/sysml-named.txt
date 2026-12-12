@@ -1,3 +1,12 @@
+protected out variation ref event a::b::c [ b .. "s" ] crosses a = Foo meta a & if ~ as a ? not as Foo else all Foo::Bar ;
+protected variation constant ref # a::b::c # b message of [ Foo ] :> a . a::b::c = if as a + @ Foo ? all a else Foo::'two words' meta a { }
+public out ref individual # Foo::Bar action < e1 > d { derived abstract constant individual decide x ordered { first a { } } protected if ( ) then b ; }
+public variation ref < a > x { public import Foo::Bar ; then individual requirement subsets a references Foo::'two words' ; }
+event a::b::c [ 1 ] crosses a ;
+part q { message of [ 1 ] :> a = b ; }
+part q { flow of [ 1 ] :> a = b from a to b ; }
+action w { decide x ; protected if ( ) then b ; }
+action w { first a ; then individual requirement r :> a references b ; }
 out derived individual action 'two words' default Foo::'two words' . metadata { public first Foo . Foo::Bar if null then x ::> b ; }
 protected end constant < Bar > bind a::b::c . Foo . a::b::c . Foo::'two words' = a { end # Foo::Bar # Foo x ordered nonunique ; }
 part q { end x bind b = a ; }

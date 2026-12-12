@@ -3609,22 +3609,27 @@ impl Parser<'_> {
                 self.type_ref();
                 self.finish_node();
             }
+            // and `of [1] :> a = b` specializes it, and gives it a value:
+            // `PayloadFeatureSpecializationPart = ... | MultiplicityPart
+            // FeatureSpecialization+`, then `ValuePart?`
+            else if matches!(
+                self.current(),
+                COLON_GT
+                    | SPECIALIZES_KW
+                    | SUBSETS_KW
+                    | CROSSES_KW
+                    | FAT_ARROW
+                    | COLON_GT_GT
+                    | REDEFINES_KW
+                    | COLON_COLON_GT
+                    | REFERENCES_KW
+            ) {
+                self.payload_specialization();
+            }
         } else if declared {
             self.opt_short_name();
             self.opt_name();
-            loop {
-                match self.current() {
-                    COLON | TYPED_KW | DEFINED_KW => self.typing_part(),
-                    COLON_GT | SPECIALIZES_KW | SUBSETS_KW | CROSSES_KW | FAT_ARROW => {
-                        self.relationship_part(SUBSETTING)
-                    }
-                    COLON_GT_GT | REDEFINES_KW => self.relationship_part(REDEFINITION),
-                    COLON_COLON_GT | REFERENCES_KW => self.relationship_part(REFERENCES),
-                    L_BRACKET => self.multiplicity(),
-                    EQ | COLON_EQ | DEFAULT_KW => self.value_part(),
-                    _ => break,
-                }
-            }
+            self.payload_specialization();
         } else {
             let typing = self.checkpoint();
             self.type_ref();
@@ -3641,6 +3646,24 @@ impl Parser<'_> {
         }
         self.start_node_at(cp, PAYLOAD);
         self.finish_node();
+    }
+
+    /// What a payload says of itself after its name or its multiplicity:
+    /// its typings, specializations, multiplicity and value.
+    fn payload_specialization(&mut self) {
+        loop {
+            match self.current() {
+                COLON | TYPED_KW | DEFINED_KW => self.typing_part(),
+                COLON_GT | SPECIALIZES_KW | SUBSETS_KW | CROSSES_KW | FAT_ARROW => {
+                    self.relationship_part(SUBSETTING)
+                }
+                COLON_GT_GT | REDEFINES_KW => self.relationship_part(REDEFINITION),
+                COLON_COLON_GT | REFERENCES_KW => self.relationship_part(REFERENCES),
+                L_BRACKET => self.multiplicity(),
+                EQ | COLON_EQ | DEFAULT_KW => self.value_part(),
+                _ => break,
+            }
+        }
     }
 
     /// KerML: `chains a.b`, `disjoint from T`, `inverse of f`, `featured by T`,

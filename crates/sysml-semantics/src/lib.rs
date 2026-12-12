@@ -1382,6 +1382,22 @@ impl Workspace {
         });
     }
 
+    /// Whether a reference names a namespace a qualified name passes
+    /// through on its way to what it means: the `a` of `a::b::c`, but not
+    /// the `a` of the chain `a.b`, whose steps are features of their own.
+    pub fn qualifies(&self, reference: &Reference) -> bool {
+        // the first token after it that is not space or a comment; a
+        // reference is always of a file of this workspace
+        let after = self.files[reference.file]
+            .parse
+            .syntax()
+            .token_at_offset(reference.range.end())
+            .right_biased();
+        std::iter::successors(after, |it| it.next_token())
+            .find(|it| !it.kind().is_trivia())
+            .is_some_and(|it| it.kind() == sysml_syntax::SyntaxKind::COLON_COLON)
+    }
+
     /// Whether the cursor is in a name written after `P::` or `x.`, where
     /// only what the qualifier holds can be written and no keyword can.
     pub fn follows_qualifier(&self, file: usize, offset: sysml_syntax::TextSize) -> bool {

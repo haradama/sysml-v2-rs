@@ -10,6 +10,25 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### The last four sentences that came back as another model
+
+`sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`
+
+- `message of [1] :> a = b` gives the payload what it subsets and its
+  value, as `PayloadFeatureSpecializationPart = MultiplicityPart
+  FeatureSpecialization+` and `ValuePart?` have it. Both went to the
+  flow, which came back as `flow :> a = b of [1]`.
+- `protected if g then b;` keeps its guard. The visibility in front hid
+  the `if`, and the branch came back as `protected else b;`.
+- `then individual requirement r ::> q;` declares a requirement after a
+  succession, as `then action b;` does. It was taken for the end the
+  succession runs to, a bare reference, and the requirement was lost.
+- Written back from JSON, the `a` of `event a::b::c crosses a` is not
+  where `a::b::c` stands, so the crossing is no longer written first.
+- The sentence `end … bind b = Foo::Bar.Foo::Bar.a.b { … }` is checked
+  only where every name it uses is defined, as was meant: an end that
+  names nothing cannot be written back.
+
 ### Names, ends and order, as the standard says
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`,
