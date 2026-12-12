@@ -728,12 +728,16 @@ fn what_is_invoked_chained_and_stood_for_is_written_as_the_standard_states_it() 
         );
     }
 
-    // what a metadata access comes to is typed by nothing it names
-    let metadata = implied(ws, directed(value_of("N::lf"), "out"));
-    assert_eq!(
-        metadata,
-        [redefines("Performances::MetadataAccessEvaluation::result")]
-    );
+    // what a metadata access comes to is typed by nothing it names: it
+    // owns no result (`MetadataAccessExpression = ElementReferenceMember
+    // '.' 'metadata'` writes no `EmptyResultMember`) and comes to the one
+    // `Performances::MetadataAccessEvaluation` has
+    let access = value_of("N::lf");
+    assert!(model
+        .owned(access)
+        .iter()
+        .all(|&it| model.maybe(it, "direction").is_none()));
+    assert!(implied(ws, access).contains(&subsets("Performances::metadataAccessEvaluations")));
 
     // `checkRequirementUsageObjectiveRedefinition`: the objective each
     // case has, the one it inherits where it declares none

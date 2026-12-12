@@ -208,8 +208,12 @@ pub fn membership_kind(model: &Model, owned: ElementId) -> ElementKind {
     }
     // `ConnectorEndMember`, `FlowEndMember` and `SourceEndMember` are
     // each an `EndFeatureMembership`; the `end item a;` of a definition is
-    // a member like any other
-    if model.flag(owned, "isEnd") && owner_kind.is_a(ElementKind::Connector) {
+    // a member like any other, and so is the `end feature a;` of a
+    // connector's body
+    if model.flag(owned, "isEnd")
+        && owner_kind.is_a(ElementKind::Connector)
+        && !model.end_member(owned)
+    {
         return ElementKind::EndFeatureMembership;
     }
     if transition_role(model, owned).is_some() {
@@ -926,6 +930,10 @@ struct MemberSide {
     /// `OwningMembership` although its owner is a type. See
     /// [`Model::set_owning_member`].
     owning: bool,
+    /// Whether this end was declared with `end` among its owner's members
+    /// rather than in a connector's list of ends. See
+    /// [`Model::set_end_member`].
+    end_member: bool,
 }
 
 /// Arena holding every element of one model.
@@ -1004,6 +1012,26 @@ impl Model {
     /// See [`Model::set_owning_member`].
     pub fn owning_member(&self, id: ElementId) -> bool {
         self.elements[id.index()].membership.owning
+    }
+
+    /// Record that the end `id` was declared with `end` among the members
+    /// of its owner, and not in a connector's list of ends.
+    ///
+    /// `ConnectorEndMember : EndFeatureMembership` is what `from a to b`
+    /// and `(a, b)` write. An end declared in the body, `connector l {
+    /// end feature a; }`, is any other member: `OwnedFeatureMember :
+    /// FeatureMembership = MemberPrefix ownedRelatedElement +=
+    /// FeatureElement`, as the reference implementation's library files
+    /// have `Transfers::FlowTransfer::sourceOutputLink`. A connector owns
+    /// ends of both kinds, and nothing in the shape of either says which.
+    pub fn set_end_member(&mut self, id: ElementId) {
+        self.elements[id.index()].membership.end_member = true;
+    }
+
+    /// Whether the end `id` was declared among its owner's members. See
+    /// [`Model::set_end_member`].
+    pub fn end_member(&self, id: ElementId) -> bool {
+        self.elements[id.index()].membership.end_member
     }
 
     /// Record that the declaration of `id` wrote the `ref` keyword.

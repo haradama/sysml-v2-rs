@@ -541,6 +541,16 @@ fn a_metadata_access_names_the_element_it_reads() {
     use sysml_model::{ElementKind, Value};
 
     let mut ws = Workspace::new();
+    // the result it comes to is not its own but the one it inherits:
+    // `MetadataAccessExpression = ElementReferenceMember '.' 'metadata'`
+    // owns none, and `validateExpressionResultParameterMembership` counts
+    // an inherited one
+    ws.add_file(
+        "performances.kerml",
+        "standard library package Performances {\n\
+         \tabstract function MetadataAccessEvaluation { return result; }\n\
+         \tabstract expr metadataAccessEvaluations : MetadataAccessEvaluation[0..*];\n}\n",
+    );
     let source = "package P {\n\tmetadata def Foo;\n\tattribute m = Foo.metadata;\n}\n";
     assert!(
         sysml_syntax::parse(source).ok(),

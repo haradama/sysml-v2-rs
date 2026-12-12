@@ -3344,6 +3344,12 @@ fn read_elements(array: &[Element<'_>]) -> Result<(Model, Vec<ElementId>, Read),
             if let Some(role) = folded_role(bridge) {
                 model.set_member_role(member, role);
             }
+            // an end held by a plain `FeatureMembership` was declared
+            // among its owner's members, not in a connector's list; what
+            // it holds is not read yet, and the mark is asked of ends only
+            if bridge["@type"] == "FeatureMembership" {
+                model.set_end_member(member);
+            }
             // a feature held by a plain `OwningMembership` was declared a
             // member and not a feature of its owner -- `member feature g`,
             // the `[0..1]` of a cross feature -- which the model records

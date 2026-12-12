@@ -336,6 +336,7 @@ fn build_node(
     // says is an end is the declaration that follows it.
     if has_token(node, END_KW) && crossed.is_none() && kind.feature("isEnd").is_some() {
         model.set(id, "isEnd", Value::Bool(true));
+        model.set_end_member(id);
     }
     // `part driver : Driver;` is something the owner is made of and
     // `ref part driver : Driver;` one it only refers to. The standard
@@ -944,10 +945,13 @@ fn counts_an_end(clause: &SyntaxNode) -> bool {
 /// lets an end be. `[5] p1` in an n-ary list is one as well -- the
 /// subsetting written with no name before it.
 fn writes_an_end(node: &SyntaxNode) -> bool {
+    // -- not the declaration after `end` and a cross feature, `end [1]
+    // feature s references src;`, which is a member of the body and whose
+    // `[1]` is the cross feature's
     node.kind() == SyntaxKind::USAGE
-        && node
-            .parent()
-            .is_some_and(|it| it.kind() != SyntaxKind::BODY)
+        && node.parent().is_some_and(|it| {
+            it.kind() != SyntaxKind::BODY && crossing_declaration(&it).as_ref() != Some(node)
+        })
         && node
             .children()
             .any(|it| it.kind() == SyntaxKind::REFERENCES)
@@ -1412,9 +1416,10 @@ fn expression_under(
         // `validateConstructorExpressionOwnedFeatures` holds it to
         // owning nothing else.
         match kind {
-            ElementKind::MetadataAccessExpression => {
-                results_in(model, expression);
-            }
+            // `MetadataAccessExpression = ownedRelationship +=
+            // ElementReferenceMember '.' 'metadata'` -- unlike every other
+            // expression the grammar gives it no `EmptyResultMember`
+            ElementKind::MetadataAccessExpression => {}
             ElementKind::ConstructorExpression => {
                 let result = results_in(model, expression);
                 for (named, operand) in operands(written) {
@@ -1523,6 +1528,14 @@ fn expression_under(
             model.add_owned(expression, parameter);
             model.set(parameter, "declaredName", Value::String(name));
             model.set(parameter, "direction", Value::EnumLit(direction));
+            // and what its own body says, `in ref a { doc /* ... */ }`,
+            // is its own: `TradeStudies::TradeStudy` documents the
+            // alternative its `selectOne` is handed that way
+            for body in member.children().filter(|it| it.kind() == SyntaxKind::BODY) {
+                for owned in body.children() {
+                    build_node(model, &owned, Some(parameter), built);
+                }
+            }
             built.source.push((parameter, member));
         }
     }
@@ -1603,7 +1616,6 @@ fn hands_over_as_it_is(
             built.expressions.push(handed);
             let names_it = model.create(ElementKind::Membership);
             model.add_owned(handed, names_it);
-            results_in(model, handed);
         }
         Handed::Function => {
             // `FunctionReference : Expression = ownedRelationship +=
@@ -3504,6 +3516,7 @@ fn composes(kind: ElementKind, owning: ElementKind) -> bool {
 /// `end`, and the `constant` of `end constant x part a;` is `x`'s.)
 fn takes_the_cross_feature(model: &mut Model, end: ElementId, cross: ElementId, node: &SyntaxNode) {
     takes_the_end_role(model, end);
+    model.set_end_member(end);
     // `const end abstract flow f;`, not `end const x feature f;`
     let words: Vec<SyntaxKind> = node
         .children_with_tokens()

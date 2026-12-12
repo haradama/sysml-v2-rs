@@ -138,7 +138,14 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
                 Some(place) => Some(place),
                 // the builder makes a multiplicity from the clause that
                 // writes it and keeps no syntax for it
-                None if kind.is_a(ElementKind::Multiplicity) => multiplicity_clause(ws, owner),
+                None if kind.is_a(ElementKind::Multiplicity) => multiplicity_clause(ws, owner)
+                    // and one nothing wrote, the 1..1 a usage or an end is
+                    // by default, comes after all that was written
+                    .or_else(|| {
+                        (kind == ElementKind::Multiplicity
+                            && model.kind(owner).is_a(ElementKind::Usage))
+                        .then_some(u32::MAX)
+                    }),
                 // an argument stands where the expression has it, the first
                 // before the second: what is inside may have no syntax of
                 // its own, or be a sequence that opens before the first
@@ -198,7 +205,8 @@ fn written_order(ws: &Workspace, ids: &[ElementId]) -> HashMap<ElementId, Vec<El
             let place = match place {
                 Some(place) if !implied => {
                     last = place;
-                    if said || kind.is_a(ElementKind::Multiplicity) {
+                    // -- not the default that comes after all of it
+                    if said || kind.is_a(ElementKind::Multiplicity) && place != u32::MAX {
                         last_said = last_said.max(place);
                     }
                     // a statement in the body is written there, with

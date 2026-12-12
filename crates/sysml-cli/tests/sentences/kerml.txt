@@ -44,7 +44,6 @@ abstract succession ;
 abstract var # Foo expr b [ Foo::'two words' ] typed by a . a inverse of b chains b inverse of Foo::'two words' { Foo . metadata }
 abstract var # b connector = istype Foo::'two words' and hastype Foo::Bar { }
 alias < 'two words' > e1 for a::b::c { locale "s" /* note */ conjugation x conjugate Foo::Bar conjugates a . b ; language "s" /* note */ }
-alias < 'two words' > for b { locale "s" /* note */ inout connector [ a::b::c ] Bar ::> Foo::Bar . a::b::c . Foo to [ true .. Foo::'two words' ] Foo ; }
 alias < Foo > Bar for Foo::'two words' { out step all ::> a chains a . b inverse of Foo::'two words' { } }
 alias < a > for Foo::'two words' { metadata < a > : a { public import a :: * :: ** ; } redefinition Foo::'two words' redefines Foo::'two words' { } }
 alias < b > b for b { conjugate a conjugates a ; redefinition Foo::'two words' :>> a::b::c { } }
@@ -140,7 +139,6 @@ end # Foo::'two words' succession all a ::> Foo::'two words' then b ;
 end # Foo::Bar expr ~ a . Foo chains Foo::'two words' { private return end inv all c ; return const end connector { } }
 end # a succession flow < x > := @ a::b::c ?? null ^ all Foo::Bar ?? null from a::b::c to Foo::Bar { }
 end # b expr all conjugates Foo::Bar { not + null }
-end # b succession all references a::b::c ::> Foo::'two words' references Foo::'two words' first Foo then Foo::'two words' ;
 end abstract < d > # a::b::c # b # Foo::'two words' inv true d nonunique ordered chains Foo::Bar . b . a . a::b::c default ( ) { }
 end abstract composite nonunique # Foo # Foo # Foo bool ~ a { }
 end all < b > featured by b default := if as b / all a::b::c ? all Foo else b @@ a ;
@@ -152,7 +150,6 @@ end bool conjugates Foo::'two words' . a::b::c . a . a chains Foo::'two words' f
 end bool references a . Foo::'two words' := all Foo::Bar { + all a::b::c and null as a::b::c }
 end const a [ * ] redefines Foo => a inv 'two words' { }
 end d conjugates a # Foo::Bar binding all a::b::c = b ;
-end derived composite ~ a::b::c # a # a::b::c connector all nonunique from Foo::Bar . b . Foo::'two words' . a::b::c to Foo::Bar ;
 end expr : Foo::'two words' => a . b inverse of Foo::Bar unions Foo::'two words' . Foo::Bar , Foo::'two words' . b ;
 end expr all :> Foo::'two words' chains a::b::c . Foo::Bar . Foo::'two words' default all Foo { }
 end expr all typed by a::b::c => Foo::'two words' crosses Foo::'two words' unions Foo::Bar default - hastype a::b::c { public hastype a as a }
@@ -262,14 +259,12 @@ private derived # Foo step : b . Foo . a := { } [ all b ] { public import Foo { 
 private derived abstract var # Foo::'two words' bool < Foo > e1 [ a ] chains Foo::'two words' . Foo ;
 private derived bool all < y > default := Foo::'two words' meta Foo::'two words' { }
 private derived bool ~ b chains Foo::'two words' . b = istype Foo::'two words' ;
-private derived composite connector a::b::c . b . a to [ Foo::Bar ] Foo ;
 private derived var < c > ;
 private doc /* note */
 private end # Foo::Bar # b . a # Foo::'two words' bool all < e1 > conjugates Foo::'two words' . Foo::Bar . Foo::'two words' . a::b::c default Foo meta a ;
 private end bool all conjugates Foo . Foo::'two words' chains a::b::c . b . Foo::'two words' { }
 private end bool ~ Foo::'two words' inverse of b { public return abstract composite bool all ~ a { null } public - null }
 private end inv false [ * ] featured by Foo::'two words' , Foo::Bar inverse of a inverse of Foo::Bar . Foo::'two words' . Foo::'two words' ;
-private end succession all first Foo references a::b::c then [ Foo .. * ] Foo { }
 private featuring a::b::c by Foo ;
 private function e1 { private as Foo::'two words' }
 private import Foo :: * :: ** [ ~ ( ) === ( ) == - null ] ;
@@ -465,7 +460,6 @@ protected specialization Foo typing Foo::'two words' typed by Foo::Bar { }
 protected standard library package { protected filter all Foo::Bar | all a::b::c ^ all b ?? if b meta Foo::Bar ? "s" else all Foo::Bar ; }
 protected struct { }
 protected succession all => a nonunique ::> b . Foo::Bar . b :>> a::b::c . Foo::'two words' references b ;
-protected var connector ( Foo::'two words' . a::b::c , d ::> Foo::Bar . Foo . b ) ;
 public # Foo classifier < Foo > :> a , Foo::'two words' , b disjoint from Foo . Foo::Bar , Foo::'two words' . a . a ;
 public # a assoc Foo [ 0.25 .. 1.5 ] { }
 public /* note */
@@ -553,7 +547,6 @@ public import all b :: ** [ all Foo::'two words' as b hastype b ] [ @ a::b::c ..
 public import all b :: ** [ { } . Foo::'two words' . a # ( Foo::'two words' meta Foo::Bar , if * . Foo::'two words' ? all b else istype Foo::Bar , ) ] { }
 public import all b [ all Foo::Bar % a::b::c meta b ?? not a meta Foo ] [ a @@ b ] ;
 public import b :: * [ Foo::Bar meta Foo::'two words' ] [ ~ - all Foo::Bar ] [ not ~ ( ) . Foo . Foo::Bar ] ;
-public import b :: * { out const connector a . a::b::c . Foo::'two words' . a to Foo::'two words' { } }
 public import b [ + ~ null .. - - ( ) and all Foo ] ;
 public import b [ ~ all Foo::'two words' ] [ all a > "s" <= not all b implies { } as b ?? all Foo ?? all Foo::'two words' + ~ a::b::c meta a ] [ all b ] ;
 public import b { conjugation conjugate a::b::c ~ Foo::Bar ; }

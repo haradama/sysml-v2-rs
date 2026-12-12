@@ -268,11 +268,14 @@ impl Writer<'_> {
         // name and no bounds, and one thing by what it subsets. An
         // individual definition's is the same, and its keyword writes it:
         // `( isIndividual ?= 'individual' ownedRelationship +=
-        // EmptyMultiplicityMember )?`.
+        // EmptyMultiplicityMember )?`. And so is the 1..1 a usage is by
+        // default (SysML 7.6.3), which reading the text back declares
+        // again.
         if kind == K::Multiplicity
             && model.name(child).is_none()
             && model.owner(child).is_some_and(|owner| {
                 model.flag(owner, "isEnd")
+                    || model.kind(owner).is_a(K::Usage)
                     || (model.flag(owner, "isIndividual")
                         && model.kind(owner).is_a(K::OccurrenceDefinition))
             })
@@ -1471,14 +1474,11 @@ impl Writer<'_> {
             // the two events of a message are written where a flow
             // writes its ends: `message m of T from a to b;`
             .filter(|&it| sysml_model::relates_through(model, it) && !model.flag(it, "isImplied"))
+            // an end declared in the body, `connector a to b { end
+            // succession s; }` or `bind b = a { end y; }`, is written there
+            // with the other members
+            .filter(|&it| !model.end_member(it))
             .collect();
-        // a binding or a succession relates two in its statement, and any
-        // more are declared in its body: `bind b = a { end y; }`
-        let mut ends = ends;
-        let binary = kind.is_a(K::BindingConnector) || kind.is_a(K::Succession);
-        if binary && ends.len() > 2 && ends[2..].iter().all(|&end| model.name(end).is_some()) {
-            ends.truncate(2);
-        }
         // an end that says more than what it reaches -- `end :>> end1 ::>
         // d1;` -- is declared in the body, and so is every end of a SysML
         // one with more than two that names any, unless each has the

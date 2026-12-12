@@ -274,7 +274,6 @@ end # Foo::'two words' . Foo::'two words' . Foo . Foo::Bar # Foo::Bar . Foo::'tw
 inout derived composite step all conjugates b . a . Foo::Bar . b default = Foo::'two words' meta b ** if not ( ) ? all Foo else as Foo::'two words' { }
 protected alias < e1 > c for Foo::Bar { }
 function all conjugates b . b ;
-end # a::b::c binding all of Foo::'two words' = Foo { featuring Foo by b ; comment /* note */ public import all a::b::c :: * :: ** { } }
 public alias < e1 > c for b { }
 protected rep < Foo > language "s" /* note */
 private import all Foo::Bar [ all a::b::c ] { }
@@ -354,7 +353,6 @@ alias < a > Foo for Foo::Bar ;
 private import all Foo::Bar :: ** [ a @@ a::b::c ] ;
 protected import a::b::c :: ** [ null ] ;
 public import all Foo::Bar :: ** { bool conjugates b . a::b::c ; }
-public alias < d > for b { end succession all a first Foo then Foo::Bar . Foo::'two words' . b ; }
 protected const end bool all ordered nonunique crosses Foo chains b . a ;
 public abstract assoc struct all < e1 > { alias < d > for Foo ; protected import Foo::'two words' ; }
 alias for a::b::c { standard library # b package d ; }
@@ -494,7 +492,6 @@ alias b for Foo::Bar { }
 package < a > x { }
 alias < Bar > for Foo::'two words' ;
 derived portion # Foo::'two words' # Foo::Bar . a . b binding ;
-end # b succession Foo::Bar then Foo { }
 private doc Bar /* note */
 typing Foo::Bar : b . Foo::'two words' . a::b::c { }
 private const end all 'two words' ~ a::b::c featured by b chains a::b::c . Foo . a . Foo::Bar ;

@@ -10,6 +10,45 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### The library as the reference implementation's files have it
+
+`sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-interchange`, `sysmlv2-cli`
+
+Compared with the reference implementation's interchange files for the
+whole standard library, 143 places differed in what an element owns;
+2 do now, and both are what those files alone hold (a feature named `""`
+inside an argument of `StatePerformances`, and an unnamed reference
+usage at the end of the transition in `Actions::AcceptAction`).
+
+- An attribute, item, part or port usage a definition or usage owns,
+  with no explicit owned subsetting or redefinition, owns the `[1..1]`
+  SysML 7.6.3 says "is implicitly declared" for it: an empty
+  `Multiplicity`, after everything written, that subsets
+  `Base::exactlyOne` by implication. So does an end with no
+  multiplicity of its own, wherever it is declared (7.13.2). A
+  redefinition of what a package owns, `attribute angle :>>
+  angularMeasure;`, does not count against it, as those files have it.
+  An enum value and a metadata usage have none. Written as text, it is
+  left out, and reading the text back declares it again (breaking:
+  `multiplicity` of such a usage was null).
+- An end declared in a body, `connector k { end feature a references b;
+  }`, is held by a `FeatureMembership` (`OwnedFeatureMember`); only the
+  ends of `from a to b` and `(a, b)` are `EndFeatureMembership`s
+  (breaking: every end of a connector was the latter). The model records
+  which with `Model::set_end_member`, JSON read back included.
+- `end [1] feature s references src;` in a connector's body made its
+  cross feature twice, the second from the `[1]` read as a list end's.
+- `x.metadata` owns no result parameter: `MetadataAccessExpression =
+  ElementReferenceMember '.' 'metadata'` writes no `EmptyResultMember`,
+  and the result is the one `Performances::MetadataAccessEvaluation` has
+  (breaking).
+- `xs->selectOne {in ref a { doc /* ... */ } ...}` keeps what the
+  parameter's body says; the documentation was dropped.
+- Ten sentences of the grammar's whose connector is left with one end
+  when a name resolves to nothing are no longer checked: no text writes
+  a connector with one end in its list, and they came back alike only
+  while both kinds of end were held alike.
+
 ### The last four sentences that came back as another model
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-cli`

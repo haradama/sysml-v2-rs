@@ -465,9 +465,12 @@ impl Workspace {
         // already reaches, and asked before it is written a result typed
         // by a data type was made one of the `dataValues` beside the
         // result it redefines, which is one already.
+        let ids: Vec<ElementId> = self.model.ids().collect();
+        for &elem in &ids {
+            self.imply_default_multiplicity(elem);
+        }
         let mut written = self.imply_return_redefinitions();
         let mut settled = HashSet::new();
-        let ids: Vec<ElementId> = self.model.ids().collect();
         for &elem in &ids {
             written += self.imply(elem, &mut settled);
         }
@@ -527,6 +530,81 @@ impl Workspace {
     /// an empty `Multiplicity` that says nothing until it is made one of
     /// `zeroOrOne`. Where the model holds none it is stood up here, with
     /// the subsetting that is the point of it.
+    /// SysML 7.6.3: "a tighter default of [1..1] is implicitly declared"
+    /// for an attribute, item or port usage -- a part, but no connection
+    /// -- that a definition or usage owns and that has no explicit owned
+    /// subsetting or redefinition; and 7.13.2: an end feature with no
+    /// multiplicity has a default of 1..1 "regardless of the usual
+    /// conditions". Declared, as the reference implementation's library
+    /// files have it, by an empty `Multiplicity` the usage owns after
+    /// everything written, which the implied pass makes `Base::exactlyOne`.
+    ///
+    /// Neither a variant (an `enum` value) nor a metadata usage is given
+    /// one, and a redefinition of what a package owns rather than a type
+    /// (`attribute angle :>> angularMeasure;`) counts for nothing here,
+    /// as the reference implementation's library files have it too.
+    fn imply_default_multiplicity(&mut self, elem: ElementId) {
+        use ElementKind::*;
+        let kind = self.model.kind(elem);
+        if !kind.is_a(Usage)
+            || sysml_syntax::Dialect::from_path(self.file_name(self.file_of(elem)))
+                != sysml_syntax::Dialect::SysML
+        {
+            return;
+        }
+        let owned = self.model.owned(elem).to_vec();
+        if owned
+            .iter()
+            .any(|&it| self.model.kind(it).is_a(Multiplicity))
+        {
+            return;
+        }
+        let end = self.model.flag(elem, "isEnd");
+        let counted = end || {
+            let one = (kind.is_a(AttributeUsage) || kind.is_a(ItemUsage) || kind.is_a(PortUsage))
+                && !kind.is_a(ConnectionUsage)
+                && !kind.is_a(MetadataUsage)
+                && self.model.member_role(elem) != Some(Role::Variant);
+            let held = self.model.owner(elem).is_some_and(|it| {
+                self.model.kind(it).is_a(Definition) || self.model.kind(it).is_a(Usage)
+            });
+            let explicit = owned.iter().any(|&it| {
+                self.model.kind(it).is_a(Subsetting)
+                    && !self.model.flag(it, "isImplied")
+                    && ["redefinedFeature", "referencedFeature", "subsettedFeature"]
+                        .iter()
+                        .find_map(|name| self.model.maybe(it, name)?.as_id())
+                        .and_then(|it| self.model.owner(it))
+                        .is_none_or(|it| self.model.kind(it).is_a(Type))
+            });
+            one && held && !explicit
+        };
+        if !counted {
+            return;
+        }
+        let Some(exactly_one) = self.library_type(elem, "Base::exactlyOne") else {
+            return;
+        };
+        let one = self.model.create(Multiplicity);
+        self.model.add_owned(elem, one);
+        self.model.set(elem, "multiplicity", Value::Ref(one));
+        self.implied_relationship(
+            one,
+            Subsetting,
+            ("subsettingFeature", "subsettedFeature"),
+            exactly_one,
+        );
+        // after what was written, before what is implied
+        let written = owned
+            .iter()
+            .rposition(|&it| !self.model.flag(it, "isImplied"))
+            .map_or(0, |at| at + 1);
+        let mut order = owned[..written].to_vec();
+        order.push(one);
+        order.extend_from_slice(&owned[written..]);
+        self.model.reorder_owned(elem, &order);
+    }
+
     fn imply_individual_multiplicity(&mut self, elem: ElementId) {
         if !self
             .model
