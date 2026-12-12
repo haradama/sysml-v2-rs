@@ -665,15 +665,19 @@ fn lower_bound(model: &Model, usage: ElementId) -> Option<i64> {
 }
 
 /// The multiplicity a usage has: the one it declares, or else the one of
-/// what it redefines. SysML 7.6.3: "If a multiplicity is not declared for
-/// a usage, then the usage inherits the multiplicity constraints of any
-/// other usages it subsets or redefines."
+/// what it subsets or redefines. SysML 7.6.3: "If a multiplicity is not
+/// declared for a usage, then the usage inherits the multiplicity
+/// constraints of any other usages it subsets or redefines. If no tighter
+/// constraint is inherited, the effective default is the most general
+/// multiplicity [0..*]. However, a tighter default of [1..1] is implicitly
+/// declared for the usage if" it is an attribute, item or port usage owned
+/// by a definition or usage, and "does not have any explicit owned
+/// subsettings or owned redefinitions".
 ///
-/// A subset alone does not borrow one: `in m :> ISQ::mass` is one mass of
-/// the many `ISQ::mass` allows, and says so by saying nothing. Nor does
-/// what redefines a feature of a package, which belongs to nothing that
-/// could be specialized: `:>> ISQ::mass` says that and no more. Nor an
-/// end, which redefines the library's whether or not it says so.
+/// So `attribute mass :>> ISQ::mass;` and `in m :> ISQ::mass;` are as
+/// many as `ISQ::mass`, which is `[*]`; nothing here answers `[1..1]`
+/// for them. An end has its own, `[1..1]` whether or not it says so.
+/// `None` is the default of one, for a usage that names nothing above it.
 pub(crate) fn stated_multiplicity(
     model: &Model,
     usage: ElementId,
@@ -682,11 +686,60 @@ pub(crate) fn stated_multiplicity(
     if own.is_some() || model.flag(usage, "isEnd") {
         return own;
     }
-    let mut above = lineage_of(model, usage).into_iter();
-    above
-        .find_map(|it| Some((it, sysml_model::declared_multiplicity(model, it)?)))
-        .filter(|&(it, _)| !model.owner(it).is_some_and(|owner| packages(model, owner)))
-        .map(|(_, multiplicity)| multiplicity)
+    let said = |feature: ElementId| -> Vec<ElementId> {
+        let owned = model.owned(feature).iter().copied();
+        owned
+            .filter(|&rel| !model.flag(rel, "isImplied"))
+            .filter_map(|rel| match model.kind(rel) {
+                ElementKind::Redefinition => model.redefined_feature(rel),
+                ElementKind::Subsetting | ElementKind::ReferenceSubsetting => model
+                    .maybe(rel, "subsettedFeature")
+                    .or_else(|| model.maybe(rel, "referencedFeature"))
+                    .and_then(Value::as_id),
+                _ => None,
+            })
+            .collect()
+    };
+    // what a feature has: its own, or else -- where it names nothing
+    // above it -- the default of one (`None`), or else what the first of
+    // those above it has, nearest first; a cycle inherits nothing
+    fn effective(
+        model: &Model,
+        feature: ElementId,
+        said: &dyn Fn(ElementId) -> Vec<ElementId>,
+        seen: &mut HashSet<ElementId>,
+    ) -> Option<Option<sysml_model::Multiplicity>> {
+        if !seen.insert(feature) {
+            return None;
+        }
+        if let Some(own) = sysml_model::declared_multiplicity(model, feature) {
+            return Some(Some(own));
+        }
+        let above = said(feature);
+        if above.is_empty() {
+            return Some(None);
+        }
+        above
+            .into_iter()
+            .find_map(|it| effective(model, it, said, seen))
+    }
+    let above = said(usage);
+    if above.is_empty() {
+        return None;
+    }
+    let mut seen = HashSet::from([usage]);
+    let inherited = above
+        .into_iter()
+        .find_map(|it| effective(model, it, &said, &mut seen));
+    match inherited {
+        Some(found) => found,
+        // what inherits no tighter constraint has the most general
+        None => Some(sysml_model::Multiplicity {
+            bound: None,
+            lower: Some(sysml_model::Bound::Exactly(0)),
+            upper: Some(sysml_model::Bound::Many),
+        }),
+    }
 }
 
 /// The multiplicity of a usage, as the container it implies.

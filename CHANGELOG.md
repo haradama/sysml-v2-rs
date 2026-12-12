@@ -10,6 +10,17 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+### How many a subset is, as the standard says
+
+`sysmlv2-rust`
+
+- `sysml rustgen` gives a usage that says nothing of how many the
+  multiplicity of what it subsets or redefines, as SysML 7.6.3 has it:
+  `attribute mass :>> ISQ::mass;` and `attribute mass :> ISQ::mass;` are
+  `[*]`, and so a `Vec<f64>`, where they were one `f64`. The default of
+  one is only for a usage that names neither. A model that means one
+  mass writes `attribute mass :> ISQ::mass[1];`.
+
 ### What sentences made from the grammar found
 
 `sysmlv2-syntax`, `sysmlv2-model`, `sysmlv2-semantics`,

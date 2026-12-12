@@ -215,6 +215,11 @@ fn a_step_with_steps_of_its_own_is_not_performed_without_them() {
     );
 }
 
+/// And what subsets several is as many: SysML 7.6.3 gives a usage that
+/// says nothing of how many the constraints of what it subsets or
+/// redefines, and the default of one only where it names neither --
+/// `part one : Wheel :> wheels;` is `[2]` with them, and `attribute mass
+/// :>> ISQ::mass;` `[*]`.
 #[test]
 fn what_redefines_several_is_several() {
     let model = "part def Wheel; part def Big :> Wheel;\n\
@@ -228,8 +233,8 @@ fn what_redefines_several_is_several() {
         "",
         "let c = C::default(); let _: &[Big; 4] = &c.wheels; let _: &Vec<f64> = &c.speeds;\n\
          let _: &Option<Big> = &c.spare; let _: [Big; 2] = D::default().wheels;\n\
-         let _: Wheel = D::default().one; let _: f64 = E::default().mass;\n\
-         let _: f64 = E::default().other;",
+         let _: [Wheel; 2] = D::default().one; let _: Vec<f64> = E::default().mass;\n\
+         let _: Vec<f64> = E::default().other;",
     );
     assert!(
         rust.contains("fn also(&mut self, every: Vec<f64>);"),
@@ -265,7 +270,7 @@ fn what_a_part_asserts_not_to_hold_does_not() {
     );
 }
 
-const GO: &str = "item def Go { attribute armed : Boolean; attribute mass :> ISQ::mass;\n\
+const GO: &str = "item def Go { attribute armed : Boolean; attribute mass :> ISQ::mass[1];\n\
      attribute n : Integer; attribute level : Real; attribute word : String; attribute w : Deep; }\n\
      attribute def Deep { attribute many : Real[*]; attribute b : Integer; }";
 

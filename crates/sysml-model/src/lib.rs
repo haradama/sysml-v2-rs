@@ -634,7 +634,9 @@ pub struct Multiplicity {
 }
 
 /// The declared multiplicity of a usage, or nothing where none was
-/// written -- which the specification reads as one of the thing.
+/// written -- which the specification reads as what the usage subsets or
+/// redefines has, or as one of the thing where it names neither (SysML
+/// 7.6.3).
 ///
 /// Every generator asks this; walking it separately in each would
 /// decide differently what a bound that is not a literal means. It is

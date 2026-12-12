@@ -46,13 +46,13 @@ const MODEL: &str = "package Q {\n\
     \t}\n\
     \tcalc def Faster { in s : Real; return : SpeedValue = s [km/h]; }\n\
     \tpart def Cart {\n\
-    \t\tattribute mass :> ISQ::mass = 12 [kg];\n\
+    \t\tattribute mass :> ISQ::mass[1] = 12 [kg];\n\
     \t\tattribute cargo :> mass;\n\
-    \t\tattribute masses :> ISQ::mass[*];\n\
+    \t\tattribute masses :> ISQ::mass;\n\
     \t\tattribute ahead :> behind;\n\
     \t\tattribute behind :> ahead;\n\
     \t}\n\
-    \tcalc def Lighter { in m :> ISQ::mass; return :> ISQ::mass = m - 500 [g]; }\n\
+    \tcalc def Lighter { in m :> ISQ::mass[1]; return :> ISQ::mass[1] = m - 500 [g]; }\n\
     }\n";
 
 fn workspace() -> (Workspace, usize) {
@@ -267,8 +267,9 @@ fn a_subset_of_a_quantity_is_a_quantity() {
     assert_eq!(line(&rust, "mass: "), "mass: 12.0,");
     // however many subsets away
     assert!(rust.contains("    /// `MassValue` in `kg`.\n    pub cargo: f64,"));
-    // the multiplicity is the subset's own: `ISQ::mass` is `[*]`, and a
-    // feature that says nothing about how many is one of them
+    // and as many as what it subsets, where it says nothing of how many:
+    // `ISQ::mass` is `[*]`, and SysML 7.6.3 gives the default of one only
+    // to a usage with no explicit subsetting or redefinition
     assert!(rust.contains("    pub masses: Vec<f64>,"));
     assert!(
         rust.contains("pub fn lighter(m: f64) -> f64 {\n    m - 0.5\n}"),
