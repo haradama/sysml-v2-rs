@@ -3,7 +3,7 @@ name = "sysmlv2-rust"
 description = "The Rust side of a SysML model, both ways -- an existing crate imported as a SysML package, and Rust generated from a resolved model -- and the seam, stated as data in no language in particular, through which any other language is imported or generated"
 # its own, as the crates under it are: what a number moves for is a
 # change in the crate it is on
-version = "0.1.2"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

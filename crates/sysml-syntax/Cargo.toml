@@ -2,7 +2,7 @@
 name = "sysmlv2-syntax"
 description = "Lexer, parser and lossless syntax tree for the SysML v2 / KerML textual notation"
 # its own: what a number moves for is a change in the crate it is on
-version = "0.1.4"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

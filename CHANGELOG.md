@@ -10,6 +10,17 @@ Dates are the day the tag was cut. Anything under **Unreleased** is on
 
 ## Unreleased
 
+## 2026-12-14
+
+Published: `sysmlv2-syntax` **0.2.0**, `sysmlv2-model` **0.2.0**,
+`sysmlv2-semantics` **0.2.0**, `sysmlv2-interchange` **0.3.0**,
+`sysmlv2-diagram` **0.3.0**, `sysmlv2-rust` **0.2.0**,
+`sysmlv2-lsp` **0.3.0**, `sysmlv2-cli` **0.3.0**. Every one is a
+breaking release: the model a text builds, the document it is written
+as and the drawing made of it all changed, as the entries below say,
+and each crate that did not change that way itself is built on one that
+did. `sysmlv2-stdlib` did not change and stays at 0.1.1.
+
 ### The library as the reference implementation's files have it
 
 `sysmlv2-model`, `sysmlv2-semantics`, `sysmlv2-interchange`, `sysmlv2-cli`
